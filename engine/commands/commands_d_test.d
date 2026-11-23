@@ -169,7 +169,6 @@ import pb.notifications : Acknowledge, Notification, PlayheadInfo;
 
   // 9. Test dispatchRequestD: Project commands (SET_BPM, QUIT, UNDO, REDO)
   state.bpm = 120.0;
-  history.pushState(state.captureState());
 
   Request req5;
   ProjectCmd p1;

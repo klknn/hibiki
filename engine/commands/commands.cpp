@@ -645,11 +645,232 @@ absl::Status applyAutomationPointDelta(
   return absl::OkStatus();
 }
 
-bool transactionUsesSnapshotFallback(const pb::history::UndoTransaction& tx) {
-  for (const auto& op : tx.ops()) {
-    if (op.has_full_snapshot_fallback()) return true;
+absl::Status applyTrackEntityDelta(ProjectState& state,
+                                   const pb::history::TrackEntityDelta& d,
+                                   bool is_undo) {
+  const int tidx = static_cast<int>(d.track_index());
+  if (d.lane_index() >= 0) {
+    if (is_undo && !d.existed_before()) {
+      state.tracks.erase(tidx);
+      return absl::OkStatus();
+    }
+    Track* track = findTrackForDelta(state, d.track_index(), d.track_id());
+    if (!track && !is_undo && !d.existed_before()) {
+      track = GetOrCreateTrack(state, tidx);
+      if (d.track_id() != 0) track->track_id = d.track_id();
+    }
+    if (!track) {
+      return absl::NotFoundError("Track not found for TrackEntityDelta lane");
+    }
+    const size_t lidx = static_cast<size_t>(d.lane_index());
+    const bool has_old = d.has_old_lane();
+    const bool has_new = d.has_new_lane();
+    if (has_old && has_new) {
+      auto lane = BuildAutomationLaneFromProto(
+          state, is_undo ? d.old_lane() : d.new_lane());
+      if (lidx < track->automation_lanes.size()) {
+        track->automation_lanes[lidx] = std::move(lane);
+      } else {
+        track->automation_lanes.push_back(std::move(lane));
+      }
+      return absl::OkStatus();
+    }
+    if (!has_old && has_new) {
+      if (is_undo) {
+        track->RemoveAutomationLane(static_cast<int>(lidx));
+      } else {
+        auto lane = BuildAutomationLaneFromProto(state, d.new_lane());
+        if (lidx <= track->automation_lanes.size()) {
+          track->automation_lanes.insert(
+              track->automation_lanes.begin() + static_cast<ptrdiff_t>(lidx),
+              std::move(lane));
+        } else {
+          track->automation_lanes.push_back(std::move(lane));
+        }
+      }
+      return absl::OkStatus();
+    }
+    if (has_old && !has_new) {
+      if (is_undo) {
+        auto lane = BuildAutomationLaneFromProto(state, d.old_lane());
+        if (lidx <= track->automation_lanes.size()) {
+          track->automation_lanes.insert(
+              track->automation_lanes.begin() + static_cast<ptrdiff_t>(lidx),
+              std::move(lane));
+        } else {
+          track->automation_lanes.push_back(std::move(lane));
+        }
+      } else {
+        track->RemoveAutomationLane(static_cast<int>(lidx));
+      }
+      return absl::OkStatus();
+    }
+    return absl::OkStatus();
   }
-  return false;
+
+  const bool should_exist = is_undo ? d.existed_before() : d.exists_after();
+  if (!should_exist) {
+    state.tracks.erase(tidx);
+    return absl::OkStatus();
+  }
+  const bool has_target = is_undo ? d.has_old_track() : d.has_new_track();
+  if (has_target) {
+    RestoreTrackFromProto(state, is_undo ? d.old_track() : d.new_track());
+  } else {
+    Track* track = GetOrCreateTrack(state, tidx);
+    if (d.track_id() != 0) track->track_id = d.track_id();
+  }
+  return absl::OkStatus();
+}
+
+absl::Status applyPluginEntityDelta(ProjectState& state,
+                                    const pb::history::PluginEntityDelta& d,
+                                    bool is_undo) {
+  Track* track = findTrackForDelta(state, d.track_index(), d.track_id());
+  if (!track) {
+    return absl::NotFoundError("Track not found for PluginEntityDelta");
+  }
+  if (d.op_type() == pb::history::PluginEntityDelta::OP_REORDER) {
+    const int from_idx =
+        static_cast<int>(is_undo ? d.target_plugin_index() : d.plugin_index());
+    const int to_idx =
+        static_cast<int>(is_undo ? d.plugin_index() : d.target_plugin_index());
+    track->ReorderPlugin(from_idx, to_idx);
+    return absl::OkStatus();
+  }
+
+  const size_t pidx = static_cast<size_t>(d.plugin_index());
+  const bool has_old = d.has_old_plugin();
+  const bool has_new = d.has_new_plugin();
+
+  if (has_old && has_new) {
+    const auto& proto = is_undo ? d.old_plugin() : d.new_plugin();
+    const bool bp = is_undo ? d.old_bypassed() : d.new_bypassed();
+    const float mix = is_undo ? d.old_mix() : d.new_mix();
+    if (!RestoreSinglePluginFromProto(state, *track, pidx, proto, bp, mix,
+                                      /*replace_existing=*/true)) {
+      return absl::InternalError("Failed to restore replaced plugin");
+    }
+    return absl::OkStatus();
+  }
+  if (!has_old && has_new) {
+    if (is_undo) {
+      if (!track->RemovePlugin(static_cast<int>(pidx))) {
+        return absl::NotFoundError("Plugin not found for removal on undo");
+      }
+      return absl::OkStatus();
+    } else {
+      if (!RestoreSinglePluginFromProto(state, *track, pidx, d.new_plugin(),
+                                        d.new_bypassed(), d.new_mix(),
+                                        /*replace_existing=*/false)) {
+        return absl::InternalError("Failed to restore inserted plugin");
+      }
+      return absl::OkStatus();
+    }
+  }
+  if (has_old && !has_new) {
+    if (is_undo) {
+      if (!RestoreSinglePluginFromProto(state, *track, pidx, d.old_plugin(),
+                                        d.old_bypassed(), d.old_mix(),
+                                        /*replace_existing=*/false)) {
+        return absl::InternalError("Failed to restore removed plugin on undo");
+      }
+      return absl::OkStatus();
+    } else {
+      if (!track->RemovePlugin(static_cast<int>(pidx))) {
+        return absl::NotFoundError("Plugin not found for removal on redo");
+      }
+      return absl::OkStatus();
+    }
+  }
+  return absl::OkStatus();
+}
+
+absl::Status applyClipEntityDelta(ProjectState& state,
+                                  const pb::history::ClipEntityDelta& d,
+                                  bool is_undo) {
+  Track* track = findTrackForDelta(state, d.track_index(), d.track_id());
+  if (!track) {
+    return absl::NotFoundError("Track not found for ClipEntityDelta");
+  }
+
+  if (d.session_slot() >= 0) {
+    const int slot = d.session_slot();
+    const bool has_target =
+        is_undo ? d.has_old_session_clip() : d.has_new_session_clip();
+    if (!has_target) {
+      track->DeleteClip(slot);
+      return absl::OkStatus();
+    }
+    const auto& proto = is_undo ? d.old_session_clip() : d.new_session_clip();
+    track->clips[slot] = BuildClipFromProto(proto, state.sample_rate);
+    return absl::OkStatus();
+  }
+
+  std::vector<std::unique_ptr<TimelineClip>>* clips_vec =
+      &track->timeline_clips;
+  if (d.lane_index() >= 0) {
+    const size_t lidx = static_cast<size_t>(d.lane_index());
+    if (lidx >= track->automation_lanes.size()) {
+      return absl::NotFoundError(
+          "Automation lane not found for ClipEntityDelta");
+    }
+    clips_vec = &track->automation_lanes[lidx].clips;
+  }
+
+  const size_t cidx = static_cast<size_t>(d.clip_index());
+  const bool has_old = d.has_old_timeline_clip();
+  const bool has_new = d.has_new_timeline_clip();
+  auto removeFromVec = [&]() {
+    if (d.clip_id() != 0) {
+      for (size_t i = 0; i < clips_vec->size(); ++i) {
+        if ((*clips_vec)[i] && (*clips_vec)[i]->clip_id == d.clip_id()) {
+          clips_vec->erase(clips_vec->begin() + static_cast<ptrdiff_t>(i));
+          return;
+        }
+      }
+    }
+    if (cidx < clips_vec->size()) {
+      clips_vec->erase(clips_vec->begin() + static_cast<ptrdiff_t>(cidx));
+    }
+  };
+  auto insertIntoVec = [&](std::unique_ptr<TimelineClip> tc) {
+    if (cidx <= clips_vec->size()) {
+      clips_vec->insert(clips_vec->begin() + static_cast<ptrdiff_t>(cidx),
+                        std::move(tc));
+    } else {
+      clips_vec->push_back(std::move(tc));
+    }
+  };
+
+  if (has_old && has_new) {
+    const auto& proto = is_undo ? d.old_timeline_clip() : d.new_timeline_clip();
+    auto tc = BuildTimelineClipFromProto(state, proto);
+    if (cidx < clips_vec->size()) {
+      (*clips_vec)[cidx] = std::move(tc);
+    } else {
+      clips_vec->push_back(std::move(tc));
+    }
+    return absl::OkStatus();
+  }
+  if (!has_old && has_new) {
+    if (is_undo) {
+      removeFromVec();
+    } else {
+      insertIntoVec(BuildTimelineClipFromProto(state, d.new_timeline_clip()));
+    }
+    return absl::OkStatus();
+  }
+  if (has_old && !has_new) {
+    if (is_undo) {
+      insertIntoVec(BuildTimelineClipFromProto(state, d.old_timeline_clip()));
+    } else {
+      removeFromVec();
+    }
+    return absl::OkStatus();
+  }
+
+  return absl::OkStatus();
 }
 
 }  // namespace
@@ -690,11 +911,13 @@ absl::Status applyDeltaOpUndo(ProjectState& state,
       const auto& d = op.automation_point();
       return applyAutomationPointDelta(state, d, d.old_points());
     }
-    case pb::history::DeltaOp::kFullSnapshotFallback: {
-      const auto& raw = op.full_snapshot_fallback();
-      std::vector<uint8_t> bytes(raw.begin(), raw.end());
-      return ApplyProjectState(state, bytes);
-    }
+    case pb::history::DeltaOp::kTrackEntity:
+      return applyTrackEntityDelta(state, op.track_entity(), /*is_undo=*/true);
+    case pb::history::DeltaOp::kPluginEntity:
+      return applyPluginEntityDelta(state, op.plugin_entity(),
+                                    /*is_undo=*/true);
+    case pb::history::DeltaOp::kClipEntity:
+      return applyClipEntityDelta(state, op.clip_entity(), /*is_undo=*/true);
     default:
       return absl::UnimplementedError("DeltaOp undo variant not yet wired");
   }
@@ -727,11 +950,13 @@ absl::Status applyDeltaOpRedo(ProjectState& state,
       const auto& d = op.automation_point();
       return applyAutomationPointDelta(state, d, d.new_points());
     }
-    case pb::history::DeltaOp::kFullSnapshotFallback: {
-      const auto& raw = op.full_snapshot_fallback();
-      std::vector<uint8_t> bytes(raw.begin(), raw.end());
-      return ApplyProjectState(state, bytes);
-    }
+    case pb::history::DeltaOp::kTrackEntity:
+      return applyTrackEntityDelta(state, op.track_entity(), /*is_undo=*/false);
+    case pb::history::DeltaOp::kPluginEntity:
+      return applyPluginEntityDelta(state, op.plugin_entity(),
+                                    /*is_undo=*/false);
+    case pb::history::DeltaOp::kClipEntity:
+      return applyClipEntityDelta(state, op.clip_entity(), /*is_undo=*/false);
     default:
       return absl::UnimplementedError("DeltaOp redo variant not yet wired");
   }
@@ -756,15 +981,6 @@ absl::Status applyTransactionRedo(ProjectState& state,
 }
 
 bool undoProjectTransaction(ProjectState& state, HistoryManager& history) {
-  if (!history.canUndo()) return false;
-  const auto* cur_node = history.getNode(history.currentNodeId());
-  if (!cur_node) return false;
-  if (transactionUsesSnapshotFallback(*cur_node)) {
-    std::vector<uint8_t> current = CaptureProjectState(state);
-    std::vector<uint8_t> prev;
-    if (!history.undo(current, prev)) return false;
-    return ApplyProjectState(state, prev).ok();
-  }
   const auto* undone = history.undoTransaction();
   if (!undone) return false;
   return applyTransactionUndo(state, *undone).ok();
@@ -772,21 +988,6 @@ bool undoProjectTransaction(ProjectState& state, HistoryManager& history) {
 
 bool redoProjectTransaction(ProjectState& state, HistoryManager& history,
                             int branch_index) {
-  if (!history.canRedo(branch_index)) return false;
-  const auto* cur_node = history.getNode(history.currentNodeId());
-  if (!cur_node || cur_node->children_ids_size() == 0) return false;
-  const int idx =
-      (branch_index < 0) ? (cur_node->children_ids_size() - 1) : branch_index;
-  if (idx < 0 || idx >= cur_node->children_ids_size()) return false;
-  const auto* child_node = history.getNode(cur_node->children_ids(idx));
-  if (!child_node) return false;
-
-  if (transactionUsesSnapshotFallback(*child_node)) {
-    std::vector<uint8_t> current = CaptureProjectState(state);
-    std::vector<uint8_t> next;
-    if (!history.redo(current, next, branch_index)) return false;
-    return ApplyProjectState(state, next).ok();
-  }
   const auto* redone = history.redoTransaction(branch_index);
   if (!redone) return false;
   return applyTransactionRedo(state, *redone).ok();

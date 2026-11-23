@@ -1327,9 +1327,13 @@ TEST_F(CommandsTest, NoHistoryPushOnInvalidCommandsAndSetBpmIsUndoable) {
     bad_midi.mutable_target()->set_timeline_clip(0);
     hibiki::handleMidiCmd(bad_midi, state, history);
   }
-  std::vector<uint8_t> cur = hibiki::CaptureProjectState(state);
-  std::vector<uint8_t> out;
-  EXPECT_FALSE(history.undo(cur, out))
+  {
+    hibiki::pb::commands::ProjectCmd bad_proj_load;
+    bad_proj_load.set_action(hibiki::pb::commands::ProjectCmd::ACTION_LOAD);
+    bad_proj_load.set_path("/nonexistent/project.hbk");
+    hibiki::handleProjectCmd(bad_proj_load, state, history);
+  }
+  EXPECT_FALSE(history.canUndo())
       << "Failed/no-op commands must not pollute undo history";
 
   // ACTION_SET_BPM must push history so Undo restores previous BPM.
@@ -2047,6 +2051,353 @@ TEST_F(CommandsTest, DeltaRoundTrip_ClipTransformAndAutomationPointDelta) {
     ExpectProjectSnapshotsEqual(hibiki::BuildProjectSnapshot(state), after,
                                 "AutomationPointDelta redo");
   }
+}
+
+TEST_F(CommandsTest, DeltaRoundTrip_PluginClipAndTrackEntityDeltas) {
+  history.setCoalesceWindowMs(0);
+
+  auto verifyStructuralRoundTrip = [&](const std::string& label,
+                                       auto&& mutateFn, auto&& checkOpFn) {
+    const auto before = hibiki::BuildProjectSnapshot(state);
+    mutateFn();
+    const auto after = hibiki::BuildProjectSnapshot(state);
+
+    const auto* head = history.getNode(history.currentNodeId());
+    ASSERT_NE(head, nullptr) << label;
+    ASSERT_GT(head->ops_size(), 0) << label;
+    checkOpFn(*head);
+
+    hibiki::pb::commands::ProjectCmd undo_cmd;
+    undo_cmd.set_action(hibiki::pb::commands::ProjectCmd::ACTION_UNDO);
+    hibiki::handleProjectCmd(undo_cmd, state, history);
+    ExpectProjectSnapshotsEqual(hibiki::BuildProjectSnapshot(state), before,
+                                label + " undo");
+
+    hibiki::pb::commands::ProjectCmd redo_cmd;
+    redo_cmd.set_action(hibiki::pb::commands::ProjectCmd::ACTION_REDO);
+    hibiki::handleProjectCmd(redo_cmd, state, history);
+    ExpectProjectSnapshotsEqual(hibiki::BuildProjectSnapshot(state), after,
+                                label + " redo");
+  };
+
+  auto hasOp = [](const hibiki::pb::history::UndoTransaction& tx,
+                  hibiki::pb::history::DeltaOp::OpCase c) {
+    for (const auto& op : tx.ops()) {
+      if (op.op_case() == c) return true;
+    }
+    return false;
+  };
+
+  // 1. PluginCmd::ACTION_LOAD (insert instrument on new track 0 ->
+  // TrackEntityDelta + PluginEntityDelta)
+  verifyStructuralRoundTrip(
+      "PLUGIN_LOAD_INSTRUMENT",
+      [&]() {
+        hibiki::pb::commands::PluginCmd cmd;
+        cmd.set_action(hibiki::pb::commands::PluginCmd::ACTION_LOAD);
+        cmd.mutable_target()->set_track_index(0);
+        cmd.mutable_target()->set_plugin_index(0);
+        cmd.set_path("builtin://3xosc");
+        hibiki::handlePluginCmd(cmd, state, history);
+      },
+      [&](const auto& tx) {
+        EXPECT_TRUE(hasOp(tx, hibiki::pb::history::DeltaOp::kPluginEntity));
+      });
+
+  // 2. PluginCmd::ACTION_LOAD (insert effect 1 & effect 2 on track 0)
+  verifyStructuralRoundTrip(
+      "PLUGIN_LOAD_FX1",
+      [&]() {
+        hibiki::pb::commands::PluginCmd cmd;
+        cmd.set_action(hibiki::pb::commands::PluginCmd::ACTION_LOAD);
+        cmd.mutable_target()->set_track_index(0);
+        cmd.mutable_target()->set_plugin_index(1);
+        cmd.set_path("builtin://eq");
+        hibiki::handlePluginCmd(cmd, state, history);
+      },
+      [&](const auto& tx) {
+        EXPECT_TRUE(hasOp(tx, hibiki::pb::history::DeltaOp::kPluginEntity));
+      });
+
+  verifyStructuralRoundTrip(
+      "PLUGIN_LOAD_FX2",
+      [&]() {
+        hibiki::pb::commands::PluginCmd cmd;
+        cmd.set_action(hibiki::pb::commands::PluginCmd::ACTION_LOAD);
+        cmd.mutable_target()->set_track_index(0);
+        cmd.mutable_target()->set_plugin_index(2);
+        cmd.set_path("builtin://delay");
+        hibiki::handlePluginCmd(cmd, state, history);
+      },
+      [&](const auto& tx) {
+        EXPECT_TRUE(hasOp(tx, hibiki::pb::history::DeltaOp::kPluginEntity));
+      });
+
+  // 3. PluginCmd::ACTION_REORDER_PLUGIN (swap FX1 and FX2)
+  verifyStructuralRoundTrip(
+      "PLUGIN_REORDER",
+      [&]() {
+        hibiki::pb::commands::PluginCmd cmd;
+        cmd.set_action(hibiki::pb::commands::PluginCmd::ACTION_REORDER_PLUGIN);
+        cmd.mutable_target()->set_track_index(0);
+        cmd.mutable_target()->set_plugin_index(1);
+        cmd.set_target_plugin_index(2);
+        hibiki::handlePluginCmd(cmd, state, history);
+      },
+      [&](const auto& tx) {
+        EXPECT_TRUE(hasOp(tx, hibiki::pb::history::DeltaOp::kPluginEntity));
+      });
+
+  // 4. PluginCmd::ACTION_REMOVE (remove plugin at index 2)
+  verifyStructuralRoundTrip(
+      "PLUGIN_REMOVE",
+      [&]() {
+        hibiki::pb::commands::PluginCmd cmd;
+        cmd.set_action(hibiki::pb::commands::PluginCmd::ACTION_REMOVE);
+        cmd.mutable_target()->set_track_index(0);
+        cmd.mutable_target()->set_plugin_index(2);
+        hibiki::handlePluginCmd(cmd, state, history);
+      },
+      [&](const auto& tx) {
+        EXPECT_TRUE(hasOp(tx, hibiki::pb::history::DeltaOp::kPluginEntity));
+      });
+
+  // 5. TrackCmd::ACTION_ADD_TIMELINE_CLIP, ACTION_COPY_TIMELINE_CLIP,
+  // ACTION_REMOVE_TIMELINE_CLIP
+  verifyStructuralRoundTrip(
+      "ADD_TIMELINE_CLIP",
+      [&]() {
+        hibiki::pb::commands::TrackCmd cmd;
+        cmd.set_action(
+            hibiki::pb::commands::TrackCmd::ACTION_ADD_TIMELINE_CLIP);
+        cmd.mutable_target()->set_track_index(0);
+        cmd.set_value(2.0f);
+        cmd.mutable_clip_data()->set_duration_beats(4.0f);
+        hibiki::handleTrackCmd(cmd, state, history);
+      },
+      [&](const auto& tx) {
+        EXPECT_TRUE(hasOp(tx, hibiki::pb::history::DeltaOp::kClipEntity));
+      });
+
+  verifyStructuralRoundTrip(
+      "COPY_TIMELINE_CLIP",
+      [&]() {
+        hibiki::pb::commands::TrackCmd cmd;
+        cmd.set_action(
+            hibiki::pb::commands::TrackCmd::ACTION_COPY_TIMELINE_CLIP);
+        cmd.mutable_target()->set_track_index(0);
+        cmd.mutable_target()->set_timeline_clip(0);
+        cmd.set_target_track_index(0);
+        cmd.set_value(6.0f);
+        cmd.set_flag(false);
+        hibiki::handleTrackCmd(cmd, state, history);
+      },
+      [&](const auto& tx) {
+        EXPECT_TRUE(hasOp(tx, hibiki::pb::history::DeltaOp::kClipEntity));
+      });
+
+  verifyStructuralRoundTrip(
+      "REMOVE_TIMELINE_CLIP",
+      [&]() {
+        hibiki::pb::commands::TrackCmd cmd;
+        cmd.set_action(
+            hibiki::pb::commands::TrackCmd::ACTION_REMOVE_TIMELINE_CLIP);
+        cmd.mutable_target()->set_track_index(0);
+        cmd.mutable_target()->set_timeline_clip(1);
+        hibiki::handleTrackCmd(cmd, state, history);
+      },
+      [&](const auto& tx) {
+        EXPECT_TRUE(hasOp(tx, hibiki::pb::history::DeltaOp::kClipEntity));
+      });
+
+  // 6. Session clip LOAD_CLIP & DELETE_CLIP
+  verifyStructuralRoundTrip(
+      "LOAD_SESSION_CLIP",
+      [&]() {
+        hibiki::pb::commands::TrackCmd cmd;
+        cmd.set_action(hibiki::pb::commands::TrackCmd::ACTION_LOAD_CLIP);
+        cmd.mutable_target()->set_track_index(0);
+        cmd.mutable_target()->set_session_slot(0);
+        cmd.mutable_clip_data()->set_path(
+            hibiki::find_test_file("testdata/test.mid"));
+        cmd.mutable_clip_data()->set_is_loop(true);
+        hibiki::handleTrackCmd(cmd, state, history);
+      },
+      [&](const auto& tx) {
+        EXPECT_TRUE(hasOp(tx, hibiki::pb::history::DeltaOp::kClipEntity));
+      });
+
+  verifyStructuralRoundTrip(
+      "DELETE_SESSION_CLIP",
+      [&]() {
+        hibiki::pb::commands::TrackCmd cmd;
+        cmd.set_action(hibiki::pb::commands::TrackCmd::ACTION_DELETE_CLIP);
+        cmd.mutable_target()->set_track_index(0);
+        cmd.mutable_target()->set_session_slot(0);
+        hibiki::handleTrackCmd(cmd, state, history);
+      },
+      [&](const auto& tx) {
+        EXPECT_TRUE(hasOp(tx, hibiki::pb::history::DeltaOp::kClipEntity));
+      });
+
+  // 7. Automation lane ADD_LANE, ADD_CLIP, REMOVE_CLIP, REMOVE_LANE
+  verifyStructuralRoundTrip(
+      "AUTOMATION_ADD_LANE",
+      [&]() {
+        hibiki::pb::commands::AutomationCmd cmd;
+        cmd.set_action(hibiki::pb::commands::AutomationCmd::ACTION_ADD_LANE);
+        cmd.mutable_target()->set_track_index(0);
+        cmd.mutable_target()->set_plugin_index(0);
+        cmd.set_param_id(0);
+        hibiki::handleAutomationCmd(cmd, state, history);
+      },
+      [&](const auto& tx) {
+        EXPECT_TRUE(hasOp(tx, hibiki::pb::history::DeltaOp::kTrackEntity));
+      });
+
+  verifyStructuralRoundTrip(
+      "AUTOMATION_ADD_CLIP",
+      [&]() {
+        hibiki::pb::commands::AutomationCmd cmd;
+        cmd.set_action(hibiki::pb::commands::AutomationCmd::ACTION_ADD_CLIP);
+        cmd.mutable_target()->set_track_index(0);
+        cmd.mutable_target()->set_lane_index(0);
+        cmd.set_start_time_sec(1.0f);
+        cmd.set_duration_beats(4.0f);
+        hibiki::handleAutomationCmd(cmd, state, history);
+      },
+      [&](const auto& tx) {
+        EXPECT_TRUE(hasOp(tx, hibiki::pb::history::DeltaOp::kClipEntity));
+      });
+
+  verifyStructuralRoundTrip(
+      "AUTOMATION_REMOVE_CLIP",
+      [&]() {
+        hibiki::pb::commands::AutomationCmd cmd;
+        cmd.set_action(hibiki::pb::commands::AutomationCmd::ACTION_REMOVE_CLIP);
+        cmd.mutable_target()->set_track_index(0);
+        cmd.mutable_target()->set_lane_index(0);
+        cmd.set_clip_index(0);
+        hibiki::handleAutomationCmd(cmd, state, history);
+      },
+      [&](const auto& tx) {
+        EXPECT_TRUE(hasOp(tx, hibiki::pb::history::DeltaOp::kClipEntity));
+      });
+
+  verifyStructuralRoundTrip(
+      "AUTOMATION_REMOVE_LANE",
+      [&]() {
+        hibiki::pb::commands::AutomationCmd cmd;
+        cmd.set_action(hibiki::pb::commands::AutomationCmd::ACTION_REMOVE_LANE);
+        cmd.mutable_target()->set_track_index(0);
+        cmd.mutable_target()->set_lane_index(0);
+        hibiki::handleAutomationCmd(cmd, state, history);
+      },
+      [&](const auto& tx) {
+        EXPECT_TRUE(hasOp(tx, hibiki::pb::history::DeltaOp::kTrackEntity));
+      });
+
+  // 8. SequencerCmd::ACTION_ADD_CHANNEL
+  verifyStructuralRoundTrip(
+      "SEQUENCER_ADD_CHANNEL",
+      [&]() {
+        hibiki::pb::commands::SequencerCmd cmd;
+        cmd.set_action(hibiki::pb::commands::SequencerCmd::ACTION_ADD_CHANNEL);
+        cmd.set_channel_index(0);
+        cmd.set_name("Acid Lead");
+        cmd.set_uri("builtin://acid_bass");
+        cmd.set_category("Synths");
+        cmd.set_mixer_insert(1);
+        hibiki::handleSequencerCmd(cmd, state, history);
+      },
+      [&](const auto& tx) {
+        EXPECT_TRUE(hasOp(tx, hibiki::pb::history::DeltaOp::kStepSeq));
+        EXPECT_TRUE(hasOp(tx, hibiki::pb::history::DeltaOp::kTrackEntity));
+      });
+}
+
+TEST_F(CommandsTest, HistoryIpc_ListHistoryBranchingRedoAndSwitchNode) {
+  history.setCoalesceWindowMs(0);
+
+  // Branch A: set BPM to 130
+  {
+    hibiki::pb::commands::ProjectCmd cmd;
+    cmd.set_action(hibiki::pb::commands::ProjectCmd::ACTION_SET_BPM);
+    cmd.set_bpm(130.0f);
+    hibiki::handleProjectCmd(cmd, state, history);
+  }
+  const uint64_t branch_a_node = history.currentNodeId();
+  EXPECT_DOUBLE_EQ(state.bpm.load(), 130.0);
+
+  // Undo back to root (BPM = 120)
+  {
+    hibiki::pb::commands::ProjectCmd undo_cmd;
+    undo_cmd.set_action(hibiki::pb::commands::ProjectCmd::ACTION_UNDO);
+    hibiki::handleProjectCmd(undo_cmd, state, history);
+  }
+  EXPECT_DOUBLE_EQ(state.bpm.load(), 120.0);
+
+  // Branch B: set BPM to 150 (creates sibling branch node!)
+  {
+    hibiki::pb::commands::ProjectCmd cmd;
+    cmd.set_action(hibiki::pb::commands::ProjectCmd::ACTION_SET_BPM);
+    cmd.set_bpm(150.0f);
+    hibiki::handleProjectCmd(cmd, state, history);
+  }
+  const uint64_t branch_b_node = history.currentNodeId();
+  EXPECT_NE(branch_b_node, branch_a_node);
+  EXPECT_DOUBLE_EQ(state.bpm.load(), 150.0);
+
+  // Query history tree over IPC (ACTION_LIST_HISTORY)
+  std::vector<hibiki::pb::notifications::HistoryTreeInfo> tree_infos;
+  hibiki::g_ipc_enabled = true;
+  hibiki::setNotificationHandler([&](const uint8_t* buf, size_t size) {
+    hibiki::pb::notifications::Notification n;
+    if (n.ParseFromArray(buf, static_cast<int>(size)) &&
+        n.has_history_tree_info()) {
+      tree_infos.push_back(n.history_tree_info());
+    }
+  });
+
+  {
+    hibiki::pb::commands::ProjectCmd list_cmd;
+    list_cmd.set_action(hibiki::pb::commands::ProjectCmd::ACTION_LIST_HISTORY);
+    hibiki::handleProjectCmd(list_cmd, state, history);
+  }
+  ASSERT_EQ(tree_infos.size(), 1u);
+  EXPECT_EQ(tree_infos.back().current_node_id(), branch_b_node);
+  ASSERT_EQ(tree_infos.back().nodes_size(),
+            3);  // root(0), branchA(1), branchB(2)
+  ASSERT_EQ(tree_infos.back().nodes(0).children_ids_size(), 2);
+
+  // Jump directly from Branch B to sibling Branch A via
+  // ACTION_SWITCH_HISTORY_NODE
+  {
+    hibiki::pb::commands::ProjectCmd switch_cmd;
+    switch_cmd.set_action(
+        hibiki::pb::commands::ProjectCmd::ACTION_SWITCH_HISTORY_NODE);
+    switch_cmd.set_target_node_id(branch_a_node);
+    hibiki::handleProjectCmd(switch_cmd, state, history);
+  }
+  EXPECT_DOUBLE_EQ(state.bpm.load(), 130.0);
+  EXPECT_EQ(history.currentNodeId(), branch_a_node);
+
+  // Undo to root, then ACTION_REDO selecting branch_index=1 (Branch B = 150)
+  {
+    hibiki::pb::commands::ProjectCmd undo_cmd;
+    undo_cmd.set_action(hibiki::pb::commands::ProjectCmd::ACTION_UNDO);
+    hibiki::handleProjectCmd(undo_cmd, state, history);
+    EXPECT_DOUBLE_EQ(state.bpm.load(), 120.0);
+
+    hibiki::pb::commands::ProjectCmd redo_b;
+    redo_b.set_action(hibiki::pb::commands::ProjectCmd::ACTION_REDO);
+    redo_b.set_branch_index(1);
+    hibiki::handleProjectCmd(redo_b, state, history);
+    EXPECT_DOUBLE_EQ(state.bpm.load(), 150.0);
+  }
+
+  hibiki::setNotificationHandler(nullptr);
+  hibiki::g_ipc_enabled = false;
 }
 
 }  // namespace hibiki

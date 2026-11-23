@@ -175,11 +175,15 @@ struct ProjectCmd {
     ACTION_SET_BPM = 7,
     ACTION_COLLECT_FILES = 8,
     ACTION_CLEAR_HISTORY = 9,
+    ACTION_LIST_HISTORY = 10,
+    ACTION_SWITCH_HISTORY_NODE = 11,
   }
 
   @ProtoField(1) Action action = Action.ACTION_UNSPECIFIED;
   @ProtoField(2) string path;
   @ProtoField(3) float bpm = 0.0f;
+  @ProtoField(4) ulong target_node_id = 0;
+  @ProtoField(5) ProtoOptional!(int) branch_index;
 }
 
 struct SetPluginHostMode {

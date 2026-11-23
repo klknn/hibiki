@@ -5,6 +5,7 @@ import engine.core.history : HistoryManagerD;
 import engine.core.project : ClipD, ProjectStateD, TimelineClipD, TrackD;
 import pb.commands : AutomationCmd, MidiCmd, PluginCmd, ProjectCmd, Request,
   TrackCmd, TransportCmd;
+import pb.history : DeltaOp, SetTrackPropDelta, UndoTransaction;
 
 import engine.bridge : hibiki;
 
@@ -62,16 +63,33 @@ void handleProjectCmdD(const ref ProjectCmd cmd, ProjectStateD state,
     state.quit = true;
     break;
   case ProjectCmd.Action.ACTION_SET_BPM:
+    float oldBpm = cast(float)state.bpm;
     state.setBpm(cmd.bpm);
+    UndoTransaction tx;
+    tx.label = "Set BPM";
+    tx.coalesce_key = "project:bpm";
+    SetTrackPropDelta d;
+    d.old_value = oldBpm;
+    d.new_value = cmd.bpm;
+    d.old_state.project_bpm.set(oldBpm);
+    d.new_state.project_bpm.set(cmd.bpm);
+    DeltaOp op;
+    op.set_track_prop.set(d);
+    tx.ops = [op];
+    history.pushTransaction(tx);
     state.bumpRevision();
     if (ackSender)
       ackSender("SET_BPM", true);
     break;
   case ProjectCmd.Action.ACTION_UNDO:
-    ubyte[] current = state.captureState();
-    ubyte[] prev;
-    if (history.undo(current, prev)) {
-      state.applyState(prev);
+    UndoTransaction undone;
+    if (history.undoTransaction(undone) && undone.ops.length > 0) {
+      foreach_reverse (ref const(DeltaOp) op; undone.ops) {
+        if (op.set_track_prop.hasValue && op.set_track_prop.value.old_state
+            .project_bpm.hasValue) {
+          state.setBpm(op.set_track_prop.value.old_state.project_bpm.value);
+        }
+      }
       state.bumpRevision();
       if (ackSender)
         ackSender("UNDO", true);
@@ -81,10 +99,16 @@ void handleProjectCmdD(const ref ProjectCmd cmd, ProjectStateD state,
     }
     break;
   case ProjectCmd.Action.ACTION_REDO:
-    ubyte[] current = state.captureState();
-    ubyte[] next;
-    if (history.redo(current, next)) {
-      state.applyState(next);
+    int branchIdx = cmd.branch_index.hasValue ?
+      cmd.branch_index.value : -1;
+    UndoTransaction redone;
+    if (history.redoTransaction(redone, branchIdx) && redone.ops.length > 0) {
+      foreach (ref const(DeltaOp) op; redone.ops) {
+        if (op.set_track_prop.hasValue && op.set_track_prop.value.new_state
+            .project_bpm.hasValue) {
+          state.setBpm(op.set_track_prop.value.new_state.project_bpm.value);
+        }
+      }
       state.bumpRevision();
       if (ackSender)
         ackSender("REDO", true);

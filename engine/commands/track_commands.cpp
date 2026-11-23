@@ -120,9 +120,58 @@ void handleTrackCmd(const pb::commands::TrackCmd& cmd, ProjectState& state,
       }
       auto clip = std::make_unique<Clip>(std::move(*loaded));
       std::lock_guard<std::mutex> lock(state.tracks_mutex);
-      history.pushState(CaptureProjectState(state));
+      const bool track_existed =
+          state.tracks.count(tidx) > 0 && state.tracks[tidx] != nullptr;
       auto track = GetOrCreateTrack(state, tidx);
+
+      pb::history::UndoTransaction tx;
+      tx.set_label("Load Session Clip");
+      tx.set_timestamp_ms(currentTimestampMs());
+      if (!track_existed) {
+        auto* top = tx.add_ops()->mutable_track_entity();
+        top->set_track_index(static_cast<uint32_t>(tidx));
+        top->set_track_id(track->track_id);
+        top->set_existed_before(false);
+        top->set_exists_after(true);
+        top->set_lane_index(-1);
+      }
+      if (clip->type == Clip::Type::AUDIO) {
+        for (size_t i = 0; i < track->plugins.size(); ++i) {
+          if (track->plugins[i] && track->plugins[i]->isInstrument()) {
+            auto* pop = tx.add_ops()->mutable_plugin_entity();
+            pop->set_op_type(pb::history::PluginEntityDelta::OP_REMOVE);
+            pop->set_track_index(static_cast<uint32_t>(tidx));
+            pop->set_track_id(track->track_id);
+            pop->set_plugin_index(static_cast<uint32_t>(i));
+            pop->set_plugin_id(track->GetPluginId(i));
+            *pop->mutable_old_plugin() = BuildPluginProto(*track, i);
+            pop->set_old_bypassed(
+                track->plugin_bypass.count(static_cast<int>(i)) > 0 &&
+                track->plugin_bypass[static_cast<int>(i)]);
+            pop->set_old_mix(track->GetPluginMix(static_cast<int>(i)));
+          }
+        }
+      }
+      const bool had_old_clip =
+          track->clips.count(sidx) > 0 && track->clips[sidx] != nullptr;
+      pb::core::Clip old_clip_proto;
+      if (had_old_clip) {
+        old_clip_proto = BuildSessionClipProto(*track->clips[sidx]);
+      }
+
       if (track->InsertLoadedClip(sidx, std::move(clip), mpath)) {
+        auto* cop = tx.add_ops()->mutable_clip_entity();
+        cop->set_track_index(static_cast<uint32_t>(tidx));
+        cop->set_track_id(track->track_id);
+        cop->set_session_slot(sidx);
+        cop->set_lane_index(-1);
+        if (had_old_clip) {
+          *cop->mutable_old_session_clip() = std::move(old_clip_proto);
+        }
+        *cop->mutable_new_session_clip() =
+            BuildSessionClipProto(*track->clips[sidx]);
+        history.pushTransaction(std::move(tx));
+
         sendAck("LOAD_CLIP", true);
         std::string name = mpath;
         size_t last_slash = mpath.find_last_of("/\\");
@@ -140,9 +189,22 @@ void handleTrackCmd(const pb::commands::TrackCmd& cmd, ProjectState& state,
       std::lock_guard<std::mutex> lock(state.tracks_mutex);
       auto it = state.tracks.find(tidx);
       if (it != state.tracks.end() && it->second &&
-          it->second->clips.count(sidx)) {
-        history.pushState(CaptureProjectState(state));
+          it->second->clips.count(sidx) && it->second->clips[sidx]) {
+        pb::core::Clip old_clip_proto =
+            BuildSessionClipProto(*it->second->clips[sidx]);
         it->second->DeleteClip(sidx);
+
+        pb::history::UndoTransaction tx;
+        tx.set_label("Delete Session Clip");
+        tx.set_timestamp_ms(currentTimestampMs());
+        auto* cop = tx.add_ops()->mutable_clip_entity();
+        cop->set_track_index(static_cast<uint32_t>(tidx));
+        cop->set_track_id(it->second->track_id);
+        cop->set_session_slot(sidx);
+        cop->set_lane_index(-1);
+        *cop->mutable_old_session_clip() = std::move(old_clip_proto);
+        history.pushTransaction(std::move(tx));
+
         sendAck("DELETE_CLIP", true);
         sendClipInfo(tidx, sidx, "", "");
         commitTrackDiff(state, tidx);
@@ -239,7 +301,8 @@ void handleTrackCmd(const pb::commands::TrackCmd& cmd, ProjectState& state,
       auto clip = Track::PrepareTimelineClip(path, dur_beats, sr, pattern_idx);
       std::lock_guard<std::mutex> lock(state.tracks_mutex);
       if (clip) {
-        history.pushState(CaptureProjectState(state));
+        const bool track_existed =
+            state.tracks.count(tidx) > 0 && state.tracks[tidx] != nullptr;
         auto* track = GetOrCreateTrack(state, tidx);
         track->InsertPreparedTimelineClip(std::move(clip), path, start,
                                           state.bpm.load(), pattern_idx);
@@ -255,6 +318,29 @@ void handleTrackCmd(const pb::commands::TrackCmd& cmd, ProjectState& state,
               }
             }
           }
+
+          pb::history::UndoTransaction tx;
+          tx.set_label("Add Timeline Clip");
+          tx.set_timestamp_ms(currentTimestampMs());
+          if (!track_existed) {
+            auto* top = tx.add_ops()->mutable_track_entity();
+            top->set_track_index(static_cast<uint32_t>(tidx));
+            top->set_track_id(track->track_id);
+            top->set_existed_before(false);
+            top->set_exists_after(true);
+            top->set_lane_index(-1);
+          }
+          auto* cop = tx.add_ops()->mutable_clip_entity();
+          cop->set_track_index(static_cast<uint32_t>(tidx));
+          cop->set_track_id(track->track_id);
+          cop->set_session_slot(-1);
+          cop->set_lane_index(-1);
+          cop->set_clip_index(static_cast<uint32_t>(new_cidx));
+          cop->set_clip_id(added->clip_id);
+          *cop->mutable_new_timeline_clip() =
+              BuildTimelineClipProto(new_cidx, *added);
+          history.pushTransaction(std::move(tx));
+
           commitClipDiff(state, tidx, new_cidx);
         }
       }
@@ -266,13 +352,27 @@ void handleTrackCmd(const pb::commands::TrackCmd& cmd, ProjectState& state,
       std::lock_guard<std::mutex> lock(state.tracks_mutex);
       auto it = state.tracks.find(tidx);
       if (it != state.tracks.end() && it->second && cidx >= 0 &&
-          cidx < static_cast<int>(it->second->timeline_clips.size())) {
-        history.pushState(CaptureProjectState(state));
-        uint64_t removed_id = it->second->timeline_clips[cidx]
-                                  ? it->second->timeline_clips[cidx]->clip_id
-                                  : 0;
-        if (removed_id == 0) removed_id = state.allocEntityId();
+          cidx < static_cast<int>(it->second->timeline_clips.size()) &&
+          it->second->timeline_clips[cidx]) {
+        auto& tc = it->second->timeline_clips[cidx];
+        if (tc->clip_id == 0) tc->clip_id = state.allocEntityId();
+        uint64_t removed_id = tc->clip_id;
+        pb::core::TimelineClip old_tc_proto = BuildTimelineClipProto(cidx, *tc);
         it->second->RemoveTimelineClip(cidx);
+
+        pb::history::UndoTransaction tx;
+        tx.set_label("Remove Timeline Clip");
+        tx.set_timestamp_ms(currentTimestampMs());
+        auto* cop = tx.add_ops()->mutable_clip_entity();
+        cop->set_track_index(static_cast<uint32_t>(tidx));
+        cop->set_track_id(it->second->track_id);
+        cop->set_session_slot(-1);
+        cop->set_lane_index(-1);
+        cop->set_clip_index(static_cast<uint32_t>(cidx));
+        cop->set_clip_id(removed_id);
+        *cop->mutable_old_timeline_clip() = std::move(old_tc_proto);
+        history.pushTransaction(std::move(tx));
+
         commitClipDiff(state, tidx, cidx, removed_id);
       }
       sendAck("REMOVE_TIMELINE_CLIP", true);
@@ -423,7 +523,8 @@ void handleTrackCmd(const pb::commands::TrackCmd& cmd, ProjectState& state,
         if (src_cidx >= 0 && src_cidx < (int)src_track->timeline_clips.size() &&
             src_track->timeline_clips[src_cidx] &&
             src_track->timeline_clips[src_cidx]->clip) {
-          history.pushState(CaptureProjectState(state));
+          const bool dst_existed = state.tracks.count(target_tidx) > 0 &&
+                                   state.tracks[target_tidx] != nullptr;
           auto& src_tc = src_track->timeline_clips[src_cidx];
           auto new_tc = std::make_unique<TimelineClip>();
           new_tc->clip_id = state.allocEntityId();
@@ -455,6 +556,29 @@ void handleTrackCmd(const pb::commands::TrackCmd& cmd, ProjectState& state,
           dest_track->timeline_clips.push_back(std::move(new_tc));
           int new_cidx = (int)dest_track->timeline_clips.size() - 1;
           auto& added = dest_track->timeline_clips[new_cidx];
+
+          pb::history::UndoTransaction tx;
+          tx.set_label("Copy Timeline Clip");
+          tx.set_timestamp_ms(currentTimestampMs());
+          if (!dst_existed) {
+            auto* top = tx.add_ops()->mutable_track_entity();
+            top->set_track_index(static_cast<uint32_t>(target_tidx));
+            top->set_track_id(dest_track->track_id);
+            top->set_existed_before(false);
+            top->set_exists_after(true);
+            top->set_lane_index(-1);
+          }
+          auto* cop = tx.add_ops()->mutable_clip_entity();
+          cop->set_track_index(static_cast<uint32_t>(target_tidx));
+          cop->set_track_id(dest_track->track_id);
+          cop->set_session_slot(-1);
+          cop->set_lane_index(-1);
+          cop->set_clip_index(static_cast<uint32_t>(new_cidx));
+          cop->set_clip_id(added->clip_id);
+          *cop->mutable_new_timeline_clip() =
+              BuildTimelineClipProto(new_cidx, *added);
+          history.pushTransaction(std::move(tx));
+
           // Compute display info
           std::string clipname = added->clip->path;
           if (clipname.empty())
@@ -602,11 +726,13 @@ void handleTrackCmd(const pb::commands::TrackCmd& cmd, ProjectState& state,
       // Phase 3: Re-acquire mutex, mute original, load bounced clip
       {
         std::lock_guard<std::mutex> lock(state.tracks_mutex);
-        history.pushState(CaptureProjectState(state));
-
-        // Mute the original clip
         auto& tc = state.tracks[tidx]->timeline_clips[cidx];
+        if (tc->clip_id == 0) tc->clip_id = state.allocEntityId();
+        auto old_src_state = captureTimelineClipTransformState(
+            tidx, state.tracks[tidx]->track_id, cidx, *tc);
         tc->muted = true;
+        auto new_src_state = captureTimelineClipTransformState(
+            tidx, state.tracks[tidx]->track_id, cidx, *tc);
 
         // Notify GUI about muted source clip
         std::string clipname = tc->clip ? tc->clip->path : "";
@@ -651,6 +777,22 @@ void handleTrackCmd(const pb::commands::TrackCmd& cmd, ProjectState& state,
         }
         int new_cidx = (int)new_track->timeline_clips.size();
         new_track->timeline_clips.push_back(std::move(new_tc));
+
+        pb::history::UndoTransaction tx;
+        tx.set_label("Bounce Clip In Place");
+        tx.set_timestamp_ms(currentTimestampMs());
+        auto* mute_op = tx.add_ops()->mutable_clip_transform();
+        mute_op->set_clip_id(tc->clip_id);
+        *mute_op->mutable_old_state() = std::move(old_src_state);
+        *mute_op->mutable_new_state() = std::move(new_src_state);
+        auto* trk_op = tx.add_ops()->mutable_track_entity();
+        trk_op->set_track_index(static_cast<uint32_t>(new_tidx));
+        trk_op->set_track_id(new_track->track_id);
+        trk_op->set_existed_before(false);
+        trk_op->set_exists_after(true);
+        trk_op->set_lane_index(-1);
+        *trk_op->mutable_new_track() = BuildTrackProto(new_tidx, *new_track);
+        history.pushTransaction(std::move(tx));
 
         // Notify GUI about new track and clip
         sendTrackInfo(new_tidx, "Bounced");

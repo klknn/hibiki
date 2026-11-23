@@ -436,7 +436,25 @@ message Notification {
     DrumPadNotification drum_pad = 32;
     SequencerSync sequencer_sync = 33;
     StateSync state_sync = 34;
+    HistoryTreeInfo history_tree_info = 35;
   }
+}
+
+// Summary of a single node in the engine's Undo Tree (Phase 2c).
+message HistoryTreeNodeInfo {
+  uint64 node_id = 1;
+  uint64 parent_id = 2;
+  string label = 3;
+  int64 timestamp_ms = 4;
+  repeated uint64 children_ids = 5;
+}
+
+// Undo Tree topology and active node cursor sent on ACTION_LIST_HISTORY or
+// history branch transitions.
+message HistoryTreeInfo {
+  uint64 current_node_id = 1;
+  uint64 root_node_id = 2;
+  repeated HistoryTreeNodeInfo nodes = 3;
 }
 
 // Full Channel Rack / Sequencer state sync notification.

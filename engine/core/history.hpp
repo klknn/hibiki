@@ -88,8 +88,8 @@ class HistoryManager {
                     std::vector<pb::history::UndoTransaction>& out_undo_path,
                     std::vector<pb::history::UndoTransaction>& out_redo_path);
 
-  // Snapshot fallback helpers (routes byte snapshots through UndoTransaction
-  // with `full_snapshot_fallback` while preserving full undo-tree branching).
+  // Byte-snapshot helpers for standalone HistoryManager unit tests (preserves
+  // full undo-tree branching and coalescing).
   void pushState(const std::vector<uint8_t>& state,
                  const std::string& label = "Snapshot",
                  int64_t timestamp_ms = 0,

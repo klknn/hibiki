@@ -196,8 +196,27 @@ void handleSequencerCmd(const pb::commands::SequencerCmd& cmd,
       std::unique_ptr<IPlugin> displaced;
       {
         std::lock_guard<std::mutex> lock(state.tracks_mutex);
-        history.pushState(CaptureProjectState(state));
+        bool ch_existed = false;
+        for (const auto& c : state.sequencer_channels) {
+          if (c.channel_index == ch_idx) {
+            ch_existed = true;
+            break;
+          }
+        }
+        const int gen_tidx = 100 + ch_idx;
+        const bool gen_track_existed = state.tracks.count(gen_tidx) > 0 &&
+                                       state.tracks[gen_tidx] != nullptr;
+        pb::core::Track old_gen_track_proto;
+        if (gen_track_existed) {
+          old_gen_track_proto =
+              BuildTrackProto(gen_tidx, *state.tracks[gen_tidx]);
+        }
+
         SequencerChannel* ch = findOrCreateChannel(state, ch_idx);
+        pb::core::SequencerChannel old_ch_proto;
+        if (ch_existed) {
+          old_ch_proto = BuildSequencerChannelProto(*ch);
+        }
         if (!cmd.name().empty()) ch->name = cmd.name();
         if (!cmd.uri().empty()) ch->uri = cmd.uri();
         if (!cmd.category().empty()) ch->category = cmd.category();
@@ -233,6 +252,32 @@ void handleSequencerCmd(const pb::commands::SequencerCmd& cmd,
             }
           }
         }
+
+        pb::history::UndoTransaction tx;
+        tx.set_label("Add Channel " + ch->name);
+        tx.set_timestamp_ms(currentTimestampMs());
+        auto* sop = tx.add_ops()->mutable_step_seq();
+        sop->set_channel_index(static_cast<uint32_t>(ch_idx));
+        sop->set_channel_id(ch->channel_id);
+        sop->set_step_index(-1);
+        sop->set_graph_param(-1);
+        sop->set_pattern_existed_before(true);
+        sop->set_channel_existed_before(ch_existed);
+        if (ch_existed) *sop->mutable_old_channel() = std::move(old_ch_proto);
+        *sop->mutable_new_channel() = BuildSequencerChannelProto(*ch);
+
+        auto* top = tx.add_ops()->mutable_track_entity();
+        top->set_track_index(static_cast<uint32_t>(gen_tidx));
+        top->set_track_id(trk->track_id);
+        top->set_existed_before(gen_track_existed);
+        top->set_exists_after(true);
+        top->set_lane_index(-1);
+        if (gen_track_existed) {
+          *top->mutable_old_track() = std::move(old_gen_track_proto);
+        }
+        *top->mutable_new_track() = BuildTrackProto(gen_tidx, *trk);
+        history.pushTransaction(std::move(tx));
+
         commitChannelDiff(state, ch_idx, /*include_generator_track=*/true);
       }
       sendAck("SEQ_ADD_CHANNEL", true);

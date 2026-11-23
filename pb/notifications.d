@@ -341,6 +341,21 @@ struct Notification {
   @ProtoField(32, true, "response") ProtoOptional!(DrumPadNotification) drum_pad;
   @ProtoField(33, true, "response") ProtoOptional!(SequencerSync) sequencer_sync;
   @ProtoField(34, true, "response") ProtoOptional!(StateSync) state_sync;
+  @ProtoField(35, true, "response") ProtoOptional!(HistoryTreeInfo) history_tree_info;
+}
+
+struct HistoryTreeNodeInfo {
+  @ProtoField(1) ulong node_id = 0;
+  @ProtoField(2) ulong parent_id = 0;
+  @ProtoField(3) string label;
+  @ProtoField(4) long timestamp_ms = 0;
+  @ProtoField(5) ulong[] children_ids;
+}
+
+struct HistoryTreeInfo {
+  @ProtoField(1) ulong current_node_id = 0;
+  @ProtoField(2) ulong root_node_id = 0;
+  @ProtoField(3) HistoryTreeNodeInfo[] nodes;
 }
 
 struct SequencerSync {

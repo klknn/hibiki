@@ -183,10 +183,16 @@ message ProjectCmd {
     ACTION_COLLECT_FILES = 8;  // Gather external files into project dir
     ACTION_CLEAR_HISTORY =
         9;  // Clear undo/redo stack (e.g. after template init)
+    ACTION_LIST_HISTORY = 10;  // Request Undo Tree node list (HistoryTreeInfo)
+    ACTION_SWITCH_HISTORY_NODE =
+        11;  // Jump to target_node_id in the Undo Tree via LCA path
   }
   Action action = 1;
   string path = 2;
   float bpm = 3;
+  uint64 target_node_id = 4;  // Target node for ACTION_SWITCH_HISTORY_NODE
+  optional int32 branch_index =
+      5;  // Optional child branch index for ACTION_REDO
 }
 
 // ─── Settings ───────────────────────────────────────────────────────

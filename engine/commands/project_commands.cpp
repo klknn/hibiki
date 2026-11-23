@@ -17,6 +17,30 @@
 
 namespace hibiki {
 
+namespace {
+
+void emitHistoryTreeInfo(const HistoryManager& history) {
+  pb::notifications::Notification n;
+  auto* hti = n.mutable_history_tree_info();
+  hti->set_current_node_id(history.currentNodeId());
+  hti->set_root_node_id(history.rootNodeId());
+  for (const auto& node : history.nodes()) {
+    auto* info = hti->add_nodes();
+    info->set_node_id(node.node_id());
+    info->set_parent_id(node.parent_id());
+    info->set_label(node.label());
+    info->set_timestamp_ms(node.timestamp_ms());
+    for (uint64_t cid : node.children_ids()) {
+      info->add_children_ids(cid);
+    }
+  }
+  std::string data;
+  n.SerializeToString(&data);
+  sendNotification(reinterpret_cast<const uint8_t*>(data.data()), data.size());
+}
+
+}  // namespace
+
 void handleProjectCmd(const pb::commands::ProjectCmd& cmd, ProjectState& state,
                       HistoryManager& history) {
   switch (cmd.action()) {
@@ -72,16 +96,16 @@ void handleProjectCmd(const pb::commands::ProjectCmd& cmd, ProjectState& state,
     }
     case pb::commands::ProjectCmd::ACTION_LOAD: {
       std::lock_guard<std::mutex> lock(state.tracks_mutex);
-      history.pushState(CaptureProjectState(state));
       auto load_status = LoadProject(state, cmd.path());
       if (load_status.ok()) {
+        history.clear();
         state.project_dir =
             std::filesystem::path(cmd.path()).parent_path().string();
         state.bumpRevision();
+        SyncProjectToGui(state);
       } else {
         LOG(ERROR) << "Load failed: " << load_status.message();
       }
-      SyncProjectToGui(state);
       sendAck("LOAD_PROJECT", load_status.ok());
       // Notify GUI of project directory
       if (!state.project_dir.empty()) {
@@ -113,12 +137,31 @@ void handleProjectCmd(const pb::commands::ProjectCmd& cmd, ProjectState& state,
     }
     case pb::commands::ProjectCmd::ACTION_REDO: {
       std::lock_guard<std::mutex> lock(state.tracks_mutex);
-      if (redoProjectTransaction(state, history)) {
+      int branch_idx = cmd.has_branch_index() ? cmd.branch_index() : -1;
+      if (redoProjectTransaction(state, history, branch_idx)) {
         state.bumpRevision();
         SyncProjectToGui(state);
         sendAck("REDO", true);
       } else {
         sendAck("REDO", false);
+      }
+      break;
+    }
+    case pb::commands::ProjectCmd::ACTION_LIST_HISTORY: {
+      std::lock_guard<std::mutex> lock(state.tracks_mutex);
+      emitHistoryTreeInfo(history);
+      sendAck("LIST_HISTORY", true);
+      break;
+    }
+    case pb::commands::ProjectCmd::ACTION_SWITCH_HISTORY_NODE: {
+      std::lock_guard<std::mutex> lock(state.tracks_mutex);
+      if (switchToProjectHistoryNode(state, history, cmd.target_node_id())) {
+        state.bumpRevision();
+        SyncProjectToGui(state);
+        emitHistoryTreeInfo(history);
+        sendAck("SWITCH_HISTORY_NODE", true);
+      } else {
+        sendAck("SWITCH_HISTORY_NODE", false);
       }
       break;
     }

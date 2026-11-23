@@ -176,9 +176,6 @@ void HistoryManager::coalesceDeltaOp(pb::history::DeltaOp& dst,
         }
       }
       break;
-    case pb::history::DeltaOp::kFullSnapshotFallback:
-      // Preserve dst's initial before-snapshot on coalesced fallback ops.
-      break;
     case pb::history::DeltaOp::OP_NOT_SET:
       break;
   }
@@ -350,8 +347,6 @@ void HistoryManager::pushState(const std::vector<uint8_t>& state,
   tx.set_label(label);
   tx.set_timestamp_ms(timestamp_ms);
   tx.set_coalesce_key(coalesce_key);
-  auto* op = tx.add_ops();
-  op->set_full_snapshot_fallback(state.data(), state.size());
 
   const uint64_t prev_head = current_node_id_;
   const uint64_t new_head = pushTransaction(std::move(tx));
@@ -370,11 +365,6 @@ bool HistoryManager::undo(const std::vector<uint8_t>& current_state,
   auto snap_it = node_snapshots_.find(current_node_id_);
   if (snap_it != node_snapshots_.end()) {
     out_state = snap_it->second;
-    return true;
-  }
-  if (undone->ops_size() > 0 && undone->ops(0).has_full_snapshot_fallback()) {
-    const auto& bytes = undone->ops(0).full_snapshot_fallback();
-    out_state.assign(bytes.begin(), bytes.end());
     return true;
   }
   return false;

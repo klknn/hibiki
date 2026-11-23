@@ -314,7 +314,7 @@ struct HistoryManagerD {
     return true;
   }
 
-  /// Pushes a binary snapshot onto the undo tree via `full_snapshot_fallback`.
+  /// Pushes a binary snapshot onto the undo tree.
   void pushState(const(ubyte)[] state, string label = "Snapshot",
       long timestampMs = 0, string coalesceKey = "") pure nothrow @safe {
     if (maxHistory == 0)
@@ -325,15 +325,11 @@ struct HistoryManagerD {
     tx.label = label;
     tx.timestamp_ms = timestampMs;
     tx.coalesce_key = coalesceKey;
-    DeltaOp op;
-    ubyte[] copy = state.dup;
-    op.full_snapshot_fallback.set(copy);
-    tx.ops = [op];
 
     ulong prevHead = currentNodeId_;
     ulong newHead = pushTransaction(tx);
     if (newHead != prevHead) {
-      nodeSnapshots_[parentId] = copy;
+      nodeSnapshots_[parentId] = state.dup;
     }
   }
 
@@ -348,10 +344,6 @@ struct HistoryManagerD {
       return false;
     if (auto p = currentNodeId_ in nodeSnapshots_) {
       outState = (*p).dup;
-      return true;
-    }
-    if (undone.ops.length > 0 && undone.ops[0].full_snapshot_fallback.hasValue) {
-      outState = undone.ops[0].full_snapshot_fallback.value.dup;
       return true;
     }
     return false;

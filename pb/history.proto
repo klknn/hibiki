@@ -198,7 +198,6 @@ message DeltaOp {
     TrackEntityDelta track_entity = 7;
     PluginEntityDelta plugin_entity = 8;
     ClipEntityDelta clip_entity = 9;
-    bytes full_snapshot_fallback = 99;
   }
 }
 

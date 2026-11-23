@@ -119,9 +119,13 @@ void EnsureProjectEntityIds(ProjectState& state) {
 
 static void SerializeClipMidiEvents(const Clip& clip,
                                     pb::core::Clip* proto_clip) {
-  proto_clip->set_type(clip.type == Clip::Type::MIDI
-                           ? pb::core::CLIP_TYPE_MIDI
-                           : pb::core::CLIP_TYPE_AUDIO);
+  if (clip.type == Clip::Type::MIDI) {
+    proto_clip->set_type(pb::core::CLIP_TYPE_MIDI);
+  } else if (clip.type == Clip::Type::AUTOMATION) {
+    proto_clip->set_type(pb::core::CLIP_TYPE_AUTOMATION);
+  } else {
+    proto_clip->set_type(pb::core::CLIP_TYPE_AUDIO);
+  }
   proto_clip->set_path(clip.path);
   proto_clip->set_name(clip.name);
   proto_clip->set_is_loop(clip.is_loop);
@@ -130,6 +134,9 @@ static void SerializeClipMidiEvents(const Clip& clip,
 
   for (float val : clip.waveform_summary) {
     proto_clip->add_waveform_summary(val);
+  }
+  for (const auto& pt : clip.automation_points) {
+    *proto_clip->add_automation_points() = pt;
   }
 
   if (clip.type == Clip::Type::MIDI) {
@@ -156,6 +163,93 @@ static void SerializeClipMidiEvents(const Clip& clip,
       }
     }
   }
+}
+
+hibiki::pb::core::Clip BuildSessionClipProto(const Clip& clip) {
+  hibiki::pb::core::Clip pc;
+  SerializeClipMidiEvents(clip, &pc);
+  return pc;
+}
+
+hibiki::pb::core::Plugin BuildPluginProto(const Track& track, size_t pi) {
+  hibiki::pb::core::Plugin ps;
+  if (pi >= track.plugins.size() || !track.plugins[pi]) return ps;
+  const auto& plugin = track.plugins[pi];
+  ps.set_path(plugin->getPath());
+  ps.set_plugin_index(plugin->getPluginIndex());
+  ps.set_sub_plugin_index(plugin->getPluginIndex());
+  ps.set_plugin_id(track.GetPluginId(pi));
+  ps.set_name(plugin->getName());
+  ps.set_is_instrument(plugin->isInstrument());
+
+  std::vector<uint8_t> stateBytes;
+  if (plugin->getState(stateBytes)) {
+    ps.set_state(reinterpret_cast<const char*>(stateBytes.data()),
+                 stateBytes.size());
+  }
+
+  int num_params = plugin->getParameterCount();
+  for (int p = 0; p < num_params; ++p) {
+    VstParamInfo info;
+    if (plugin->getParameterInfo(p, info)) {
+      double val = plugin->getParameterValue(info.id);
+      auto* param = ps.add_params();
+      param->set_id(info.id);
+      param->set_name(info.name);
+      param->set_default_value(static_cast<float>(info.defaultValue));
+      param->set_current_value(static_cast<float>(val));
+    }
+  }
+
+  auto sc_it = track.plugin_sidechain.find(static_cast<int>(pi));
+  if (sc_it != track.plugin_sidechain.end() &&
+      sc_it->second.source_track_index >= 0) {
+    ps.set_sidechain_track_index(sc_it->second.source_track_index);
+  }
+
+  if (auto* dm = dynamic_cast<BuiltinDrumMachine*>(plugin.get())) {
+    dm->serializeState(ps.mutable_drum_machine_state());
+  }
+  return ps;
+}
+
+hibiki::pb::core::AutomationLane BuildAutomationLaneProto(
+    size_t lane_idx, const AutomationLane& lane,
+    const std::vector<std::unique_ptr<IPlugin>>& plugins) {
+  hibiki::pb::core::AutomationLane als;
+  als.set_lane_id(static_cast<uint32_t>(lane_idx));
+  als.set_plugin_index(lane.plugin_idx);
+  als.set_plugin_id(lane.plugin_id);
+  als.set_param_id(lane.param_id);
+  if (lane.plugin_idx >= 0 &&
+      lane.plugin_idx < static_cast<int>(plugins.size()) &&
+      plugins[lane.plugin_idx]) {
+    auto& plug = plugins[lane.plugin_idx];
+    int nparams = plug->getParameterCount();
+    for (int p = 0; p < nparams; ++p) {
+      VstParamInfo info;
+      if (plug->getParameterInfo(p, info) && info.id == lane.param_id) {
+        als.set_param_name(info.name);
+        break;
+      }
+    }
+  }
+  for (size_t cidx = 0; cidx < lane.clips.size(); ++cidx) {
+    const auto& tc = lane.clips[cidx];
+    if (!tc || !tc->clip) continue;
+    auto* tcs = als.add_clips();
+    tcs->set_clip_index(static_cast<uint32_t>(cidx));
+    tcs->set_clip_id(tc->clip_id);
+    auto* clip = tcs->mutable_clip();
+    clip->set_type(hibiki::pb::core::CLIP_TYPE_AUTOMATION);
+    clip->set_name(tc->clip->name);
+    clip->set_duration_beats(tc->duration_beats);
+    tcs->set_start_time_sec(tc->start_time_sec);
+    for (const auto& pt : tc->clip->automation_points) {
+      *clip->add_automation_points() = pt;
+    }
+  }
+  return als;
 }
 
 hibiki::pb::core::TimelineClip BuildTimelineClipProto(int clip_idx,
@@ -416,6 +510,339 @@ hibiki::pb::core::Project BuildProjectSnapshot(const ProjectState& state) {
 
 static hibiki::pb::core::Project BuildProjectProto(const ProjectState& state) {
   return BuildProjectSnapshot(state);
+}
+
+std::unique_ptr<Clip> BuildClipFromProto(
+    const hibiki::pb::core::Clip& clip_data, double sample_rate) {
+  std::unique_ptr<Clip> clip;
+  if (clip_data.type() == pb::core::CLIP_TYPE_AUTOMATION) {
+    clip = std::make_unique<Clip>();
+    clip->type = Clip::Type::AUTOMATION;
+    clip->name = clip_data.name();
+    clip->duration_beats = clip_data.duration_beats();
+    for (const auto& pt : clip_data.automation_points()) {
+      clip->automation_points.push_back(pt);
+    }
+    return clip;
+  }
+
+  if (clip_data.type() == pb::core::CLIP_TYPE_MIDI) {
+    bool loaded_from_file = false;
+    if (clip_data.path().empty() ||
+        clip_data.path().rfind("pattern://", 0) == 0) {
+      clip = std::make_unique<Clip>();
+      clip->type = Clip::Type::MIDI;
+      clip->path = clip_data.path();
+      clip->duration_beats = clip_data.duration_beats();
+      clip->duration_sec = 0.0;
+    } else {
+      auto result =
+          hibiki::LoadClip(clip_data.path(), clip_data.is_loop(), sample_rate);
+      if (result.ok()) {
+        clip = std::make_unique<Clip>(std::move(*result));
+        loaded_from_file = true;
+        if (clip_data.duration_beats() > 0.0f) {
+          clip->duration_beats = clip_data.duration_beats();
+        }
+      } else {
+        clip = std::make_unique<Clip>();
+        clip->type = Clip::Type::MIDI;
+        clip->path = clip_data.path();
+        clip->duration_beats = clip_data.duration_beats();
+        clip->duration_sec = 0.0;
+      }
+    }
+
+    bool keep_file_events = false;
+    if (loaded_from_file) {
+      pb::core::Clip check_proto;
+      SerializeClipMidiEvents(*clip, &check_proto);
+      if (check_proto.midi_events_size() == clip_data.midi_events_size()) {
+        keep_file_events = true;
+        for (int i = 0; i < clip_data.midi_events_size(); ++i) {
+          const auto& a = check_proto.midi_events(i);
+          const auto& b = clip_data.midi_events(i);
+          if (a.tick() != b.tick() || a.pitch() != b.pitch() ||
+              a.duration_ticks() != b.duration_ticks() ||
+              a.velocity() != b.velocity()) {
+            keep_file_events = false;
+            break;
+          }
+        }
+      }
+    }
+
+    if (!keep_file_events) {
+      clip->midi_events.clear();
+      const double ppq =
+          clip_data.resolution() > 0 ? clip_data.resolution() : 480.0;
+      for (const auto& ev : clip_data.midi_events()) {
+        double startBeats = (double)ev.tick() / ppq;
+        double endBeats = (double)(ev.tick() + ev.duration_ticks()) / ppq;
+        MidiEvent noteOn;
+        noteOn.beats = startBeats;
+        noteOn.type = 0x90;
+        noteOn.channel = 0;
+        noteOn.note = (uint8_t)ev.pitch();
+        noteOn.velocity = (uint8_t)ev.velocity();
+        clip->midi_events.push_back(noteOn);
+
+        MidiEvent noteOff;
+        noteOff.beats = endBeats;
+        noteOff.type = 0x80;
+        noteOff.channel = 0;
+        noteOff.note = (uint8_t)ev.pitch();
+        noteOff.velocity = 0;
+        clip->midi_events.push_back(noteOff);
+      }
+      std::stable_sort(clip->midi_events.begin(), clip->midi_events.end(),
+                       [](const MidiEvent& a, const MidiEvent& b) {
+                         if (a.beats != b.beats) return a.beats < b.beats;
+                         return isNoteOff(a) && isNoteOn(b);
+                       });
+    }
+  } else {
+    auto result =
+        hibiki::LoadClip(clip_data.path(), clip_data.is_loop(), sample_rate);
+    if (result.ok()) {
+      clip = std::make_unique<Clip>(std::move(*result));
+    } else {
+      clip = std::make_unique<Clip>();
+      clip->type = Clip::Type::AUDIO;
+      clip->path = clip_data.path();
+      clip->duration_sec = clip_data.duration_sec();
+    }
+  }
+
+  if (clip) {
+    clip->name = clip_data.name();
+    if (clip->name.empty() && !clip->path.empty()) {
+      std::string basename = clip->path;
+      size_t pos = basename.find_last_of("/\\");
+      if (pos != std::string::npos) basename = basename.substr(pos + 1);
+      clip->name = basename;
+    }
+    clip->is_loop = clip_data.is_loop();
+    clip->waveform_summary.assign(clip_data.waveform_summary().begin(),
+                                  clip_data.waveform_summary().end());
+  }
+  return clip;
+}
+
+std::unique_ptr<TimelineClip> BuildTimelineClipFromProto(
+    ProjectState& state, const hibiki::pb::core::TimelineClip& tc_data) {
+  auto tc = std::make_unique<TimelineClip>();
+  double sr = state.sample_rate.load();
+  if (std::isnan(sr) || sr <= 0.0) sr = 44100.0;
+  if (tc_data.has_clip()) {
+    tc->clip = BuildClipFromProto(tc_data.clip(), sr);
+  }
+  tc->start_time_sec = tc_data.start_time_sec();
+  tc->duration_sec =
+      tc->clip ? tc->clip->duration_sec : tc_data.clip().duration_sec();
+  tc->duration_beats = tc_data.duration_beats() > 0
+                           ? tc_data.duration_beats()
+                           : (tc->clip ? tc->clip->duration_beats : 0.0);
+  tc->loop_interval_beats = tc_data.loop_interval_beats();
+  tc->alias_source = tc_data.alias_source();
+  tc->trim_start_beats = tc_data.clip().trim_start_beats();
+  if (tc_data.clip().is_loop() && tc->clip) {
+    tc->clip->is_loop = true;
+  }
+  tc->fade_in_sec = tc_data.fade_in_sec();
+  tc->fade_out_sec = tc_data.fade_out_sec();
+  tc->muted = tc_data.muted();
+  tc->pattern_index =
+      tc_data.has_pattern_index() ? tc_data.pattern_index() : -1;
+  tc->pattern_id = tc_data.pattern_id();
+  if (tc_data.clip_id() != 0) {
+    tc->clip_id = tc_data.clip_id();
+    state.advanceEntityIdWatermark(tc->clip_id);
+  } else {
+    tc->clip_id = state.allocEntityId();
+  }
+  return tc;
+}
+
+AutomationLane BuildAutomationLaneFromProto(
+    ProjectState& state, const hibiki::pb::core::AutomationLane& lane_data) {
+  AutomationLane lane;
+  lane.plugin_idx = lane_data.plugin_index();
+  lane.plugin_id = lane_data.plugin_id();
+  lane.param_id = lane_data.param_id();
+  for (const auto& tc_data : lane_data.clips()) {
+    if (!tc_data.has_clip()) continue;
+    auto tc = std::make_unique<TimelineClip>();
+    if (tc_data.clip_id() != 0) {
+      tc->clip_id = tc_data.clip_id();
+      state.advanceEntityIdWatermark(tc->clip_id);
+    } else {
+      tc->clip_id = state.allocEntityId();
+    }
+    tc->clip = std::make_unique<Clip>();
+    tc->clip->type = Clip::Type::AUTOMATION;
+    tc->clip->name = tc_data.clip().name();
+    for (const auto& pt : tc_data.clip().automation_points()) {
+      tc->clip->automation_points.push_back(pt);
+    }
+    tc->start_time_sec = tc_data.start_time_sec();
+    tc->duration_beats = tc_data.clip().duration_beats();
+    tc->clip->duration_beats = tc->duration_beats;
+    lane.clips.push_back(std::move(tc));
+  }
+  return lane;
+}
+
+bool RestoreSinglePluginFromProto(ProjectState& state, Track& track,
+                                  size_t target_idx,
+                                  const hibiki::pb::core::Plugin& plugin_data,
+                                  bool bypassed, float mix,
+                                  bool replace_existing) {
+  if (plugin_data.path().empty()) return false;
+  double sr = state.sample_rate.load();
+  if (std::isnan(sr) || sr <= 0.0) sr = 44100.0;
+  auto plugin =
+      Track::CreateAndLoadPlugin(plugin_data.path(), plugin_data.plugin_index(),
+                                 track.index, sr, state.plugin_host_mode);
+  if (!plugin) return false;
+
+  if (!plugin_data.state().empty()) {
+    std::vector<uint8_t> state_bytes(plugin_data.state().begin(),
+                                     plugin_data.state().end());
+    plugin->setState(state_bytes);
+  }
+  for (const auto& param_data : plugin_data.params()) {
+    plugin->setParameterValue(param_data.id(), param_data.current_value());
+  }
+  if (plugin_data.has_drum_machine_state()) {
+    if (auto* dm = dynamic_cast<BuiltinDrumMachine*>(plugin.get())) {
+      dm->deserializeState(plugin_data.drum_machine_state());
+    }
+  }
+
+  if (track.plugin_ids.size() < track.plugins.size()) {
+    track.plugin_ids.resize(track.plugins.size(), 0);
+  }
+  uint64_t pid = plugin_data.plugin_id() != 0 ? plugin_data.plugin_id()
+                                              : state.allocEntityId();
+  state.advanceEntityIdWatermark(pid);
+
+  size_t slot = target_idx;
+  if (replace_existing && target_idx < track.plugins.size()) {
+    if (track.plugins[target_idx]) track.plugins[target_idx]->stopEditor();
+    track.plugins[target_idx] = std::move(plugin);
+    track.plugin_ids[target_idx] = pid;
+  } else {
+    slot = std::min(target_idx, track.plugins.size());
+    const int islot = static_cast<int>(slot);
+
+    std::map<int, bool> new_bypass;
+    for (auto& [idx, val] : track.plugin_bypass) {
+      new_bypass[idx >= islot ? idx + 1 : idx] = val;
+    }
+    track.plugin_bypass = std::move(new_bypass);
+
+    std::map<int, float> new_mix;
+    for (auto& [idx, val] : track.plugin_mix) {
+      new_mix[idx >= islot ? idx + 1 : idx] = val;
+    }
+    track.plugin_mix = std::move(new_mix);
+
+    std::map<int, Track::SidechainRoute> new_sc;
+    for (auto& [idx, val] : track.plugin_sidechain) {
+      new_sc[idx >= islot ? idx + 1 : idx] = val;
+    }
+    track.plugin_sidechain = std::move(new_sc);
+
+    std::map<int, PluginModulation> new_mods;
+    for (auto& [idx, val] : track.modulations) {
+      int nidx = idx >= islot ? idx + 1 : idx;
+      for (auto& s : val.slots) s.plugin_idx = nidx;
+      new_mods[nidx] = std::move(val);
+    }
+    track.modulations = std::move(new_mods);
+
+    track.plugins.insert(track.plugins.begin() + slot, std::move(plugin));
+    track.plugin_ids.insert(track.plugin_ids.begin() + slot, pid);
+  }
+
+  const int ipidx = static_cast<int>(slot);
+  if (bypassed) {
+    track.plugin_bypass[ipidx] = true;
+  } else {
+    track.plugin_bypass.erase(ipidx);
+  }
+  track.plugin_mix[ipidx] = std::clamp(mix, 0.0f, 1.0f);
+  if (plugin_data.has_sidechain_track_index() &&
+      plugin_data.sidechain_track_index() >= 0) {
+    track.plugin_sidechain[ipidx] = {plugin_data.sidechain_track_index()};
+  } else {
+    track.plugin_sidechain.erase(ipidx);
+  }
+  return true;
+}
+
+void RestoreTrackFromProto(ProjectState& state,
+                           const hibiki::pb::core::Track& track_data) {
+  const int tidx = static_cast<int>(track_data.track_index());
+  state.tracks.erase(tidx);
+  auto* track = GetOrCreateTrack(state, tidx);
+  if (track_data.track_id() != 0) {
+    track->track_id = track_data.track_id();
+    state.advanceEntityIdWatermark(track->track_id);
+  }
+  if (!track_data.name().empty()) {
+    track->name = track_data.name();
+  }
+  track->record_armed = track_data.record_armed();
+  track->input_device_id = track_data.input_device_id();
+  track->input_channel_start = track_data.input_channel_start();
+  track->input_stereo = track_data.input_stereo();
+  if (!track_data.midi_input_device_id().empty()) {
+    track->midi_input_device_id = track_data.midi_input_device_id();
+  }
+  track->track_type =
+      static_cast<Track::TrackType>(static_cast<int>(track_data.track_type()));
+  track->output_track_index = track_data.output_track_index();
+  track->aux_sends.clear();
+  for (const auto& send_data : track_data.aux_sends()) {
+    track->aux_sends.push_back({send_data.aux_track_index(), send_data.level(),
+                                send_data.pre_fader()});
+  }
+  track->group_parent_index = track_data.group_parent_index();
+  if (track_data.has_volume()) track->volume = track_data.volume();
+  if (track_data.has_pan()) track->pan = track_data.pan();
+  track->muted = track_data.muted();
+  track->soloed = track_data.soloed();
+  if (track_data.has_eq_low()) track->eq_low = track_data.eq_low();
+  if (track_data.has_eq_mid()) track->eq_mid = track_data.eq_mid();
+  if (track_data.has_eq_high()) track->eq_high = track_data.eq_high();
+  if (track_data.has_stereo_sep()) track->stereo_sep = track_data.stereo_sep();
+
+  std::set<int> bp_set(track_data.bypassed_plugins().begin(),
+                       track_data.bypassed_plugins().end());
+  for (int pi = 0; pi < track_data.plugins_size(); ++pi) {
+    float mix =
+        (pi < track_data.plugin_mix_size()) ? track_data.plugin_mix(pi) : 1.0f;
+    RestoreSinglePluginFromProto(state, *track, static_cast<size_t>(pi),
+                                 track_data.plugins(pi), bp_set.count(pi) > 0,
+                                 mix, /*replace_existing=*/false);
+  }
+  double sr = state.sample_rate.load();
+  if (std::isnan(sr) || sr <= 0.0) sr = 44100.0;
+  for (const auto& slot_data : track_data.session_slots()) {
+    if (!slot_data.has_clip()) continue;
+    auto clip = BuildClipFromProto(slot_data.clip(), sr);
+    if (clip) track->clips[slot_data.slot_index()] = std::move(clip);
+  }
+  for (const auto& tc_data : track_data.timeline_clips()) {
+    if (!tc_data.has_clip()) continue;
+    track->timeline_clips.push_back(BuildTimelineClipFromProto(state, tc_data));
+  }
+  for (const auto& lane_data : track_data.automation_lanes()) {
+    track->automation_lanes.push_back(
+        BuildAutomationLaneFromProto(state, lane_data));
+  }
 }
 
 // Helper: populate a ProjectState from a Project protobuf (no plugin loading)

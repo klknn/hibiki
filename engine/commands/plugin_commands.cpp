@@ -65,8 +65,53 @@ void handlePluginCmd(const pb::commands::PluginCmd& cmd, ProjectState& state,
         if (!loaded_plugin) {
           sendLog("Failed to load plugin: " + vpath);
         } else {
-          history.pushState(CaptureProjectState(state));
+          const bool track_existed =
+              state.tracks.count(tidx) > 0 && state.tracks[tidx] != nullptr;
           auto track = GetOrCreateTrack(state, tidx);
+
+          pb::history::UndoTransaction tx;
+          tx.set_label("Load Plugin " + loaded_plugin->getName());
+          tx.set_timestamp_ms(currentTimestampMs());
+          if (!track_existed) {
+            auto* top = tx.add_ops()->mutable_track_entity();
+            top->set_track_index(static_cast<uint32_t>(tidx));
+            top->set_track_id(track->track_id);
+            top->set_existed_before(false);
+            top->set_exists_after(true);
+            top->set_lane_index(-1);
+          }
+
+          // Capture any session audio clips that will be cleared by instrument
+          // exclusivity rule, and any existing instrument that will be
+          // displaced
+          bool has_old_inst = false;
+          pb::core::Plugin old_inst_proto;
+          bool old_inst_bp = false;
+          float old_inst_mix = 1.0f;
+          if (loaded_plugin->isInstrument()) {
+            for (const auto& [slot, clip] : track->clips) {
+              if (clip && clip->type == Clip::Type::AUDIO) {
+                auto* cop = tx.add_ops()->mutable_clip_entity();
+                cop->set_track_index(static_cast<uint32_t>(tidx));
+                cop->set_track_id(track->track_id);
+                cop->set_session_slot(slot);
+                cop->set_lane_index(-1);
+                *cop->mutable_old_session_clip() = BuildSessionClipProto(*clip);
+              }
+            }
+            for (size_t i = 0; i < track->plugins.size(); ++i) {
+              if (track->plugins[i] && track->plugins[i]->isInstrument()) {
+                has_old_inst = true;
+                old_inst_proto = BuildPluginProto(*track, i);
+                old_inst_bp =
+                    track->plugin_bypass.count(static_cast<int>(i)) > 0 &&
+                    track->plugin_bypass[static_cast<int>(i)];
+                old_inst_mix = track->GetPluginMix(static_cast<int>(i));
+                break;
+              }
+            }
+          }
+
           auto result = track->InsertLoadedPlugin(std::move(loaded_plugin));
           displaced = std::move(result.displaced);
           int target_idx = result.index;
@@ -75,6 +120,26 @@ void handlePluginCmd(const pb::commands::PluginCmd& cmd, ProjectState& state,
                                state.allocEntityId());
             auto& plugin = track->plugins[target_idx];
             bool bp = track->plugin_bypass.count(target_idx) > 0;
+
+            auto* pop = tx.add_ops()->mutable_plugin_entity();
+            pop->set_op_type(
+                pb::history::PluginEntityDelta::OP_INSERT_OR_REPLACE);
+            pop->set_track_index(static_cast<uint32_t>(tidx));
+            pop->set_track_id(track->track_id);
+            pop->set_plugin_index(static_cast<uint32_t>(target_idx));
+            pop->set_plugin_id(
+                track->GetPluginId(static_cast<size_t>(target_idx)));
+            if (has_old_inst) {
+              *pop->mutable_old_plugin() = std::move(old_inst_proto);
+              pop->set_old_bypassed(old_inst_bp);
+              pop->set_old_mix(old_inst_mix);
+            }
+            *pop->mutable_new_plugin() =
+                BuildPluginProto(*track, static_cast<size_t>(target_idx));
+            pop->set_new_bypassed(bp);
+            pop->set_new_mix(track->GetPluginMix(target_idx));
+            history.pushTransaction(std::move(tx));
+
             const auto params = collectParams(*plugin);
             sendParamList(tidx, target_idx, plugin->getName(),
                           plugin->isInstrument(), params, bp,
@@ -117,11 +182,30 @@ void handlePluginCmd(const pb::commands::PluginCmd& cmd, ProjectState& state,
         auto it = state.tracks.find(tidx);
         if (it != state.tracks.end() && it->second && pidx >= 0 &&
             pidx < static_cast<int>(it->second->plugins.size())) {
-          history.pushState(CaptureProjectState(state));
           auto* track = it->second.get();
+          pb::core::Plugin old_plug_proto =
+              BuildPluginProto(*track, static_cast<size_t>(pidx));
+          bool old_bp = track->plugin_bypass.count(pidx) > 0 &&
+                        track->plugin_bypass[pidx];
+          float old_mix = track->GetPluginMix(pidx);
+
           removed = track->RemovePlugin(pidx);
           sendAck("REMOVE_PLUGIN", removed != nullptr);
           if (removed) {
+            pb::history::UndoTransaction tx;
+            tx.set_label("Remove Plugin " + removed->getName());
+            tx.set_timestamp_ms(currentTimestampMs());
+            auto* pop = tx.add_ops()->mutable_plugin_entity();
+            pop->set_op_type(pb::history::PluginEntityDelta::OP_REMOVE);
+            pop->set_track_index(static_cast<uint32_t>(tidx));
+            pop->set_track_id(track->track_id);
+            pop->set_plugin_index(static_cast<uint32_t>(pidx));
+            pop->set_plugin_id(old_plug_proto.plugin_id());
+            *pop->mutable_old_plugin() = std::move(old_plug_proto);
+            pop->set_old_bypassed(old_bp);
+            pop->set_old_mix(old_mix);
+            history.pushTransaction(std::move(tx));
+
             // If we removed an instrument, close MIDI input so track
             // becomes a pure audio/effects track.
             if (removed->isInstrument()) {
@@ -385,8 +469,22 @@ void handlePluginCmd(const pb::commands::PluginCmd& cmd, ProjectState& state,
           int n = static_cast<int>(track->plugins.size());
           if (from_idx >= 0 && from_idx < n && to_idx >= 0 && to_idx < n &&
               from_idx != to_idx) {
-            history.pushState(CaptureProjectState(state));
+            uint64_t moved_pid =
+                track->GetPluginId(static_cast<size_t>(from_idx));
             track->ReorderPlugin(from_idx, to_idx);
+
+            pb::history::UndoTransaction tx;
+            tx.set_label("Reorder Plugin");
+            tx.set_timestamp_ms(currentTimestampMs());
+            auto* pop = tx.add_ops()->mutable_plugin_entity();
+            pop->set_op_type(pb::history::PluginEntityDelta::OP_REORDER);
+            pop->set_track_index(static_cast<uint32_t>(tidx));
+            pop->set_track_id(track->track_id);
+            pop->set_plugin_index(static_cast<uint32_t>(from_idx));
+            pop->set_target_plugin_index(static_cast<uint32_t>(to_idx));
+            pop->set_plugin_id(moved_pid);
+            history.pushTransaction(std::move(tx));
+
             // Re-send param lists for all plugins at their new indices
             for (int i = 0; i < (int)track->plugins.size(); ++i) {
               auto& p = track->plugins[i];

@@ -39,13 +39,28 @@ void handleAutomationCmd(const pb::commands::AutomationCmd& cmd,
       int pidx = cmd.target().plugin_index();
       uint32_t param_id = cmd.param_id();
       std::lock_guard<std::mutex> lock(state.tracks_mutex);
-      history.pushState(CaptureProjectState(state));
+      const bool track_existed =
+          state.tracks.count(tidx) > 0 && state.tracks[tidx] != nullptr;
       auto track = GetOrCreateTrack(state, tidx);
       int lidx = track->AddAutomationLane(pidx, param_id);
       if (lidx >= 0 &&
           lidx < static_cast<int>(track->automation_lanes.size())) {
         track->automation_lanes[lidx].plugin_id =
             track->GetPluginId(static_cast<size_t>(pidx));
+
+        pb::history::UndoTransaction tx;
+        tx.set_label("Add Automation Lane");
+        tx.set_timestamp_ms(currentTimestampMs());
+        auto* op = tx.add_ops()->mutable_track_entity();
+        op->set_track_index(static_cast<uint32_t>(tidx));
+        op->set_track_id(track->track_id);
+        op->set_existed_before(track_existed);
+        op->set_exists_after(true);
+        op->set_lane_index(lidx);
+        *op->mutable_new_lane() = BuildAutomationLaneProto(
+            static_cast<size_t>(lidx), track->automation_lanes[lidx],
+            track->plugins);
+        history.pushTransaction(std::move(tx));
       }
       sendAutomationLanesData(tidx, track->automation_lanes, track->plugins);
       commitTrackDiff(state, tidx);
@@ -58,8 +73,23 @@ void handleAutomationCmd(const pb::commands::AutomationCmd& cmd,
       auto it = state.tracks.find(tidx);
       if (it != state.tracks.end() && it->second && lidx >= 0 &&
           lidx < static_cast<int>(it->second->automation_lanes.size())) {
-        history.pushState(CaptureProjectState(state));
+        pb::core::AutomationLane old_lane_proto = BuildAutomationLaneProto(
+            static_cast<size_t>(lidx), it->second->automation_lanes[lidx],
+            it->second->plugins);
         it->second->RemoveAutomationLane(lidx);
+
+        pb::history::UndoTransaction tx;
+        tx.set_label("Remove Automation Lane");
+        tx.set_timestamp_ms(currentTimestampMs());
+        auto* op = tx.add_ops()->mutable_track_entity();
+        op->set_track_index(static_cast<uint32_t>(tidx));
+        op->set_track_id(it->second->track_id);
+        op->set_existed_before(true);
+        op->set_exists_after(true);
+        op->set_lane_index(lidx);
+        *op->mutable_old_lane() = std::move(old_lane_proto);
+        history.pushTransaction(std::move(tx));
+
         sendAutomationLanesData(tidx, it->second->automation_lanes,
                                 it->second->plugins);
         commitTrackDiff(state, tidx);
@@ -134,7 +164,6 @@ void handleAutomationCmd(const pb::commands::AutomationCmd& cmd,
       if (state.tracks.count(tidx)) {
         auto& track = state.tracks[tidx];
         if (lidx >= 0 && lidx < (int)track->automation_lanes.size()) {
-          history.pushState(CaptureProjectState(state));
           auto& lane = track->automation_lanes[lidx];
           auto tc = std::make_unique<TimelineClip>();
           tc->clip_id = state.allocEntityId();
@@ -142,7 +171,24 @@ void handleAutomationCmd(const pb::commands::AutomationCmd& cmd,
           tc->clip->type = Clip::Type::AUTOMATION;
           tc->start_time_sec = cmd.start_time_sec();
           tc->duration_beats = cmd.duration_beats();
+          tc->clip->duration_beats = cmd.duration_beats();
+          int new_cidx = static_cast<int>(lane.clips.size());
           lane.clips.push_back(std::move(tc));
+
+          pb::history::UndoTransaction tx;
+          tx.set_label("Add Automation Clip");
+          tx.set_timestamp_ms(currentTimestampMs());
+          auto* op = tx.add_ops()->mutable_clip_entity();
+          op->set_track_index(static_cast<uint32_t>(tidx));
+          op->set_track_id(track->track_id);
+          op->set_session_slot(-1);
+          op->set_lane_index(lidx);
+          op->set_clip_index(static_cast<uint32_t>(new_cidx));
+          op->set_clip_id(lane.clips[new_cidx]->clip_id);
+          *op->mutable_new_timeline_clip() =
+              BuildTimelineClipProto(new_cidx, *lane.clips[new_cidx]);
+          history.pushTransaction(std::move(tx));
+
           sendAutomationLanesData(tidx, track->automation_lanes,
                                   track->plugins);
           commitTrackDiff(state, tidx);
@@ -163,9 +209,28 @@ void handleAutomationCmd(const pb::commands::AutomationCmd& cmd,
         auto& track = state.tracks[tidx];
         if (lidx >= 0 && lidx < (int)track->automation_lanes.size()) {
           auto& lane = track->automation_lanes[lidx];
-          if (clip_idx >= 0 && clip_idx < (int)lane.clips.size()) {
-            history.pushState(CaptureProjectState(state));
+          if (clip_idx >= 0 && clip_idx < (int)lane.clips.size() &&
+              lane.clips[clip_idx]) {
+            auto& tc = lane.clips[clip_idx];
+            if (tc->clip_id == 0) tc->clip_id = state.allocEntityId();
+            uint64_t removed_id = tc->clip_id;
+            pb::core::TimelineClip old_tc_proto =
+                BuildTimelineClipProto(clip_idx, *tc);
             lane.clips.erase(lane.clips.begin() + clip_idx);
+
+            pb::history::UndoTransaction tx;
+            tx.set_label("Remove Automation Clip");
+            tx.set_timestamp_ms(currentTimestampMs());
+            auto* op = tx.add_ops()->mutable_clip_entity();
+            op->set_track_index(static_cast<uint32_t>(tidx));
+            op->set_track_id(track->track_id);
+            op->set_session_slot(-1);
+            op->set_lane_index(lidx);
+            op->set_clip_index(static_cast<uint32_t>(clip_idx));
+            op->set_clip_id(removed_id);
+            *op->mutable_old_timeline_clip() = std::move(old_tc_proto);
+            history.pushTransaction(std::move(tx));
+
             sendAutomationLanesData(tidx, track->automation_lanes,
                                     track->plugins);
             commitTrackDiff(state, tidx);

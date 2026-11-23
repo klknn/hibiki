@@ -175,7 +175,6 @@ struct DeltaOp {
   @ProtoField(7, true, "op") ProtoOptional!(TrackEntityDelta) track_entity;
   @ProtoField(8, true, "op") ProtoOptional!(PluginEntityDelta) plugin_entity;
   @ProtoField(9, true, "op") ProtoOptional!(ClipEntityDelta) clip_entity;
-  @ProtoField(99, true, "op") ProtoOptional!(ubyte[]) full_snapshot_fallback;
 }
 
 struct UndoTransaction {

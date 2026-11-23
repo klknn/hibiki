@@ -147,12 +147,30 @@ absl::Status ApplyProjectState(ProjectState& state,
                                const std::vector<uint8_t>& data);
 hibiki::pb::core::Project BuildProjectSnapshot(const ProjectState& state);
 hibiki::pb::core::Track BuildTrackProto(int idx, const Track& track);
+hibiki::pb::core::Plugin BuildPluginProto(const Track& track, size_t pi);
+hibiki::pb::core::Clip BuildSessionClipProto(const Clip& clip);
 hibiki::pb::core::TimelineClip BuildTimelineClipProto(int clip_idx,
                                                       const TimelineClip& tc);
+hibiki::pb::core::AutomationLane BuildAutomationLaneProto(
+    size_t lane_idx, const AutomationLane& lane,
+    const std::vector<std::unique_ptr<IPlugin>>& plugins);
 hibiki::pb::core::SequencerChannel BuildSequencerChannelProto(
     const SequencerChannel& ch);
 hibiki::pb::core::SequencerPattern BuildSequencerPatternProto(
     const ProjectState& state, const SequencerPattern& pat);
+std::unique_ptr<Clip> BuildClipFromProto(
+    const hibiki::pb::core::Clip& clip_data, double sample_rate = 0.0);
+std::unique_ptr<TimelineClip> BuildTimelineClipFromProto(
+    ProjectState& state, const hibiki::pb::core::TimelineClip& tc_data);
+AutomationLane BuildAutomationLaneFromProto(
+    ProjectState& state, const hibiki::pb::core::AutomationLane& lane_data);
+void RestoreTrackFromProto(ProjectState& state,
+                           const hibiki::pb::core::Track& track_data);
+bool RestoreSinglePluginFromProto(ProjectState& state, Track& track,
+                                  size_t target_idx,
+                                  const hibiki::pb::core::Plugin& plugin_data,
+                                  bool bypassed, float mix,
+                                  bool replace_existing);
 void EnsureProjectEntityIds(ProjectState& state);
 void SyncProjectToGui(const ProjectState& state);
 double GetProjectDuration(const ProjectState& state);

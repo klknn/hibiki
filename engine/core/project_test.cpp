@@ -2768,4 +2768,129 @@ TEST_F(ProjectTest, BusSidechainOrderingWaitsForUpstreamBus) {
       << "Sidechain signal from Bus 5 into Bus 2 must contain rendered audio";
 }
 
+TEST_F(ProjectTest, PdcPhaseCancellationNullTestAcrossParallelBuses) {
+  // Mandatory Phase 3.4 Verification Gate (docs/v2.md Section 5.3):
+  // Route an impulse through two parallel buses:
+  //   - Bus A (track 2): dry (0 latency)
+  //   - Bus B (track 3): mock plugin reporting N = 256 samples latency and
+  //                      delaying output by 256 samples
+  // Invert Bus B, sum to Master, and assert peak residual < 1e-6.
+  hibiki::ProjectState state;
+  state.bpm = 120.0;
+  state.sample_rate = 44100.0;
+  state.playback_mode = hibiki::SequencerPlaybackMode::SONG;
+  state.master_volume = 1.0f;
+  state.use_double_precision = true;
+
+  class ImpulseInstrumentPlugin : public hibiki::MockPlugin {
+   public:
+    int blocks_rendered = 0;
+    bool isInstrument() const override { return true; }
+    void process(float** /*inputs*/, float** outputs, int num_samples,
+                 const hibiki::HostProcessContext& /*context*/,
+                 const std::vector<hibiki::MidiNoteEvent>& /*events*/,
+                 float** /*sidechain*/) override {
+      for (int i = 0; i < num_samples; ++i) {
+        const int g = blocks_rendered * num_samples + i;
+        float val = 0.0f;
+        if (g == 0) {
+          val = 1.0f;
+        } else if (g < 64) {
+          val = 0.5f / static_cast<float>(g + 1);
+        }
+        outputs[0][i] = val;
+        outputs[1][i] = -val;
+      }
+      ++blocks_rendered;
+    }
+  };
+
+  class Delay256EffectPlugin : public hibiki::MockPlugin {
+   public:
+    enum { kLatency = 256 };
+    float ring_l[1024]{};
+    float ring_r[1024]{};
+    int write_pos = 0;
+
+    bool isInstrument() const override { return false; }
+    int getLatencySamples() const override { return kLatency; }
+    void process(float** inputs, float** outputs, int num_samples,
+                 const hibiki::HostProcessContext& /*context*/,
+                 const std::vector<hibiki::MidiNoteEvent>& /*events*/,
+                 float** /*sidechain*/) override {
+      for (int i = 0; i < num_samples; ++i) {
+        const float in_l = inputs[0][i];
+        const float in_r = inputs[1][i];
+        ring_l[write_pos] = in_l;
+        ring_r[write_pos] = in_r;
+        int rp = (write_pos - kLatency + 1024) % 1024;
+        outputs[0][i] = ring_l[rp];
+        outputs[1][i] = ring_r[rp];
+        write_pos = (write_pos + 1) % 1024;
+      }
+    }
+  };
+
+  // Source Track 1: generates impulse train and sends at unity gain (1.0) to
+  // Bus A (Aux 2) and Bus B (Aux 3), while direct output is disconnected via a
+  // muted group (Track 4).
+  auto* src = hibiki::GetOrCreateTrack(state, 1);
+  src->track_type = hibiki::Track::TrackType::NORMAL;
+  src->output_track_index = 4;
+  src->volume = 1.0f;
+  src->pan = 0.0f;
+  src->plugins.push_back(std::make_unique<ImpulseInstrumentPlugin>());
+  src->plugin_ids.push_back(state.allocEntityId());
+  src->aux_sends.push_back({2, 1.0f, /*pre_fader=*/true});
+  src->aux_sends.push_back({3, 1.0f, /*pre_fader=*/true});
+
+  // Bus A (Track 2): dry parallel bus -> Master
+  auto* bus_a = hibiki::GetOrCreateTrack(state, 2);
+  bus_a->track_type = hibiki::Track::TrackType::AUX;
+  bus_a->output_track_index = -1;
+  bus_a->volume = 1.0f;
+  bus_a->pan = 0.0f;
+
+  // Bus B (Track 3): 256-sample latency plugin + phase inversion -> Master
+  auto* bus_b = hibiki::GetOrCreateTrack(state, 3);
+  bus_b->track_type = hibiki::Track::TrackType::AUX;
+  bus_b->output_track_index = -1;
+  bus_b->volume = 1.0f;
+  bus_b->pan = 0.0f;
+  bus_b->invert_phase = true;
+  bus_b->plugins.push_back(std::make_unique<Delay256EffectPlugin>());
+  bus_b->plugin_ids.push_back(state.allocEntityId());
+
+  auto* sink = hibiki::GetOrCreateTrack(state, 4);
+  sink->track_type = hibiki::Track::TrackType::GROUP;
+  sink->muted = true;
+
+  const int bs = 512;
+  hibiki::RenderProjectWorkspace ws;
+  ws.reserve(bs);
+  hibiki::HostProcessContext ctx{};
+  ctx.sampleRate = 44100.0;
+  ctx.tempo = state.bpm;
+
+  hibiki::RenderBlockOptions opts;
+  opts.cur_bpm = state.bpm;
+  opts.sample_rate = 44100.0f;
+  opts.cur_playing = true;
+
+  double peak_residual = 0.0;
+  for (int blk = 0; blk < 4; ++blk) {
+    opts.cur_playhead_sec = blk * (bs / 44100.0);
+    hibiki::RenderProjectAudioBlock(state, ctx, ws, bs, opts);
+    for (int i = 0; i < bs; ++i) {
+      peak_residual = std::max(peak_residual, std::abs(ws.mixBufferL[i]));
+      peak_residual = std::max(peak_residual, std::abs(ws.mixBufferR[i]));
+    }
+  }
+
+  EXPECT_EQ(state.total_pdc_latency_samples.load(), 256);
+  EXPECT_LT(peak_residual, 1e-6)
+      << "Automatic PDC must align Bus A (dry) and Bus B (256-sample latency, "
+         "phase-inverted) so their sum cancels to < 1e-6 residual";
+}
+
 }  // namespace hibiki

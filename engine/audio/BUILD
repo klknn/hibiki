@@ -14,6 +14,38 @@ d_test(
     srcs = ["ring_buffer.d"],
 )
 
+d_library(
+    name = "graph_d",
+    srcs = ["graph.d"],
+    betterc = True,
+    deps = [
+        "//engine:playback_mixer_d",
+        "//engine/core:math_d",
+    ],
+)
+
+d_test(
+    name = "graph_d_test",
+    srcs = ["graph.d"],
+    deps = [
+        "//engine:playback_mixer_d",
+        "//engine/core:math_d",
+    ],
+)
+
+d_test(
+    name = "rt_safety_betterc_test",
+    srcs = [
+        "graph.d",
+        "ring_buffer.d",
+    ],
+    betterc = True,
+    deps = [
+        "//engine:playback_mixer_d",
+        "//engine/core:math_d",
+    ],
+)
+
 cc_library(
     name = "sound",
     srcs = select({
@@ -35,6 +67,7 @@ cc_library(
         ],
     }),
     hdrs = [
+        "graph.hpp",
         "midi_input.hpp",
         "ring_buffer.hpp",
         "sound.hpp",
@@ -58,6 +91,7 @@ cc_library(
         "//conditions:default": ["-lasound"],
     }),
     deps = [
+        ":graph_d",
         ":ring_buffer_d",
         "//engine/plugin:iplugin",
         "@abseil-cpp//absl/log",

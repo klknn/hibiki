@@ -1857,11 +1857,180 @@ void DrainRtControlQueue(ProjectState& state) {
   }
 }
 
+AudioGraph* RebuildAndPublishAudioGraph(ProjectState& state,
+                                        int max_block_size) {
+  GraphBuilder* b = d_graph_builder_create(max_block_size);
+  if (!b) return nullptr;
+
+  const double sr = state.sample_rate.load(std::memory_order_relaxed) > 0.0
+                        ? state.sample_rate.load(std::memory_order_relaxed)
+                        : 44100.0;
+  bool any_normal_soloed = false;
+  bool any_bus_soloed = false;
+  for (const auto& [idx, tr] : state.tracks) {
+    if (!tr || !tr->soloed) continue;
+    if (tr->track_type == Track::TrackType::NORMAL)
+      any_normal_soloed = true;
+    else if (tr->track_type == Track::TrackType::GROUP ||
+             tr->track_type == Track::TrackType::AUX)
+      any_bus_soloed = true;
+  }
+
+  std::map<int, int> track_entry_node;
+  std::map<int, int> track_pre_fader_node;
+  std::map<int, int> track_post_fader_node;
+  std::map<std::pair<int, int>, int> plugin_node_map;
+
+  int master_sum_node = d_graph_builder_add_sum_bus(
+      b, 0, state.master_volume.load(std::memory_order_relaxed), false);
+  int master_out_node = master_sum_node;
+
+  for (auto& [tidx, track] : state.tracks) {
+    if (!track) continue;
+    int cur_node = -1;
+    if (track->track_type == Track::TrackType::NORMAL) {
+      int inst_lat = 0;
+      if (!track->plugins.empty() && track->plugins[0] &&
+          track->plugins[0]->isInstrument() && !track->plugin_bypass.count(0)) {
+        inst_lat = std::max(0, track->plugins[0]->getLatencySamples());
+      }
+      cur_node = d_graph_builder_add_generator(b, tidx, nullptr, track.get(),
+                                               inst_lat);
+      track_entry_node[tidx] = cur_node;
+    } else if (track->track_type == Track::TrackType::GROUP ||
+               track->track_type == Track::TrackType::AUX) {
+      cur_node = d_graph_builder_add_sum_bus(b, tidx, 1.0f, false);
+      track_entry_node[tidx] = cur_node;
+    } else if (track->track_type == Track::TrackType::MASTER) {
+      cur_node = master_sum_node;
+      track_entry_node[tidx] = cur_node;
+    }
+
+    for (size_t pi = 0; pi < track->plugins.size(); ++pi) {
+      if (!track->plugins[pi]) continue;
+      if (pi == 0 && track->plugins[pi]->isInstrument()) continue;
+      const bool bp = track->plugin_bypass.count(static_cast<int>(pi)) > 0;
+      const float mix = track->GetPluginMix(static_cast<int>(pi));
+      const int lat = (!bp && mix > 0.0001f)
+                          ? std::max(0, track->plugins[pi]->getLatencySamples())
+                          : 0;
+      const int pnode =
+          d_graph_builder_add_plugin(b, tidx, static_cast<int>(pi), nullptr,
+                                     track->plugins[pi].get(), lat, mix, bp);
+      d_graph_builder_add_edge(b, cur_node, pnode, 1.0f, false);
+      plugin_node_map[{tidx, static_cast<int>(pi)}] = pnode;
+      cur_node = pnode;
+    }
+
+    const int sc_tap = d_graph_builder_add_meter_tap(
+        b, tidx, track->rt_sc_l.data(), track->rt_sc_r.data(),
+        &track->rt_sc_valid);
+    d_graph_builder_add_edge(b, cur_node, sc_tap, 1.0f, false);
+    track_pre_fader_node[tidx] = sc_tap;
+
+    const bool scope_soloed = (track->track_type == Track::TrackType::NORMAL)
+                                  ? any_normal_soloed
+                              : (track->track_type == Track::TrackType::GROUP ||
+                                 track->track_type == Track::TrackType::AUX)
+                                  ? any_bus_soloed
+                                  : false;
+    const bool audible = !(track->muted || (scope_soloed && !track->soloed));
+    const int gpe_node = d_graph_builder_add_gain_pan_eq(
+        b, tidx, track->volume, track->pan, audible, track->invert_phase,
+        track->eq_low, track->eq_mid, track->eq_high, track->stereo_sep, sr,
+        track->eq_filter_state);
+    d_graph_builder_add_edge(b, sc_tap, gpe_node, 1.0f, false);
+    track_post_fader_node[tidx] = gpe_node;
+    if (track->track_type == Track::TrackType::MASTER) {
+      master_out_node = gpe_node;
+    }
+  }
+
+  for (const auto& [tidx, track] : state.tracks) {
+    if (!track || track->track_type == Track::TrackType::MASTER) continue;
+    const int post_node = track_post_fader_node[tidx];
+    const int pre_node = track_pre_fader_node[tidx];
+
+    int out_idx = track->output_track_index >= 0 ? track->output_track_index
+                                                 : track->group_parent_index;
+    int dst_entry = master_sum_node;
+    if (out_idx >= 0) {
+      auto git = state.tracks.find(out_idx);
+      if (git != state.tracks.end() && git->second &&
+          (git->second->track_type == Track::TrackType::GROUP ||
+           git->second->track_type == Track::TrackType::AUX)) {
+        dst_entry = track_entry_node[out_idx];
+      }
+    }
+    d_graph_builder_add_edge(b, post_node, dst_entry, 1.0f, false);
+
+    for (const auto& send : track->aux_sends) {
+      if (send.level <= 0.0f) continue;
+      auto ait = state.tracks.find(send.aux_track_index);
+      if (ait != state.tracks.end() && ait->second &&
+          ait->second->track_type == Track::TrackType::AUX) {
+        const int src_n = send.pre_fader ? pre_node : post_node;
+        d_graph_builder_add_edge(b, src_n,
+                                 track_entry_node[send.aux_track_index],
+                                 send.level, false);
+      }
+    }
+
+    for (const auto& [pidx, sc] : track->plugin_sidechain) {
+      if (sc.source_track_index < 0) continue;
+      auto pit = plugin_node_map.find({tidx, pidx});
+      auto sit = track_pre_fader_node.find(sc.source_track_index);
+      if (pit != plugin_node_map.end() && sit != track_pre_fader_node.end()) {
+        d_graph_builder_add_edge(b, sit->second, pit->second, 1.0f, true);
+      }
+    }
+  }
+
+  d_graph_builder_set_master(b, master_out_node);
+  AudioGraph* compiled = d_graph_builder_compile(b);
+  d_graph_builder_destroy(b);
+  if (compiled) {
+    state.total_pdc_latency_samples.store(
+        d_audio_graph_get_total_latency(compiled), std::memory_order_relaxed);
+    state.audio_graph_rcu.publish(compiled);
+    state.compiled_graph_revision.store(
+        state.state_revision.load(std::memory_order_relaxed),
+        std::memory_order_relaxed);
+  }
+  return compiled;
+}
+
 void RenderProjectAudioBlock(ProjectState& state, HostProcessContext& context,
                              RenderProjectWorkspace& ws, int block_size,
                              const RenderBlockOptions& opts) {
   DrainRtControlQueue(state);
+  const uint64_t cur_rev = state.state_revision.load(std::memory_order_relaxed);
+  if (state.audio_graph_rcu.acquire() == nullptr ||
+      state.compiled_graph_revision.load(std::memory_order_relaxed) !=
+          cur_rev) {
+    state.audio_graph_rcu.release();
+    RebuildAndPublishAudioGraph(state);
+  } else {
+    state.audio_graph_rcu.release();
+  }
+  AudioGraph* active_graph = state.audio_graph_rcu.acquire();
+  struct GraphReleaseGuard {
+    AudioGraphRcuHandle& rcu;
+    ~GraphReleaseGuard() { rcu.release(); }
+  } graph_guard{state.audio_graph_rcu};
+  (void)active_graph;
+
   const int bs = std::min(block_size, RenderProjectWorkspace::kMaxBlockSize);
+  if (static_cast<int>(ws.pdcBufL.size()) < bs) {
+    ws.pdcBufL.assign(bs, 0.0);
+    ws.pdcBufR.assign(bs, 0.0);
+    ws.scPdcBufL.assign(bs, 0.0f);
+    ws.scPdcBufR.assign(bs, 0.0f);
+  }
+  double* pdcBufL = ws.pdcBufL.data();
+  double* pdcBufR = ws.pdcBufR.data();
+  float* scPdcBufL = ws.scPdcBufL.data();
+  float* scPdcBufR = ws.scPdcBufR.data();
   double* bufferL = ws.bufferL.data();
   double* bufferR = ws.bufferR.data();
   double* dryBufL = ws.dryBufL.data();
@@ -1902,12 +2071,67 @@ void RenderProjectAudioBlock(ProjectState& state, HostProcessContext& context,
 
   for (const auto& p : state.tracks) {
     p.second->rt_sc_valid = false;
+    int self_lat = 0;
+    for (size_t pi = 0; pi < p.second->plugins.size(); ++pi) {
+      if (!p.second->plugins[pi]) continue;
+      if (p.second->plugin_bypass.count(static_cast<int>(pi))) continue;
+      if (pi > 0 && p.second->GetPluginMix(static_cast<int>(pi)) <= 0.0001f)
+        continue;
+      self_lat += std::max(0, p.second->plugins[pi]->getLatencySamples());
+    }
+    p.second->rt_self_latency_samples = self_lat;
+    p.second->rt_arrival_latency_samples = 0;
     if (p.second->track_type == Track::TrackType::GROUP ||
         p.second->track_type == Track::TrackType::AUX) {
       std::fill_n(p.second->rt_bus_in_l.data(), bs, 0.0);
       std::fill_n(p.second->rt_bus_in_r.data(), bs, 0.0);
     }
   }
+
+  // Propagate topological arrival latency across all tracks -> buses -> master:
+  // arrival_latency[v] = max_{u -> v}(arrival_latency[u] + node_latency[u])
+  int master_arrival_latency = 0;
+  for (int pass = 0; pass < static_cast<int>(state.tracks.size()) + 1; ++pass) {
+    bool changed = false;
+    for (const auto& [uid, utr] : state.tracks) {
+      if (!utr || utr->track_type == Track::TrackType::MASTER) continue;
+      const int u_out_lat =
+          utr->rt_arrival_latency_samples + utr->rt_self_latency_samples;
+      int out_idx = utr->output_track_index >= 0 ? utr->output_track_index
+                                                 : utr->group_parent_index;
+      bool routed_to_bus = false;
+      if (out_idx >= 0) {
+        auto git = state.tracks.find(out_idx);
+        if (git != state.tracks.end() && git->second &&
+            (git->second->track_type == Track::TrackType::GROUP ||
+             git->second->track_type == Track::TrackType::AUX)) {
+          routed_to_bus = true;
+          if (u_out_lat > git->second->rt_arrival_latency_samples) {
+            git->second->rt_arrival_latency_samples = u_out_lat;
+            changed = true;
+          }
+        }
+      }
+      if (!routed_to_bus && u_out_lat > master_arrival_latency) {
+        master_arrival_latency = u_out_lat;
+        changed = true;
+      }
+      for (const auto& send : utr->aux_sends) {
+        if (send.level <= 0.0f) continue;
+        auto ait = state.tracks.find(send.aux_track_index);
+        if (ait != state.tracks.end() && ait->second &&
+            ait->second->track_type == Track::TrackType::AUX) {
+          if (u_out_lat > ait->second->rt_arrival_latency_samples) {
+            ait->second->rt_arrival_latency_samples = u_out_lat;
+            changed = true;
+          }
+        }
+      }
+    }
+    if (!changed) break;
+  }
+  state.total_pdc_latency_samples.store(master_arrival_latency,
+                                        std::memory_order_relaxed);
 
   const bool allow_timeline_clips =
       (state.playback_mode.load(std::memory_order_relaxed) !=
@@ -2262,8 +2486,36 @@ void RenderProjectAudioBlock(ProjectState& state, HostProcessContext& context,
           sc_it->second.source_track_index >= 0) {
         auto src_it = state.tracks.find(sc_it->second.source_track_index);
         if (src_it != state.tracks.end() && src_it->second->rt_sc_valid) {
-          sc_ch[0] = src_it->second->rt_sc_l.data();
-          sc_ch[1] = src_it->second->rt_sc_r.data();
+          const int src_out_lat = src_it->second->rt_arrival_latency_samples +
+                                  src_it->second->rt_self_latency_samples;
+          int cur_plug_arrival = track->rt_arrival_latency_samples;
+          for (size_t prev_p = 0; prev_p < i; ++prev_p) {
+            if (!track->plugins[prev_p]) continue;
+            if (track->plugin_bypass.count(static_cast<int>(prev_p))) continue;
+            if (prev_p > 0 &&
+                track->GetPluginMix(static_cast<int>(prev_p)) <= 0.0001f)
+              continue;
+            cur_plug_arrival +=
+                std::max(0, track->plugins[prev_p]->getLatencySamples());
+          }
+          const int sc_delta = std::max(0, cur_plug_arrival - src_out_lat);
+          const int sc_key = -(sc_it->second.source_track_index +
+                               1000 * (static_cast<int>(i) + 1));
+          auto& sc_pdc = track->rt_pdc_delays[sc_key];
+          sc_pdc.configure(sc_delta, bs);
+          if (sc_delta > 0) {
+            d_float_to_double_stereo(src_it->second->rt_sc_l.data(),
+                                     src_it->second->rt_sc_r.data(), pdcBufL,
+                                     pdcBufR, bs);
+            sc_pdc.process(pdcBufL, pdcBufR, pdcBufL, pdcBufR, bs);
+            d_double_to_float_stereo(pdcBufL, pdcBufR, scPdcBufL, scPdcBufR,
+                                     bs);
+            sc_ch[0] = scPdcBufL;
+            sc_ch[1] = scPdcBufR;
+          } else {
+            sc_ch[0] = src_it->second->rt_sc_l.data();
+            sc_ch[1] = src_it->second->rt_sc_r.data();
+          }
           sc_ptr = sc_ch;
         }
       }
@@ -2294,7 +2546,11 @@ void RenderProjectAudioBlock(ProjectState& state, HostProcessContext& context,
                                   : false;
     bool is_silenced = track->muted || (scope_soloed && !track->soloed);
 
-    // 4c. Send pre-fader aux sends (use pre-volume signal when audible)
+    const int track_out_lat =
+        track->rt_arrival_latency_samples + track->rt_self_latency_samples;
+
+    // 4c. Send pre-fader aux sends (use pre-volume signal when audible, with
+    // PDC)
     if (!is_silenced) {
       for (const auto& send : track->aux_sends) {
         if (!send.pre_fader) continue;
@@ -2302,17 +2558,35 @@ void RenderProjectAudioBlock(ProjectState& state, HostProcessContext& context,
         if (it == state.tracks.end() ||
             it->second->track_type != Track::TrackType::AUX)
           continue;
-        d_accumulate_aux_send(bufferL, bufferR, it->second->rt_bus_in_l.data(),
-                              it->second->rt_bus_in_r.data(), bs, send.level);
+        const int aux_delta =
+            std::max(0, it->second->rt_arrival_latency_samples - track_out_lat);
+        auto& aux_pdc = it->second->rt_pdc_delays[track_idx + 100000];
+        aux_pdc.configure(aux_delta, bs);
+        if (aux_delta > 0) {
+          aux_pdc.process(bufferL, bufferR, pdcBufL, pdcBufR, bs);
+          d_accumulate_aux_send(pdcBufL, pdcBufR,
+                                it->second->rt_bus_in_l.data(),
+                                it->second->rt_bus_in_r.data(), bs, send.level);
+        } else {
+          d_accumulate_aux_send(bufferL, bufferR,
+                                it->second->rt_bus_in_l.data(),
+                                it->second->rt_bus_in_r.data(), bs, send.level);
+        }
       }
     }
 
-    // 5. Apply volume, pan, and mute/solo scope
+    // 5. Apply volume, pan, mute/solo scope, and optional phase inversion
     float peakL = 0.0f, peakR = 0.0f;
     d_apply_track_gain_and_pan(bufferL, bufferR, bs, track->volume, track->pan,
                                !is_silenced, &peakL, &peakR);
+    if (track->invert_phase) {
+      for (int i = 0; i < bs; ++i) {
+        bufferL[i] = -bufferL[i];
+        bufferR[i] = -bufferR[i];
+      }
+    }
 
-    // 5b. Send post-fader aux sends (use post-volume/pan signal)
+    // 5b. Send post-fader aux sends (use post-volume/pan signal, with PDC)
     if (!is_silenced) {
       for (const auto& send : track->aux_sends) {
         if (send.pre_fader) continue;
@@ -2320,8 +2594,20 @@ void RenderProjectAudioBlock(ProjectState& state, HostProcessContext& context,
         if (it == state.tracks.end() ||
             it->second->track_type != Track::TrackType::AUX)
           continue;
-        d_accumulate_aux_send(bufferL, bufferR, it->second->rt_bus_in_l.data(),
-                              it->second->rt_bus_in_r.data(), bs, send.level);
+        const int aux_delta =
+            std::max(0, it->second->rt_arrival_latency_samples - track_out_lat);
+        auto& aux_pdc = it->second->rt_pdc_delays[track_idx + 200000];
+        aux_pdc.configure(aux_delta, bs);
+        if (aux_delta > 0) {
+          aux_pdc.process(bufferL, bufferR, pdcBufL, pdcBufR, bs);
+          d_accumulate_aux_send(pdcBufL, pdcBufR,
+                                it->second->rt_bus_in_l.data(),
+                                it->second->rt_bus_in_r.data(), bs, send.level);
+        } else {
+          d_accumulate_aux_send(bufferL, bufferR,
+                                it->second->rt_bus_in_l.data(),
+                                it->second->rt_bus_in_r.data(), bs, send.level);
+        }
       }
     }
 
@@ -2338,6 +2624,8 @@ void RenderProjectAudioBlock(ProjectState& state, HostProcessContext& context,
     }
     double* dest_l = ws.mixBufferL.data();
     double* dest_r = ws.mixBufferR.data();
+    int target_arrival_lat = master_arrival_latency;
+    Track::EdgePdcDelay* edge_pdc = nullptr;
     if (out_idx >= 0) {
       auto git = state.tracks.find(out_idx);
       if (git != state.tracks.end() &&
@@ -2345,9 +2633,21 @@ void RenderProjectAudioBlock(ProjectState& state, HostProcessContext& context,
            git->second->track_type == Track::TrackType::AUX)) {
         dest_l = git->second->rt_bus_in_l.data();
         dest_r = git->second->rt_bus_in_r.data();
+        target_arrival_lat = git->second->rt_arrival_latency_samples;
+        edge_pdc = &git->second->rt_pdc_delays[track_idx];
       }
     }
-    d_accumulate_mix(bufferL, bufferR, dest_l, dest_r, bs);
+    if (!edge_pdc) {
+      edge_pdc = &track->rt_pdc_delays[-1];
+    }
+    const int out_delta = std::max(0, target_arrival_lat - track_out_lat);
+    edge_pdc->configure(out_delta, bs);
+    if (out_delta > 0) {
+      edge_pdc->process(bufferL, bufferR, pdcBufL, pdcBufR, bs);
+      d_accumulate_mix(pdcBufL, pdcBufR, dest_l, dest_r, bs);
+    } else {
+      d_accumulate_mix(bufferL, bufferR, dest_l, dest_r, bs);
+    }
 
     if (opts.update_meters) {
       std::lock_guard<std::mutex> llock(state.levels_mutex);

@@ -7,6 +7,7 @@
 #include <vector>
 
 #include "absl/status/status.h"
+#include "engine/audio/graph.hpp"
 #include "engine/audio/ring_buffer.hpp"
 #include "engine/core/track.hpp"
 #include "engine/plugin/iplugin.hpp"
@@ -115,7 +116,17 @@ struct ProjectState {
 
   // Phase 3: Wait-free SPSC control queue from IPC/UI threads to audio thread
   RtControlQueueHandle rt_control_queue{4096};
+
+  // Phase 3: Atomic RCU compiled AudioGraph manager & cached topology revision
+  AudioGraphRcuHandle audio_graph_rcu;
+  std::atomic<uint64_t> compiled_graph_revision{0};
+  std::atomic<int> total_pdc_latency_samples{0};
 };
+
+// Recompiles and publishes a new immutable @nogc AudioGraph via atomic RCU swap
+// whenever the project topology or plugin latency changes.
+AudioGraph* RebuildAndPublishAudioGraph(ProjectState& state,
+                                        int max_block_size = 4096);
 
 // Drains any pending RtControlEvents from `state.rt_control_queue` on the audio
 // thread (parameter updates, transport commands, live MIDI notes, panic).
@@ -187,10 +198,14 @@ struct RenderProjectWorkspace {
   static constexpr int kMaxBusTracks = 512;
   std::vector<double> bufferL;
   std::vector<double> bufferR;
+  std::vector<double> pdcBufL;
+  std::vector<double> pdcBufR;
   std::vector<double> dryBufL;
   std::vector<double> dryBufR;
   std::vector<float> plugBufL;
   std::vector<float> plugBufR;
+  std::vector<float> scPdcBufL;
+  std::vector<float> scPdcBufR;
   std::vector<double> mixBufferL;
   std::vector<double> mixBufferR;
   std::vector<MidiNoteEvent> clipMidiEvents;
@@ -207,10 +222,14 @@ struct RenderProjectWorkspace {
     const int n = std::min(block_size, kMaxBlockSize);
     bufferL.assign(n, 0.0);
     bufferR.assign(n, 0.0);
+    pdcBufL.assign(n, 0.0);
+    pdcBufR.assign(n, 0.0);
     dryBufL.assign(n, 0.0);
     dryBufR.assign(n, 0.0);
     plugBufL.assign(n, 0.0f);
     plugBufR.assign(n, 0.0f);
+    scPdcBufL.assign(n, 0.0f);
+    scPdcBufR.assign(n, 0.0f);
     mixBufferL.assign(n, 0.0);
     mixBufferR.assign(n, 0.0);
     clipMidiEvents.reserve(512);

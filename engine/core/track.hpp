@@ -200,11 +200,64 @@ class Track {
   float pan = 0.0f;  // -1.0 (full left) to 1.0 (full right), 0.0 = center
   bool muted = false;
   bool soloed = false;
-  float eq_low = 0.5f;      // [0..1] 0.5 = 0 dB flat
-  float eq_mid = 0.5f;      // [0..1] 0.5 = 0 dB flat
-  float eq_high = 0.5f;     // [0..1] 0.5 = 0 dB flat
-  float stereo_sep = 0.0f;  // [-1..1] -1 = mono, 0 = default, +1 = wide
+  bool invert_phase = false;  // true = invert polarity (-1.0x)
+  float eq_low = 0.5f;        // [0..1] 0.5 = 0 dB flat
+  float eq_mid = 0.5f;        // [0..1] 0.5 = 0 dB flat
+  float eq_high = 0.5f;       // [0..1] 0.5 = 0 dB flat
+  float stereo_sep = 0.0f;    // [-1..1] -1 = mono, 0 = default, +1 = wide
   double eq_filter_state[48] = {0.0};
+
+  // Automatic Plugin Delay Compensation (PDC) state per track
+  int rt_self_latency_samples = 0;
+  int rt_arrival_latency_samples = 0;
+
+  // Per-incoming-edge PDC delay line (keyed by upstream source_track_index;
+  // sidechain edges use key = -(source_track_index + 1000 * (plugin_idx + 1))).
+  struct EdgePdcDelay {
+    std::vector<double> buf_l;
+    std::vector<double> buf_r;
+    int delay_samples = 0;
+    int write_pos = 0;
+
+    void configure(int delay, int max_block = kMaxRealtimeBlockSize) {
+      if (delay <= 0) {
+        delay_samples = 0;
+        return;
+      }
+      const size_t needed = static_cast<size_t>(delay + max_block + 16);
+      if (delay != delay_samples || buf_l.size() < needed) {
+        buf_l.assign(needed, 0.0);
+        buf_r.assign(needed, 0.0);
+        write_pos = 0;
+      }
+      delay_samples = delay;
+    }
+
+    void process(const double* in_l, const double* in_r, double* out_l,
+                 double* out_r, int bs) {
+      if (delay_samples <= 0 || buf_l.empty()) {
+        if (in_l != out_l) std::copy_n(in_l, bs, out_l);
+        if (in_r != out_r) std::copy_n(in_r, bs, out_r);
+        return;
+      }
+      const int cap = static_cast<int>(buf_l.size());
+      const int del = delay_samples;
+      int wp = write_pos;
+      for (int i = 0; i < bs; ++i) {
+        const double xl = in_l[i];
+        const double xr = in_r[i];
+        buf_l[wp] = xl;
+        buf_r[wp] = xr;
+        int rp = wp - del;
+        if (rp < 0) rp += cap;
+        out_l[i] = buf_l[rp];
+        out_r[i] = buf_r[rp];
+        if (++wp >= cap) wp = 0;
+      }
+      write_pos = wp;
+    }
+  };
+  std::map<int, EdgePdcDelay> rt_pdc_delays;
 
   // Pre-allocated real-time audio scratch buffers (avoids per-block heap
   // allocation and std::map lookups on the audio thread).

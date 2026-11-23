@@ -4,6 +4,7 @@
 #include "engine/effects/builtin_bitcrusher.hpp"
 #include "engine/effects/builtin_chorus.hpp"
 #include "engine/effects/builtin_chroma.hpp"
+#include "engine/effects/builtin_chronocut.hpp"
 #include "engine/effects/builtin_compressor.hpp"
 #include "engine/effects/builtin_convolver.hpp"
 #include "engine/effects/builtin_delay.hpp"
@@ -65,6 +66,8 @@ std::unique_ptr<IPlugin> createBuiltinEffect(const std::string& path) {
     return std::make_unique<BuiltinSpectra>();
   } else if (path == BuiltinChroma::kPath) {
     return std::make_unique<BuiltinChroma>();
+  } else if (path == BuiltinChronoCut::kPath) {
+    return std::make_unique<BuiltinChronoCut>();
   } else if (path.rfind(BuiltinConvolver::kPath, 0) == 0) {
     return std::make_unique<BuiltinConvolver>();
   }

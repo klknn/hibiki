@@ -5,6 +5,7 @@ import engine.effects.builtin_aux;
 import engine.effects.builtin_bitcrusher;
 import engine.effects.builtin_chorus;
 import engine.effects.builtin_chroma;
+import engine.effects.builtin_chronocut;
 import engine.effects.builtin_compressor;
 import engine.effects.builtin_delay;
 import engine.effects.builtin_envelope_shaper;
@@ -287,4 +288,12 @@ import engine.effects.builtin_vocodey;
   d_chroma_process(chroma, tr_in.ptr, tr_in.ptr, tr_out_l.ptr, tr_out_r.ptr, 16, 44100.0);
   assert(tr_out_l[0] == tr_in[0]);
   d_chroma_destroy(chroma);
+
+  // 20. ChronoCut
+  auto cc = d_chronocut_create(48000.0);
+  assert(cc !is null);
+  d_chronocut_process(cc, tr_in.ptr, tr_in.ptr, tr_out_l.ptr, tr_out_r.ptr, 16,
+      48000.0, 120.0, 0.0, null, 0);
+  assert(fabs(tr_out_l[0] - tr_in[0]) < 1e-4f);
+  d_chronocut_destroy(cc);
 }

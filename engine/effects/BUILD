@@ -380,6 +380,23 @@ cc_library(
     ],
 )
 
+d_library(
+    name = "builtin_chronocut_d",
+    srcs = ["builtin_chronocut.d"],
+    betterc = True,
+    deps = ["//engine/core:math_d"],
+)
+
+cc_library(
+    name = "builtin_chronocut",
+    srcs = ["builtin_chronocut.cpp"],
+    hdrs = ["builtin_chronocut.hpp"],
+    deps = [
+        ":builtin_chronocut_d",
+        "//engine/plugin:iplugin",
+    ],
+)
+
 cc_library(
     name = "registry",
     srcs = ["registry.cpp"],
@@ -389,6 +406,7 @@ cc_library(
         ":builtin_bitcrusher",
         ":builtin_chorus",
         ":builtin_chroma",
+        ":builtin_chronocut",
         ":builtin_compressor",
         ":builtin_convolver",
         ":builtin_delay",
@@ -417,6 +435,7 @@ cc_library(
         ":builtin_bitcrusher",
         ":builtin_chorus",
         ":builtin_chroma",
+        ":builtin_chronocut",
         ":builtin_compressor",
         ":builtin_convolver",
         ":builtin_delay",
@@ -644,6 +663,16 @@ cc_test(
     ],
 )
 
+cc_test(
+    name = "builtin_chronocut_test",
+    srcs = ["builtin_chronocut_test.cpp"],
+    linkstatic = True,
+    deps = [
+        ":builtin_chronocut",
+        "@googletest//:gtest_main",
+    ],
+)
+
 d_test(
     name = "effects_d_test",
     srcs = ["effects_d_test.d"],
@@ -652,6 +681,7 @@ d_test(
         ":builtin_bitcrusher_d",
         ":builtin_chorus_d",
         ":builtin_chroma_d",
+        ":builtin_chronocut_d",
         ":builtin_compressor_d",
         ":builtin_delay_d",
         ":builtin_envelope_shaper_d",

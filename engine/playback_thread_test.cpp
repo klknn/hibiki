@@ -42,5 +42,45 @@ TEST(PlaybackThreadTest, SendInitialConfigIncludesUseDoublePrecision) {
   EXPECT_TRUE(cfg.use_double_precision());
 }
 
+TEST(PlaybackThreadTest, RtControlQueueAppliesParamsTransportAndLiveMidi) {
+  ProjectState state;
+  state.bpm = 120.0;
+  state.sample_rate = 44100.0;
+  auto* t0 = GetOrCreateTrack(state, 0);
+  ASSERT_GE(t0->LoadPlugin("builtin://3xosc", 0, 44100.0).index, 0);
+
+  // Push parameter update, transport BPM change, and live MIDI note over SPSC
+  // wait-free control queue without acquiring tracks_mutex.
+  EXPECT_TRUE(state.rt_control_queue.pushParamUpdate(0, 0, 0, 0.25));
+  EXPECT_TRUE(state.rt_control_queue.pushTransportCmd(
+      RtTransportAction::SET_BPM, 150.0));
+  EXPECT_TRUE(state.rt_control_queue.pushTransportCmd(RtTransportAction::PLAY));
+  EXPECT_TRUE(state.rt_control_queue.pushLiveMidiNote(0, 0, 60, 0.9f, true));
+  EXPECT_EQ(state.rt_control_queue.availableRead(), 4u);
+
+  RenderProjectWorkspace ws;
+  ws.reserve(128);
+  HostProcessContext ctx{44100.0, 120.0, 4, 4, 0, 0.0};
+  RenderBlockOptions opts;
+  opts.capture_live_inputs = true;
+  opts.cur_bpm = 150.0;
+  opts.sample_rate = 44100.0f;
+  opts.cur_playing = true;
+
+  RenderProjectAudioBlock(state, ctx, ws, 128, opts);
+
+  EXPECT_EQ(state.rt_control_queue.availableRead(), 0u);
+  EXPECT_DOUBLE_EQ(state.bpm.load(), 150.0);
+  EXPECT_TRUE(state.is_timeline_playing.load());
+  EXPECT_NEAR(t0->plugins[0]->getParameterValue(0), 0.25, 1e-5);
+
+  float peak = 0.0f;
+  for (int i = 0; i < 128; ++i) {
+    peak = std::max(peak, static_cast<float>(std::abs(ws.mixBufferL[i])));
+  }
+  EXPECT_GT(peak, 0.001f)
+      << "Live MIDI note pushed via SPSC RtControlQueue must trigger synth";
+}
+
 }  // namespace
 }  // namespace hibiki

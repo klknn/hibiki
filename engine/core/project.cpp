@@ -1727,9 +1727,140 @@ double GetProjectDuration(const ProjectState& state) {
   return max_duration > 0.0 ? max_duration + 2.0 : 0.0;
 }
 
+void DrainRtControlQueue(ProjectState& state) {
+  RtControlEvent batch[256];
+  while (true) {
+    size_t n = state.rt_control_queue.popBatch(batch, 256);
+    if (n == 0) break;
+    for (size_t i = 0; i < n; ++i) {
+      const auto& ev = batch[i];
+      switch (ev.type) {
+        case RtControlEventType::PARAM_UPDATE: {
+          auto it = state.tracks.find(ev.trackIndex);
+          if (it != state.tracks.end() && it->second) {
+            auto& plugins = it->second->plugins;
+            if (ev.pluginIndex >= 0 &&
+                ev.pluginIndex < static_cast<int>(plugins.size()) &&
+                plugins[ev.pluginIndex]) {
+              plugins[ev.pluginIndex]->setParameterValue(ev.paramId, ev.value0);
+            }
+          }
+          break;
+        }
+        case RtControlEventType::TRACK_GAIN_PAN: {
+          auto it = state.tracks.find(ev.trackIndex);
+          if (it != state.tracks.end() && it->second) {
+            it->second->volume = static_cast<float>(ev.value0);
+            it->second->pan = ev.value1;
+            const uint32_t flags = ev.paramId;
+            if (flags & 1u) it->second->muted = (flags & 2u) != 0;
+            if (flags & 4u) it->second->soloed = (flags & 8u) != 0;
+          }
+          break;
+        }
+        case RtControlEventType::TRACK_EQ_SEP: {
+          auto it = state.tracks.find(ev.trackIndex);
+          if (it != state.tracks.end() && it->second) {
+            it->second->eq_low = static_cast<float>(ev.value0);
+            it->second->eq_mid = ev.value1;
+            it->second->eq_high = ev.value2;
+          }
+          break;
+        }
+        case RtControlEventType::TRANSPORT_CMD: {
+          const auto act = static_cast<RtTransportAction>(ev.paramId);
+          switch (act) {
+            case RtTransportAction::PLAY:
+              state.is_timeline_playing.store(true, std::memory_order_relaxed);
+              break;
+            case RtTransportAction::STOP:
+              state.is_timeline_playing.store(false, std::memory_order_relaxed);
+              for (auto& [tidx, tr] : state.tracks) {
+                if (tr) {
+                  tr->playing_slot = -1;
+                  tr->panic_requested_.store(true, std::memory_order_relaxed);
+                }
+              }
+              break;
+            case RtTransportAction::SEEK:
+              state.playhead_pos_sec.store(ev.value0,
+                                           std::memory_order_relaxed);
+              break;
+            case RtTransportAction::SET_BPM:
+              if (ev.value0 > 0.0) {
+                state.bpm.store(ev.value0, std::memory_order_relaxed);
+              }
+              break;
+            case RtTransportAction::SET_LOOP:
+              state.loop_enabled.store(ev.value2 > 0.5f,
+                                       std::memory_order_relaxed);
+              state.loop_start_sec.store(ev.value0, std::memory_order_relaxed);
+              state.loop_end_sec.store(static_cast<double>(ev.value1),
+                                       std::memory_order_relaxed);
+              break;
+            case RtTransportAction::SET_MASTER_VOL:
+              state.master_volume.store(
+                  std::clamp(static_cast<float>(ev.value0), 0.0f, 1.5f),
+                  std::memory_order_relaxed);
+              break;
+            case RtTransportAction::SET_MASTER_PITCH:
+              state.master_pitch.store(
+                  std::clamp(static_cast<float>(ev.value0), -12.0f, 12.0f),
+                  std::memory_order_relaxed);
+              break;
+          }
+          break;
+        }
+        case RtControlEventType::LIVE_MIDI_NOTE: {
+          auto it = state.tracks.find(ev.trackIndex);
+          if (it != state.tracks.end() && it->second) {
+            MidiNoteEvent me{};
+            me.sampleOffset = 0;
+            me.isNoteOn = ((ev.paramId >> 16) & 1u) != 0;
+            me.channel = static_cast<uint8_t>((ev.paramId >> 8) & 0xFFu);
+            me.pitch = static_cast<uint8_t>(ev.paramId & 0x7Fu);
+            me.velocity = ev.value1;
+            me.pan = ev.value2;
+            std::lock_guard<std::mutex> mlock(it->second->virtual_midi_mutex);
+            it->second->virtual_midi_queue.push_back(me);
+          }
+          break;
+        }
+        case RtControlEventType::PANIC: {
+          for (auto& [tidx, tr] : state.tracks) {
+            if (!tr) continue;
+            if (ev.trackIndex < 0 || ev.trackIndex == tidx) {
+              tr->playing_slot = -1;
+              tr->panic_requested_.store(true, std::memory_order_relaxed);
+            }
+          }
+          break;
+        }
+        case RtControlEventType::PLUGIN_BYPASS_MIX: {
+          auto it = state.tracks.find(ev.trackIndex);
+          if (it != state.tracks.end() && it->second) {
+            const bool bypassed = (ev.paramId & 1u) != 0;
+            if (bypassed) {
+              it->second->plugin_bypass[ev.pluginIndex] = true;
+            } else {
+              it->second->plugin_bypass.erase(ev.pluginIndex);
+            }
+            if (ev.paramId & 2u) {
+              it->second->plugin_mix[ev.pluginIndex] =
+                  std::clamp(ev.value1, 0.0f, 1.0f);
+            }
+          }
+          break;
+        }
+      }
+    }
+  }
+}
+
 void RenderProjectAudioBlock(ProjectState& state, HostProcessContext& context,
                              RenderProjectWorkspace& ws, int block_size,
                              const RenderBlockOptions& opts) {
+  DrainRtControlQueue(state);
   const int bs = std::min(block_size, RenderProjectWorkspace::kMaxBlockSize);
   double* bufferL = ws.bufferL.data();
   double* bufferR = ws.bufferR.data();

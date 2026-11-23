@@ -7,6 +7,7 @@
 #include <vector>
 
 #include "absl/status/status.h"
+#include "engine/audio/ring_buffer.hpp"
 #include "engine/core/track.hpp"
 #include "engine/plugin/iplugin.hpp"
 
@@ -111,7 +112,14 @@ struct ProjectState {
   std::atomic<int> selected_pattern_index{0};
   std::vector<SequencerChannel> sequencer_channels;
   std::vector<SequencerPattern> sequencer_patterns;
+
+  // Phase 3: Wait-free SPSC control queue from IPC/UI threads to audio thread
+  RtControlQueueHandle rt_control_queue{4096};
 };
+
+// Drains any pending RtControlEvents from `state.rt_control_queue` on the audio
+// thread (parameter updates, transport commands, live MIDI notes, panic).
+void DrainRtControlQueue(ProjectState& state);
 
 // Convert a duration in beats to seconds at the given BPM.
 double beatsToSec(double beats, double bpm);

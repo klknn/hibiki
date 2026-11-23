@@ -6,6 +6,7 @@ package(default_visibility = ["//visibility:public"])
 d_library(
     name = "ring_buffer_d",
     srcs = ["ring_buffer.d"],
+    betterc = True,
 )
 
 d_test(

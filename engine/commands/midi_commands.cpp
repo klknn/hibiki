@@ -283,19 +283,9 @@ void handleMidiCmd(const pb::commands::MidiCmd& cmd, ProjectState& state,
 void handleSendVirtualMidi(const pb::commands::SendVirtualMidi& cmd,
                            ProjectState& state) {
   int tidx = cmd.track_index();
-  std::lock_guard<std::mutex> lock(state.tracks_mutex);
-  if (!state.tracks.count(tidx)) return;
-  auto& track = state.tracks[tidx];
-  MidiNoteEvent ev;
-  ev.sampleOffset = 0;
-  ev.channel = 0;
-  ev.pitch = static_cast<uint8_t>(cmd.note());
-  ev.velocity = cmd.velocity() / 127.0f;
-  ev.isNoteOn = cmd.note_on();
-  {
-    std::lock_guard<std::mutex> mlock(track->virtual_midi_mutex);
-    track->virtual_midi_queue.push_back(ev);
-  }
+  state.rt_control_queue.pushLiveMidiNote(
+      tidx, /*channel=*/0, static_cast<uint8_t>(cmd.note()),
+      cmd.velocity() / 127.0f, cmd.note_on(), /*pan=*/0.0f);
 }
 
 }  // namespace hibiki

@@ -147,7 +147,9 @@ static hibiki::pb::core::Project BuildProjectProto(const ProjectState& state) {
       ts->add_plugin_mix(track->GetPluginMix(static_cast<int>(pi)));
     }
 
-    for (const auto& plugin : track->plugins) {
+    for (size_t pi = 0; pi < track->plugins.size(); ++pi) {
+      const auto& plugin = track->plugins[pi];
+      if (!plugin) continue;
       auto* ps = ts->add_plugins();
       ps->set_path(plugin->getPath());
       ps->set_plugin_index(plugin->getPluginIndex());
@@ -172,8 +174,8 @@ static hibiki::pb::core::Project BuildProjectProto(const ProjectState& state) {
         }
       }
 
-      // Save sidechain routes
-      auto sc_it = track->plugin_sidechain.find((int)ps->plugin_index());
+      // Save sidechain routes (keyed by chain slot index `pi`)
+      auto sc_it = track->plugin_sidechain.find(static_cast<int>(pi));
       if (sc_it != track->plugin_sidechain.end() &&
           sc_it->second.source_track_index >= 0) {
         ps->set_sidechain_track_index(sc_it->second.source_track_index);

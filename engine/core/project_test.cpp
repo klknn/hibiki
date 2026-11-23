@@ -2513,4 +2513,30 @@ TEST_F(ProjectTest, GroupTrackAudioClipPlaysOnlyInScheduledBarInSongMode) {
   EXPECT_FLOAT_EQ(maxAmpInRange(bar_sec + 0.05, 2.0 * bar_sec - 0.05), 0.0f);
 }
 
+TEST_F(ProjectTest, SaveAndLoadPreservesSecondPluginSidechain) {
+  hibiki::ProjectState state;
+  state.bpm = 120.0;
+  state.sample_rate = 44100.0;
+
+  auto* track = hibiki::GetOrCreateTrack(state, 0);
+  ASSERT_EQ(track->LoadPlugin("builtin://3xosc", 0, state.sample_rate).index,
+            0);
+  ASSERT_EQ(
+      track->LoadPlugin("builtin://compressor", 0, state.sample_rate).index, 1);
+  track->plugin_sidechain[1] = {3};
+
+  auto snapshot = hibiki::CaptureProjectState(state);
+  hibiki::ProjectState restored;
+  restored.bpm = 120.0;
+  restored.sample_rate = 44100.0;
+  ASSERT_THAT(hibiki::ApplyProjectState(restored, snapshot), IsOk());
+
+  ASSERT_TRUE(restored.tracks.count(0));
+  auto* rtrack = restored.tracks[0].get();
+  ASSERT_EQ(rtrack->plugins.size(), 2u);
+  EXPECT_EQ(rtrack->plugin_sidechain.count(0), 0u);
+  ASSERT_EQ(rtrack->plugin_sidechain.count(1), 1u);
+  EXPECT_EQ(rtrack->plugin_sidechain[1].source_track_index, 3);
+}
+
 }  // namespace hibiki

@@ -188,6 +188,7 @@ extern (C) int UIAppMain(string[] args) {
 
   TransportModel model;
   model.initDefaultTemplate();
+  model.populateDefaultVst3ScanDirs();
   EngineProcessClient client;
 
   const initPal = model.palette();
@@ -579,6 +580,7 @@ extern (C) int UIAppMain(string[] args) {
       if (id == 101) {
         model = TransportModel.init;
         model.initDefaultTemplate();
+        model.populateDefaultVst3ScanDirs();
         applyThemeColors();
         if (enginePath.length > 0) {
           if (client.isRunning())
@@ -901,6 +903,11 @@ extern (C) int UIAppMain(string[] args) {
   if (enginePath.length > 0 && client.start(enginePath)) {
     model.engineConnected = true;
     syncTemplateToEngine();
+    client.sendRequest(makePluginListRequest(""));
+    const string tdPath = resolveAssetPath("testdata");
+    if (tdPath.length > 0) {
+      client.sendRequest(makePluginListRequest(tdPath));
+    }
     model.statusMessage = "Connected to Hibiki engine: " ~ enginePath;
   } else {
     model.engineConnected = false;
@@ -1223,8 +1230,16 @@ extern (C) int UIAppMain(string[] args) {
     }
   };
   browserPanel.onScanVst3 = (string searchPath) {
-    client.sendRequest(makePluginListRequest(searchPath));
-    model.hintText = "Scanning VST3 plugins in: " ~ searchPath;
+    string targetPath = searchPath;
+    if (targetPath == "testdata") {
+      const string resolved = resolveAssetPath("testdata");
+      if (resolved.length > 0)
+        targetPath = resolved;
+    }
+    client.sendRequest(makePluginListRequest(targetPath));
+    model.hintText = (targetPath.length == 0) ?
+      "Scanning default VST3 plugin directories..." : (
+          "Scanning VST3 plugins in: " ~ targetPath);
     refreshUi();
   };
   browserPanel.onAuditionSample = (string wavPath) {

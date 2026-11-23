@@ -2826,4 +2826,62 @@ TEST_F(CommandsTest, ModulationCmdGlobalLifecycleAndConfigurePreservesFields) {
   EXPECT_TRUE(state.global_modulators.empty());
 }
 
+TEST_F(CommandsTest, PluginListDirectoryExpandsNestedVst3Bundles) {
+  namespace fs = std::filesystem;
+  const char* tmp = std::getenv("TEST_TMPDIR");
+  fs::path root = tmp ? fs::path(tmp) / "cmd_plugin_list_dir_test"
+                      : fs::temp_directory_path() / "cmd_plugin_list_dir_test";
+  std::error_code ec;
+  fs::remove_all(root, ec);
+  fs::create_directories(root / "Alpha.vst3" / "Contents", ec);
+  fs::create_directories(root / "Vendor" / "Beta.vst3" / "Contents", ec);
+  fs::create_directories(root / "Alpha.vst3" / "Contents" / "Inner.vst3", ec);
+
+  auto hasPathEnding = [](const std::vector<std::string>& paths,
+                          const std::string& suffix) {
+    return std::any_of(paths.begin(), paths.end(), [&](const std::string& p) {
+      return p.size() >= suffix.size() &&
+             p.compare(p.size() - suffix.size(), suffix.size(), suffix) == 0;
+    });
+  };
+
+  // 1. Single directory path expands nested .vst3 bundles without descending
+  //    into .vst3/Contents/.
+  {
+    hibiki::pb::commands::PluginCmd cmd;
+    cmd.set_action(hibiki::pb::commands::PluginCmd::ACTION_LIST);
+    cmd.set_path(root.string());
+    auto targets = hibiki::resolvePluginListTargets(cmd);
+    EXPECT_EQ(targets.size(), 2u);
+    EXPECT_TRUE(hasPathEnding(targets, "Alpha.vst3"));
+    EXPECT_TRUE(hasPathEnding(targets, "Beta.vst3"));
+    EXPECT_FALSE(hasPathEnding(targets, "Inner.vst3"));
+  }
+
+  // 2. Batch paths_size() > 0 expands directory entries and deduplicates
+  //    explicit bundle paths.
+  {
+    hibiki::pb::commands::PluginCmd cmd;
+    cmd.set_action(hibiki::pb::commands::PluginCmd::ACTION_LIST);
+    cmd.add_paths(root.string());
+    cmd.add_paths((root / "Alpha.vst3").string());
+    auto targets = hibiki::resolvePluginListTargets(cmd);
+    EXPECT_EQ(targets.size(), 2u);
+    EXPECT_TRUE(hasPathEnding(targets, "Alpha.vst3"));
+    EXPECT_TRUE(hasPathEnding(targets, "Beta.vst3"));
+  }
+
+  // 3. Single .vst3 bundle path passes through directly.
+  {
+    hibiki::pb::commands::PluginCmd cmd;
+    cmd.set_action(hibiki::pb::commands::PluginCmd::ACTION_LIST);
+    cmd.set_path((root / "Alpha.vst3").string());
+    auto targets = hibiki::resolvePluginListTargets(cmd);
+    ASSERT_EQ(targets.size(), 1u);
+    EXPECT_TRUE(hasPathEnding(targets, "Alpha.vst3"));
+  }
+
+  fs::remove_all(root, ec);
+}
+
 }  // namespace hibiki

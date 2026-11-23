@@ -78,15 +78,52 @@ TEST(PluginScannerTest, CollectVst3BundlesSkipsNonVst3) {
   }
 }
 
-TEST(PluginScannerTest, CollectVst3BundlesMultipleDirs) {
+TEST(PluginScannerTest, CollectVst3BundlesMultipleDirsDeduplicates) {
   std::string dir = findTestdataDir();
   if (dir.empty()) GTEST_SKIP() << "testdata/ not found";
 
-  // Same dir twice should find bundles from both
+  // Same dir twice should deduplicate canonical/normalized paths.
   auto bundles = collectVst3Bundles({dir, dir});
-  // Should have at least 2x what a single scan finds
   auto single = collectVst3Bundles({dir});
-  EXPECT_EQ(bundles.size(), single.size() * 2);
+  EXPECT_EQ(bundles.size(), single.size());
+}
+
+TEST(PluginScannerTest, CollectVst3BundlesRecursesIntoVendorSubdirs) {
+  namespace fs = std::filesystem;
+  const char* tmp = getenv("TEST_TMPDIR");
+  fs::path root = tmp ? fs::path(tmp) / "vst3_nested_scan_test"
+                      : fs::temp_directory_path() / "vst3_nested_scan_test";
+  std::error_code ec;
+  fs::remove_all(root, ec);
+
+  // Top-level bundle, nested vendor bundle, and deeply nested bundle.
+  fs::create_directories(root / "TopLevel.vst3" / "Contents" / "MacOS", ec);
+  fs::create_directories(
+      root / "Valhalla" / "ValhallaVintageVerb.vst3" / "Contents" / "MacOS",
+      ec);
+  fs::create_directories(
+      root / "Vendor" / "Suite" / "DeepSynth.vst3" / "Contents" / "MacOS", ec);
+  // Nested .vst3 inside a bundle's Contents/ must NOT be discovered.
+  fs::create_directories(
+      root / "TopLevel.vst3" / "Contents" / "InnerShouldBeIgnored.vst3", ec);
+  // Non-VST3 directory should be traversed without being added as a bundle.
+  fs::create_directories(root / "EmptyVendor", ec);
+
+  auto bundles = collectVst3Bundles({root.string()});
+  fs::remove_all(root, ec);
+
+  auto containsName = [&](const std::string& needle) {
+    return std::any_of(bundles.begin(), bundles.end(),
+                       [&](const std::string& p) {
+                         return p.find(needle) != std::string::npos;
+                       });
+  };
+
+  EXPECT_EQ(bundles.size(), 3u);
+  EXPECT_TRUE(containsName("TopLevel.vst3"));
+  EXPECT_TRUE(containsName("ValhallaVintageVerb.vst3"));
+  EXPECT_TRUE(containsName("DeepSynth.vst3"));
+  EXPECT_FALSE(containsName("InnerShouldBeIgnored.vst3"));
 }
 
 // ─── scanBundlesParallel ──────────────────────────────────────────

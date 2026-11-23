@@ -59,6 +59,8 @@ void handleTrackCmd(const pb::commands::TrackCmd& cmd, ProjectState& state,
                     HistoryManager& history);
 void handlePluginCmd(const pb::commands::PluginCmd& cmd, ProjectState& state,
                      HistoryManager& history);
+std::vector<std::string> resolvePluginListTargets(
+    const pb::commands::PluginCmd& cmd);
 void handleAutomationCmd(const pb::commands::AutomationCmd& cmd,
                          ProjectState& state, HistoryManager& history);
 void handleMidiCmd(const pb::commands::MidiCmd& cmd, ProjectState& state,

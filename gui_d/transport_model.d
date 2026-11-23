@@ -11,7 +11,10 @@ import pb.notifications : ChannelDiff, ClipDiff, Notification, PatternDiff,
   PluginDescription,
   PluginParamDiff, ProjectMetaDiff, StateDiff, StateSync, TrackDiff;
 import std.conv : to;
+import std.file : exists, isDir;
 import std.format : format;
+import std.path : buildPath;
+import std.process : environment;
 
 /// FL Studio Pattern vs Song playback mode.
 enum PlaybackMode {
@@ -345,6 +348,40 @@ float[] generateSampleWaveform(size_t count = 768, uint seed = 1, bool isLoop = 
   return wf;
 }
 
+/// Returns OS-standard VST3 plugin installation directories.
+string[] defaultVst3ScanDirs() @safe {
+  string[] dirs;
+  version (OSX) {
+    dirs ~= "/Library/Audio/Plug-Ins/VST3";
+    const string home = environment.get("HOME", "");
+    if (home.length > 0) {
+      dirs ~= buildPath(home, "Library", "Audio", "Plug-Ins", "VST3");
+      dirs ~= buildPath(home, ".vst3");
+    }
+  } else version (linux) {
+    dirs ~= "/usr/lib/vst3";
+    dirs ~= "/usr/local/lib/vst3";
+    const string home = environment.get("HOME", "");
+    if (home.length > 0) {
+      dirs ~= buildPath(home, ".vst3");
+    }
+  } else version (Windows) {
+    const string common = environment.get("COMMONPROGRAMFILES", "");
+    if (common.length > 0) {
+      dirs ~= buildPath(common, "VST3");
+    }
+    const string localAppData = environment.get("LOCALAPPDATA", "");
+    if (localAppData.length > 0) {
+      dirs ~= buildPath(localAppData, "Programs", "Common", "VST3");
+    }
+    const string userProfile = environment.get("USERPROFILE", "");
+    if (userProfile.length > 0) {
+      dirs ~= buildPath(userProfile, ".vst3");
+    }
+  }
+  return dirs;
+}
+
 /// UI-side FL Studio 2026 DAW state model synchronized with `hbk-play` notifications.
 struct TransportModel {
   FlThemeId themeId = FlThemeId.DEFAULT_DARK;
@@ -476,7 +513,31 @@ struct TransportModel {
   string currentProjectDir;
   string lastBouncePath = "build/hibiki_bounce.wav";
   string[] sampleScanDirs = ["testdata"];
+  string[] vst3ScanDirs;
   int bufferLatencyMs = 10;
+
+  /// Populates `vst3ScanDirs` with existing OS-standard VST3 directories (deduplicated).
+  void populateDefaultVst3ScanDirs() @safe {
+    foreach (dir; defaultVst3ScanDirs()) {
+      try {
+        if (!exists(dir) || !isDir(dir))
+          continue;
+      } catch (Exception) {
+        continue;
+      }
+      bool dup = false;
+      foreach (existing; vst3ScanDirs) {
+        if (existing == dir) {
+          dup = true;
+          break;
+        }
+      }
+      if (!dup) {
+        vst3ScanDirs ~= dir;
+      }
+    }
+  }
+
   bool useDoublePrecision = false;
   bool sandboxPlugins = false;
   string[] remotePluginHosts;

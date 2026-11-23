@@ -220,7 +220,7 @@ float[] loadWavPreviewPeaks(string path, size_t numBins = 256,
   }
 }
 
-/// Scans a filesystem directory (recursing 1 level into non-bundle subdirs) for `.wav`, `.hbk`, and `.vst3`/`.clap`.
+/// Scans a filesystem directory (recursing into non-bundle subdirs) for `.wav`, `.hbk`, and `.vst3`/`.clap`.
 BrowserEntry[] scanBrowserDirectory(string dirPath) @trusted {
   BrowserEntry[] outEntries;
   if (dirPath.length == 0)
@@ -230,29 +230,36 @@ BrowserEntry[] scanBrowserDirectory(string dirPath) @trusted {
       return outEntries;
     const string dirLbl = baseName(dirPath);
     void visitDir(string cur, string subSection, int depth) {
-      foreach (entry; dirEntries(cur, SpanMode.shallow)) {
-        const string full = entry.name;
-        const string bn = baseName(full);
-        if (bn.length == 0 || bn[0] == '.')
-          continue;
-        const string ext = toLower(extension(bn));
-        if (ext == ".vst3" || ext == ".clap") {
-          outEntries ~= BrowserEntry(BrowserCategory.PLUGINS,
-              "Local Bundles (" ~ dirLbl ~ ")", "VST3: " ~ bn, full, true);
-          continue; // Do not recurse inside plugin bundles
+      try {
+        foreach (entry; dirEntries(cur, SpanMode.shallow)) {
+          const string full = entry.name;
+          const string bn = baseName(full);
+          if (bn.length == 0 || bn[0] == '.')
+            continue;
+          const string ext = toLower(extension(bn));
+          if (ext == ".vst3" || ext == ".clap") {
+            outEntries ~= BrowserEntry(BrowserCategory.PLUGINS,
+                "Local Bundles (" ~ dirLbl ~ ")", "VST3: " ~ bn, full, true);
+            continue; // Do not recurse inside plugin bundles
+          }
+          if (ext == ".app" || ext == ".component" || ext == ".framework") {
+            continue; // Do not recurse inside macOS bundle directories
+          }
+          if (entry.isDir) {
+            if (depth < 6)
+              visitDir(full, dirLbl ~ " / " ~ bn, depth + 1);
+            continue;
+          }
+          if (ext == ".wav" || ext == ".aif" || ext == ".aiff") {
+            outEntries ~= BrowserEntry(BrowserCategory.SAMPLES, subSection,
+                "Wav: " ~ bn, full, false);
+          } else if (ext == ".hbk") {
+            outEntries ~= BrowserEntry(BrowserCategory.RECENT,
+                "Projects (" ~ dirLbl ~ ")", "Proj: " ~ bn, full, false);
+          }
         }
-        if (entry.isDir) {
-          if (depth < 1)
-            visitDir(full, dirLbl ~ " / " ~ bn, depth + 1);
-          continue;
-        }
-        if (ext == ".wav" || ext == ".aif" || ext == ".aiff") {
-          outEntries ~= BrowserEntry(BrowserCategory.SAMPLES, subSection,
-              "Wav: " ~ bn, full, false);
-        } else if (ext == ".hbk") {
-          outEntries ~= BrowserEntry(BrowserCategory.RECENT,
-              "Projects (" ~ dirLbl ~ ")", "Proj: " ~ bn, full, false);
-        }
+      } catch (Exception) {
+        // Skip unreadable subdirectories gracefully
       }
     }
 
@@ -391,9 +398,12 @@ class BrowserPanel : VerticalLayout {
     btnScan_ = new FlCompactButton("br_scan", "SCAN"d, pal, 10, 20, true, false);
     btnScan_.focusable = false;
     btnScan_.click = (Widget s) {
+      if (model_ !is null) {
+        model_.populateDefaultVst3ScanDirs();
+      }
       if (onScanVst3 !is null) {
+        onScanVst3("");
         onScanVst3("testdata");
-        onScanVst3("/Library/Audio/Plug-Ins/VST3");
       }
       refresh();
       return true;
@@ -598,6 +608,16 @@ class BrowserPanel : VerticalLayout {
       bool[string] seenUris;
       foreach (dir; model_.sampleScanDirs) {
         foreach (se; scanBrowserDirectory(dir)) {
+          if ((se.uri in seenUris) !is null)
+            continue;
+          seenUris[se.uri] = true;
+          collect(se.category, se.section, se.label, se.uri, se.isInstrument);
+        }
+      }
+      foreach (dir; model_.vst3ScanDirs) {
+        foreach (se; scanBrowserDirectory(dir)) {
+          if (se.category != BrowserCategory.PLUGINS)
+            continue;
           if ((se.uri in seenUris) !is null)
             continue;
           seenUris[se.uri] = true;
@@ -906,9 +926,34 @@ unittest {
   const string wavPath = buildPath(scanDir, "tone.wav");
   write(wavPath, wavBytes);
 
+  // Nested vendor subdirectories (depth 2+) should also discover .vst3 bundles
+  // without recursing into .vst3/Contents/.
+  mkdirRecurse(buildPath(scanDir, "Valhalla", "Suite", "ValhallaVintageVerb.vst3",
+      "Contents"));
+  mkdirRecurse(buildPath(scanDir, "Synth.vst3", "Contents", "IgnoredNested.vst3"));
+
   auto scanned = scanBrowserDirectory(scanDir);
-  assert(scanned.length == 3,
-      "Expected .wav, .hbk, and .vst3 (without recursing inside .vst3/Contents)");
+  assert(scanned.length == 4, "Expected .wav, .hbk, top-level .vst3, and deeply nested vendor .vst3 (without recursing inside .vst3/Contents)");
+  bool foundNestedVst3 = false;
+  bool foundIgnoredVst3 = false;
+  foreach (e; scanned) {
+    if (canFind(e.uri, "ValhallaVintageVerb.vst3"))
+      foundNestedVst3 = true;
+    if (canFind(e.uri, "IgnoredNested.vst3"))
+      foundIgnoredVst3 = true;
+  }
+  assert(foundNestedVst3, "Expected deeply nested vendor subdir .vst3 to be discovered");
+  assert(!foundIgnoredVst3, "Must not recurse inside .vst3/Contents/");
+
+  // Verify defaultVst3ScanDirs() returns OS-standard paths.
+  import gui_d.transport_model : defaultVst3ScanDirs;
+
+  const auto stdDirs = defaultVst3ScanDirs();
+  assert(stdDirs.length > 0, "defaultVst3ScanDirs() must return OS-standard VST3 paths");
+  version (OSX) {
+    assert(canFind(stdDirs, "/Library/Audio/Plug-Ins/VST3"),
+        "macOS defaultVst3ScanDirs() must use proper Plug-Ins casing");
+  }
   int decSr = 0;
   int decBits = 0;
   auto peaks = loadWavPreviewPeaks(wavPath, 4, &decSr, &decBits);

@@ -1,6 +1,10 @@
+#include <algorithm>
+#include <cctype>
+#include <filesystem>
 #include <mutex>
 #include <string>
 #include <thread>
+#include <unordered_set>
 #include <vector>
 
 #include "absl/log/log.h"
@@ -35,7 +39,69 @@ std::vector<VstParamInfo> collectParams(const IPlugin& plugin) {
   }
   return params;
 }
+
+bool endsWithVst3(const std::string& path) {
+  if (path.size() <= 5) return false;
+  std::string ext = path.substr(path.size() - 5);
+  std::transform(ext.begin(), ext.end(), ext.begin(), [](unsigned char c) {
+    return static_cast<char>(std::tolower(c));
+  });
+  return ext == ".vst3";
+}
+
+bool isNonBundleDirectory(const std::string& path) {
+  if (path.empty() || endsWithVst3(path)) return false;
+  std::error_code ec;
+  return std::filesystem::is_directory(path, ec);
+}
+
+std::string normalizedPathKey(const std::string& path) {
+  std::error_code ec;
+  auto canon = std::filesystem::weakly_canonical(path, ec);
+  if (!ec) return canon.string();
+  return std::filesystem::path(path).lexically_normal().string();
+}
+
+std::vector<std::string> dedupeBundlePaths(
+    const std::vector<std::string>& paths) {
+  std::vector<std::string> out;
+  std::unordered_set<std::string> seen;
+  for (const auto& p : paths) {
+    if (seen.insert(normalizedPathKey(p)).second) {
+      out.push_back(p);
+    }
+  }
+  return out;
+}
 }  // namespace
+
+std::vector<std::string> resolvePluginListTargets(
+    const pb::commands::PluginCmd& cmd) {
+  if (cmd.paths_size() > 0) {
+    std::vector<std::string> bundles;
+    for (const auto& p : cmd.paths()) {
+      if (isNonBundleDirectory(p)) {
+        auto expanded = collectVst3Bundles({p});
+        bundles.insert(bundles.end(), expanded.begin(), expanded.end());
+      } else if (!p.empty()) {
+        bundles.push_back(p);
+      }
+    }
+    return dedupeBundlePaths(bundles);
+  }
+  if (cmd.path().empty()) {
+    auto dirs = Vst3Plugin::getDefaultVst3Dirs();
+    std::error_code ec;
+    if (std::filesystem::is_directory("testdata", ec)) {
+      dirs.push_back("testdata");
+    }
+    return collectVst3Bundles(dirs);
+  }
+  if (isNonBundleDirectory(cmd.path())) {
+    return collectVst3Bundles({cmd.path()});
+  }
+  return {cmd.path()};
+}
 
 void handlePluginCmd(const pb::commands::PluginCmd& cmd, ProjectState& state,
                      HistoryManager& history) {
@@ -284,27 +350,23 @@ void handlePluginCmd(const pb::commands::PluginCmd& cmd, ProjectState& state,
       break;
     }
     case pb::commands::PluginCmd::ACTION_LIST: {
-      // Batch mode: scan multiple bundles in parallel
-      if (cmd.paths_size() > 0) {
-        std::vector<std::string> bundles;
-        for (const auto& p : cmd.paths()) {
-          bundles.push_back(p);
-        }
-        std::thread([bundles]() {
-          scanBundlesParallel(
-              bundles, Vst3Plugin::listPluginsIsolated,
-              [](const std::string& path,
-                 const std::vector<PluginDescription>& plugins) {
-                sendPluginList(path, plugins);
-              });
-        }).detach();
-      } else {
-        // Single path fallback
-        std::string path = cmd.path();
-        std::thread([path]() {
+      pb::commands::PluginCmd cmd_copy = cmd;
+      const bool single_bundle = cmd_copy.paths_size() == 0 &&
+                                 !cmd_copy.path().empty() &&
+                                 !isNonBundleDirectory(cmd_copy.path());
+      std::thread([cmd_copy = std::move(cmd_copy), single_bundle]() {
+        if (single_bundle) {
+          const std::string& path = cmd_copy.path();
           sendPluginList(path, Vst3Plugin::listPluginsIsolated(path));
-        }).detach();
-      }
+          return;
+        }
+        auto bundles = resolvePluginListTargets(cmd_copy);
+        scanBundlesParallel(bundles, Vst3Plugin::listPluginsIsolated,
+                            [](const std::string& path,
+                               const std::vector<PluginDescription>& plugins) {
+                              sendPluginList(path, plugins);
+                            });
+      }).detach();
       break;
     }
     case pb::commands::PluginCmd::ACTION_GET_EDITOR_FRAME: {

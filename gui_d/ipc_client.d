@@ -604,6 +604,54 @@ Request makeTrackStereoSepRequest(int trackIdx, float stereoSep) @safe {
   return req;
 }
 
+Request makeFreezeTrackRequest(int trackIdx, float tailSec = 0.0f, string cacheDir = "") @safe {
+  Request req;
+  TrackCmd cmd;
+  cmd.action = TrackCmd.Action.ACTION_FREEZE_TRACK;
+  EntityRef target;
+  target.track_index = trackIdx;
+  cmd.target = target;
+  cmd.bounce_tail_sec = tailSec;
+  cmd.cache_dir = cacheDir;
+  req.track.set(cmd);
+  return req;
+}
+
+Request makeUnfreezeTrackRequest(int trackIdx) @safe {
+  Request req;
+  TrackCmd cmd;
+  cmd.action = TrackCmd.Action.ACTION_UNFREEZE_TRACK;
+  EntityRef target;
+  target.track_index = trackIdx;
+  cmd.target = target;
+  req.track.set(cmd);
+  return req;
+}
+
+Request makeBounceTrackInPlaceRequest(int trackIdx, float tailSec = 0.0f, string cacheDir = "") @safe {
+  Request req;
+  TrackCmd cmd;
+  cmd.action = TrackCmd.Action.ACTION_BOUNCE_TRACK_IN_PLACE;
+  EntityRef target;
+  target.track_index = trackIdx;
+  cmd.target = target;
+  cmd.bounce_tail_sec = tailSec;
+  cmd.cache_dir = cacheDir;
+  req.track.set(cmd);
+  return req;
+}
+
+Request makeExportStemsRequest(string outputDir, bool float32 = true, float tailSec = 0.0f) @safe {
+  Request req;
+  ProjectCmd cmd;
+  cmd.action = ProjectCmd.Action.ACTION_EXPORT_STEMS;
+  cmd.path = outputDir;
+  cmd.export_float32 = float32;
+  cmd.tail_sec = tailSec;
+  req.project.set(cmd);
+  return req;
+}
+
 Request makePluginMixRequest(int trackIdx, int pluginIdx, float mix) @safe {
   Request req;
   PluginCmd cmd;

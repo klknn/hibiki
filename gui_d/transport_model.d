@@ -267,6 +267,8 @@ struct TrackStripState {
   bool soloed = false;
   bool recordArmed = false;
   bool locked = false;
+  bool isFrozen = false;
+  string frozenWavPath;
   float peakL = 0.0f;
   float peakR = 0.0f;
   float eqLow = 0.5f;
@@ -1266,6 +1268,8 @@ struct TransportModel {
     t.soloed = pbTrk.soloed;
     t.recordArmed = pbTrk.record_armed;
     t.routedTo = pbTrk.output_track_index < 0 ? 0 : pbTrk.output_track_index;
+    t.isFrozen = pbTrk.freeze_state.is_frozen;
+    t.frozenWavPath = pbTrk.freeze_state.frozen_wav_path.idup;
 
     PluginSlotState[] prevPlugins = t.plugins.dup;
     t.plugins.length = 0;

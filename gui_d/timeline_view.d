@@ -328,13 +328,15 @@ void drawTimelineCanvas(DrawBuf buf, Rect rc, const(TransportModel)* model,
       y1 = rc.bottom;
 
     // Track Header (zero gap between tracks; top-right/bottom-left rounded + bevel gradient separation)
-    Rect hdrRc = Rect(tracksLeft, y0, arrRc.left, y1);
-    drawBeveledTrackCard(buf, hdrRc, pal.bgPanel, pal.bgToolbarWell, 3.0f, pal
-        .retroBevel);
-
     const bool hasTrack = (model !is null && laneIdx < cast(int)laneTracks.length);
     const size_t tIdx = hasTrack ? laneTracks[laneIdx] : 0;
-    const uint trkCol = hasTrack ? model.tracks[tIdx].color : pal.clipPattern;
+    const bool frozen = hasTrack ? model.tracks[tIdx].isFrozen : false;
+    Rect hdrRc = Rect(tracksLeft, y0, arrRc.left, y1);
+    drawBeveledTrackCard(buf, hdrRc, frozen ? adjustColorBrightness(pal.bgPanel,
+        -10) : pal.bgPanel, pal.bgToolbarWell, 3.0f, pal.retroBevel);
+
+    const uint trkCol = hasTrack ? (frozen ? pal.accentCyan : model.tracks[tIdx]
+        .color) : pal.clipPattern;
     const string title = hasTrack ? model.tracks[tIdx].name : format("Track %d", laneIdx + 1);
     const bool muted = hasTrack ? model.tracks[tIdx].muted : false;
     const bool soloed = hasTrack ? model.tracks[tIdx].soloed : false;
@@ -349,8 +351,17 @@ void drawTimelineCanvas(DrawBuf buf, Rect rc, const(TransportModel)* model,
     drawThemeCard(buf, mLed, soloed ? pal.accentAmber : (muted ? pal.ledOff
         : pal.accentGreen), COLOR_TRANSPARENT, pal, 1.5f, false);
 
+    if (frozen) {
+      Rect frzBadge = Rect(hdrRc.right - dp(46), hdrRc.top + dp(8),
+          hdrRc.right - dp(23), hdrRc.top + dp(20));
+      drawThemeCard(buf, frzBadge, (pal.accentCyan & 0x00FFFFFF) | 0x40000000,
+          pal.accentCyan, pal, 1.5f, false);
+      drawCenteredText(buf, smallFnt, frzBadge, "FRZ"d, pal.accentCyan);
+    }
+
     drawVCenteredText(buf, uiFnt, hdrRc.left + dp(10), hdrRc,
-        toUTF32(truncateLabel(title, 12)), muted ? pal.fgDim : pal.fgText);
+        toUTF32(truncateLabel(title, frozen ? 9 : 12)), (muted || frozen) ? pal
+          .fgDim : pal.fgText);
 
     // Subtle low-contrast lane seam (zero gap between lanes)
     buf.fillRect(Rect(arrRc.left, y1 - bw, arrRc.right, y1),
@@ -405,11 +416,12 @@ void drawTimelineCanvas(DrawBuf buf, Rect rc, const(TransportModel)* model,
         break;
       if (y1 > rc.bottom)
         y1 = rc.bottom;
+      const bool trackFrozen = model.tracks[tIdx].isFrozen;
       foreach (const ref clip; model.tracks[tIdx].clips) {
         const bool isSel = (model.tracks[tIdx].index == model.selectedTrack &&
             clip.clipIndex == model.selectedClipIndex);
         drawPlaylistClip(buf, arrRc, y0, y1, clip, pal, pixelsPerSec,
-            scrollSec, smallFnt, isSel, model);
+            scrollSec, smallFnt, isSel, model, trackFrozen);
       }
     }
   }
@@ -545,7 +557,8 @@ private void collectMidiWaveformPreviewBars(ref const(TimelineClipState) clip,
 private void drawPlaylistClip(DrawBuf buf, Rect arrRc, int topY, int botY,
     ref const(TimelineClipState) clip,
     const ref FlPalette pal, double pixelsPerSec, double scrollSec, FontRef fnt,
-    bool isSelected = false, const(TransportModel)* model = null) {
+    bool isSelected = false,
+    const(TransportModel)* model = null, bool isFrozenTrack = false) {
   int cx0 = secToPixelX(clip.startTimeSec, pixelsPerSec, arrRc.left, scrollSec);
   int cx1 = secToPixelX(clip.startTimeSec + clip.durationSec, pixelsPerSec, arrRc
       .left, scrollSec);
@@ -567,21 +580,23 @@ private void drawPlaylistClip(DrawBuf buf, Rect arrRc, int topY, int botY,
     else
       baseCol = pal.clipAutomation;
   }
-  if (clip.muted)
+  const bool dimmed = clip.muted || isFrozenTrack;
+  if (dimmed)
     baseCol = pal.bgPanelAlt;
 
   Rect clipRc = Rect(cx0, topY, cx1, botY);
-  const uint clipBodyCol = (baseCol & 0x00FFFFFF) | 0x62000000;
-  const uint clipBorderCol = isSelected ? pal.accentOrange : (clip.muted ?
+  const uint clipBodyCol = (baseCol & 0x00FFFFFF) | (isFrozenTrack ? 0x88000000 : 0x62000000);
+  const uint clipBorderCol = isFrozenTrack ? ((pal.accentCyan & 0x00FFFFFF) | 0x55000000) : (
+      isSelected ? pal.accentOrange : (clip.muted ?
       ((pal.fgDim & 0x00FFFFFF) | 0x48000000) : ((adjustColorBrightness(baseCol,
-        -18) & 0x00FFFFFF) | 0x48000000));
+      -18) & 0x00FFFFFF) | 0x48000000)));
   drawThemeCard(buf, clipRc, clipBodyCol, clipBorderCol, pal, 2.5f, false);
 
   // Opaque clip header bar for high readability while body reveals background grid
   const int hdrH = dp(15);
   const int hdrBot = (topY + hdrH < botY) ? (topY + hdrH) : botY;
   Rect hdrBarRc = Rect(cx0 + dp(1), topY + dp(1), cx1 - dp(1), hdrBot);
-  const uint hdrCol = (clip.muted ? pal.bgPanel : adjustColorBrightness(baseCol, 18)) & 0x00FFFFFF;
+  const uint hdrCol = (dimmed ? pal.bgPanel : adjustColorBrightness(baseCol, 18)) & 0x00FFFFFF;
   buf.fillRect(hdrBarRc, hdrCol);
   if (hdrBarRc.height >= dp(4) && hdrBarRc.width >= dp(4)) {
     buf.fillRect(Rect(hdrBarRc.left, hdrBarRc.top, hdrBarRc.right,
@@ -589,7 +604,7 @@ private void drawPlaylistClip(DrawBuf buf, Rect arrRc, int topY, int botY,
   }
   if (cx1 - cx0 > dp(28)) {
     drawVCenteredText(buf, fnt, cx0 + dp(5), hdrBarRc,
-        toUTF32(truncateLabel(clip.name, 16)), clip.muted ? pal.fgDim : contrastTextColor(
+        toUTF32(truncateLabel(clip.name, 16)), dimmed ? pal.fgDim : contrastTextColor(
           hdrCol));
   }
   // Tempo-sync / Warp toggle pill on AUDIO clip headers
@@ -981,6 +996,15 @@ class TimelineCanvasWidget : Widget {
             pixelsPerSec = 16.0;
           if (pixelsPerSec > 220.0)
             pixelsPerSec = 220.0;
+          invalidate();
+          return true;
+        }
+
+        // Phase 6: Frozen tracks are read-only on the arrangement timeline
+        // (clip add/move/delete/mute/slice/warp edits are blocked while frozen).
+        if (trk.isFrozen) {
+          model_.selectedTrack = trk.index;
+          model_.hintText = "Track is frozen (read-only) — unfreeze to edit clips";
           invalidate();
           return true;
         }
@@ -1851,5 +1875,121 @@ unittest {
         bodyY));
     assert(cbMarker1Beat > 5.5 && cbMarker1Beat < 6.5,
         "Expected dragged warp marker to move near beat 6.0");
+  }
+
+  // Phase 6: Frozen tracks sync from StateSync, render dimmed, and block clip edits
+  {
+    import gui_d.ipc_client : makeExportStemsRequest, makeFreezeTrackRequest,
+      makeUnfreezeTrackRequest;
+    import pb.core : PbFreezeState = FreezeState, PbTrack = Track;
+    import pb.notifications : StateDiff, StateSync, TrackDiff;
+
+    TransportModel frzModel;
+    frzModel.bpm = 120.0;
+    frzModel.initDefaultTemplate();
+    frzModel.engineConnected = false;
+    frzModel.playlistTool = EditorTool.DRAW;
+    const size_t t1 = frzModel.ensureTrackIndex(1);
+    frzModel.tracks[t1].clips = null;
+    TimelineClipState c0;
+    c0.clipIndex = 0;
+    c0.kind = PlaylistClipKind.PATTERN;
+    c0.name = "Lead Pat";
+    c0.startTimeSec = 0.0;
+    c0.durationSec = 4.0;
+    frzModel.tracks[t1].clips ~= c0;
+
+    // 1. Apply StateSync marking track 1 frozen
+    StateSync ss;
+    ss.revision = 1;
+    ss.is_full_snapshot = false;
+    StateDiff diff;
+    TrackDiff td;
+    td.track_index = 1;
+    PbTrack pbT;
+    pbT.track_index = 1;
+    pbT.name = "Lead";
+    PbFreezeState pfs;
+    pfs.is_frozen = true;
+    pfs.frozen_wav_path = "/tmp/.hibiki_cache/freeze_track_1_rev1.wav";
+    pfs.frozen_revision = 1;
+    pbT.freeze_state = pfs;
+    td.track = pbT;
+    diff.track_diffs ~= td;
+    ss.diff = diff;
+    frzModel.applyStateSync(ss);
+
+    assert(frzModel.tracks[t1].isFrozen, "Expected StateSync to mark track 1 frozen");
+    assert(frzModel.tracks[t1].frozenWavPath ==
+        "/tmp/.hibiki_cache/freeze_track_1_rev1.wav",
+        "Expected StateSync to sync frozenWavPath");
+    // Re-add clip so we can verify clip editing is blocked while frozen
+    frzModel.tracks[t1].clips ~= c0;
+
+    auto frzTl = new TimelineCanvasWidget("frz_tl", &frzModel);
+    frzTl.layout(Rect(0, 0, 1000, 500));
+
+    bool deleted = false;
+    bool moved = false;
+    frzTl.onDeleteClip = (int t, int c) { deleted = true; };
+    frzTl.onMoveTypedClip = (int s, int c, double ns, int d, PlaylistClipKind k, int ln) {
+      moved = true;
+    };
+
+    const int fLane0Y = TOOLBAR_H + RULER_H + LANE_H / 2;
+    const short x0 = cast(short)secToPixelX(0.5, frzTl.pixelsPerSec, PICKER_W + HEADER_W);
+    const short x1 = cast(short)secToPixelX(2.5, frzTl.pixelsPerSec, PICKER_W + HEADER_W);
+
+    // Attempt right-click delete on frozen track -> blocked!
+    frzTl.onMouseEvent(new MouseEvent(MouseAction.ButtonDown, MouseButton.Right,
+        MouseFlag.RButton, x0, cast(short)fLane0Y));
+    assert(!deleted && frzModel.tracks[t1].clips.length == 1,
+        "Expected frozen track to block clip deletion");
+
+    // Attempt drag move on frozen track -> blocked!
+    frzTl.onMouseEvent(new MouseEvent(MouseAction.ButtonDown, MouseButton.Left,
+        MouseFlag.LButton, x0, cast(short)fLane0Y));
+    frzTl.onMouseEvent(new MouseEvent(MouseAction.Move, MouseButton.None,
+        MouseFlag.LButton, x1, cast(short)fLane0Y));
+    frzTl.onMouseEvent(new MouseEvent(MouseAction.ButtonUp, MouseButton.Left, 0,
+        x1, cast(short)fLane0Y));
+    assert(!moved && frzModel.tracks[t1].clips[0].startTimeSec == 0.0,
+        "Expected frozen track to block clip drag/move");
+
+    // Draw frozen track canvas cleanly
+    auto fbuf = new ColorDrawBuf(800, 400);
+    drawTimelineCanvas(fbuf, Rect(0, 0, 800, 400), &frzModel);
+
+    // 2. Unfreeze via StateSync -> clip edits re-enabled!
+    StateSync ss2;
+    ss2.revision = 2;
+    ss2.is_full_snapshot = false;
+    StateDiff diff2;
+    TrackDiff td2;
+    td2.track_index = 1;
+    PbTrack pbT2;
+    pbT2.track_index = 1;
+    pbT2.name = "Lead";
+    PbFreezeState pfs2;
+    pfs2.is_frozen = false;
+    pbT2.freeze_state = pfs2;
+    td2.track = pbT2;
+    diff2.track_diffs ~= td2;
+    ss2.diff = diff2;
+    frzModel.applyStateSync(ss2);
+    assert(!frzModel.tracks[t1].isFrozen, "Expected StateSync to unfreeze track 1");
+    frzModel.tracks[t1].clips ~= c0;
+    frzTl.onMouseEvent(new MouseEvent(MouseAction.ButtonDown, MouseButton.Right,
+        MouseFlag.RButton, x0, cast(short)fLane0Y));
+    assert(deleted && frzModel.tracks[t1].clips.length == 0,
+        "Expected unfrozen track to allow clip deletion again");
+
+    // 3. Verify IPC request builders
+    auto freq = makeFreezeTrackRequest(1, 0.5f, "/tmp/cache");
+    assert(freq.track.hasValue && freq.track.value.target.track_index == 1);
+    auto ureq = makeUnfreezeTrackRequest(1);
+    assert(ureq.track.hasValue && ureq.track.value.target.track_index == 1);
+    auto sreq = makeExportStemsRequest("/tmp/stems", true, 0.25f);
+    assert(sreq.project.hasValue && sreq.project.value.export_float32);
   }
 }

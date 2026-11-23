@@ -54,6 +54,12 @@ class MockPlugin : public IPlugin {
   // Always returns true as this is mocked as an instrument.
   bool isInstrument() const override;
 
+  // Returns mocked processing latency in samples (default 0).
+  int getLatencySamples() const override { return latency_samples_; }
+
+  // Configures mocked processing latency in samples for PDC tests.
+  void setLatencySamples(int samples) { latency_samples_ = samples; }
+
   // Populates the state vector with the mocked internal state data.
   bool getState(std::vector<uint8_t>& state) const override;
 
@@ -72,6 +78,7 @@ class MockPlugin : public IPlugin {
   int plugin_index_ = 0;
   std::vector<uint8_t> mock_state_;
   double param_value_ = 0.5;
+  int latency_samples_ = 0;
 };
 
 }  // namespace hibiki

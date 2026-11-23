@@ -39,6 +39,19 @@ extern (C++,"hibiki") {
     return cast(float)(norm * 24.0);
   }
 
+  nothrow @nogc @trusted int d_limiter_get_latency_samples(double sample_rate,
+      double lookahead_norm, bool enabled) {
+    if (!enabled || sample_rate <= 0.0)
+      return 0;
+    float la_ms = d_limiter_norm_to_lookahead_ms(lookahead_norm);
+    int la_samples = cast(int)(la_ms * 0.001f * cast(float)sample_rate);
+    if (la_samples < 1)
+      la_samples = 1;
+    if (la_samples > kMaxLimiterLookahead - 1)
+      la_samples = kMaxLimiterLookahead - 1;
+    return la_samples;
+  }
+
   void d_limiter_process(ref LimiterDspState state, const(float)* in_l, const(
       float)* in_r, float* out_l, float* out_r, int num_samples,
       double sample_rate, double ceiling_norm,

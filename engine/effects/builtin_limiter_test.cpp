@@ -110,5 +110,25 @@ TEST_F(BuiltinLimiterTest, CeilingMapping) {
   EXPECT_NEAR(BuiltinLimiter::normToCeilingDb(1.0), 0.0f, 0.01f);
 }
 
+TEST_F(BuiltinLimiterTest, LatencyReportingMatchesImpulseDelay) {
+  limiter.setParameterValue(BuiltinLimiter::PARAM_CEILING, 1.0);
+  limiter.setParameterValue(BuiltinLimiter::PARAM_LOOKAHEAD, 0.2);
+  const int reported_lat = limiter.getLatencySamples();
+  EXPECT_GT(reported_lat, 0);
+
+  in_l[0] = 0.25f;
+  in_r[0] = 0.25f;
+  limiter.process(inputs, outputs, kBlockSize, ctx, {});
+
+  for (int i = 0; i < reported_lat; ++i) {
+    EXPECT_NEAR(out_l[i], 0.0f, 1e-6f);
+  }
+  EXPECT_NEAR(out_l[reported_lat], 0.25f, 1e-4f);
+
+  // Disabled limiter reports 0 latency
+  limiter.setParameterValue(BuiltinLimiter::PARAM_ENABLE, 0.0);
+  EXPECT_EQ(limiter.getLatencySamples(), 0);
+}
+
 }  // namespace
 }  // namespace hibiki

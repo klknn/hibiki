@@ -122,5 +122,17 @@ TEST_F(BuiltinMaximTest, Metadata) {
   EXPECT_FALSE(maxim.isInstrument());
 }
 
+TEST_F(BuiltinMaximTest, LatencyReporting) {
+  maxim.setParameterValue(BuiltinMaxim::PARAM_LOOKAHEAD, 0.2);
+  const int expected_per_stage = static_cast<int>(
+      BuiltinMaxim::normToLookaheadMs(0.2) * 0.001f * 44100.0f);
+  // Multiband stage + Master stage in series = 2 * la_samples
+  EXPECT_EQ(maxim.getLatencySamples(), expected_per_stage * 2);
+
+  // When disabled, latency drops to 0
+  maxim.setParameterValue(BuiltinMaxim::PARAM_ENABLE, 0.0);
+  EXPECT_EQ(maxim.getLatencySamples(), 0);
+}
+
 }  // namespace
 }  // namespace hibiki

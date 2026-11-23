@@ -91,5 +91,9 @@ TEST_F(BuiltinConvolverTest, SetParameterValue) {
   EXPECT_DOUBLE_EQ(conv.getParameterValue(BuiltinConvolver::PARAM_WET), 0.3);
 }
 
+TEST_F(BuiltinConvolverTest, LatencyReportingWithoutIRIsZero) {
+  EXPECT_EQ(conv.getLatencySamples(), 0);
+}
+
 }  // namespace
 }  // namespace hibiki

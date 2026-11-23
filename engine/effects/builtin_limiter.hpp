@@ -21,6 +21,8 @@ float d_limiter_norm_to_ceiling_db(double norm);
 float d_limiter_norm_to_release_ms(double norm);
 float d_limiter_norm_to_lookahead_ms(double norm);
 float d_limiter_norm_to_gain_db(double norm);
+int d_limiter_get_latency_samples(double sample_rate, double lookahead_norm,
+                                  bool enabled);
 
 void d_limiter_process(LimiterDspState& state, const float* in_l,
                        const float* in_r, float* out_l, float* out_r,
@@ -64,6 +66,7 @@ class BuiltinLimiter : public IPlugin {
   const std::string& getPath() const override;
   int getPluginIndex() const override;
   bool isInstrument() const override;
+  int getLatencySamples() const override;
 
   // For UI metering
   float getGainReductionDb() const;

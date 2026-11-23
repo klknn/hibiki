@@ -195,6 +195,24 @@ int BuiltinDrumMachine::getPluginIndex() const { return plugin_index_; }
 
 bool BuiltinDrumMachine::isInstrument() const { return true; }
 
+int BuiltinDrumMachine::getLatencySamples() const {
+  if (!enabled_) return 0;
+  std::lock_guard<std::mutex> lock(pads_mutex_);
+  int max_lat = 0;
+  for (int i = 0; i < kNumPads; ++i) {
+    const auto& pad = pads_[i];
+    if (!pad.plugin || pad.mute) continue;
+    int pad_lat = std::max(0, pad.plugin->getLatencySamples());
+    for (const auto& eff : pad.effects) {
+      if (eff.plugin) {
+        pad_lat += std::max(0, eff.plugin->getLatencySamples());
+      }
+    }
+    max_lat = std::max(max_lat, pad_lat);
+  }
+  return max_lat;
+}
+
 absl::Status BuiltinDrumMachine::loadPadPlugin(int pad_idx,
                                                const std::string& plugin_path) {
   {

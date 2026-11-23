@@ -142,12 +142,14 @@ message LoadResult {
   string name = 2;
   bool is_instrument = 3;
   string error = 4;
+  int32 latency_samples = 5;
 }
 
 message ProcessDone {
   // Audio output in shared memory for local mode.
   // For remote mode, output is sent inline as bytes.
   bytes output_audio = 1;
+  int32 latency_samples = 2;
 }
 
 message ParamValue {
@@ -170,6 +172,7 @@ message PluginInfoResult {
   string path = 2;
   int32 plugin_index = 3;
   bool is_instrument = 4;
+  int32 latency_samples = 5;
 }
 
 message ListPluginsResult {

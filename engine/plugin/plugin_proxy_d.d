@@ -243,7 +243,7 @@ bool hbk_worker_decode_ack(const(ubyte)* data, int len) {
 bool hbk_worker_decode_load_result(const(ubyte)* data, int len,
     bool* outSuccess,
     const(char)** outName, int* outNameLen, bool* outIsInstrument,
-    const(char)** outError, int* outErrorLen) {
+    const(char)** outError, int* outErrorLen, int* outLatencySamples = null) {
   WorkerResponse resp;
   if (!decodeResponse(data, len, resp) || !resp.load_result.hasValue) {
     return false;
@@ -253,6 +253,8 @@ bool hbk_worker_decode_load_result(const(ubyte)* data, int len,
     *outSuccess = r.success;
   if (outIsInstrument !is null)
     *outIsInstrument = r.is_instrument;
+  if (outLatencySamples !is null)
+    *outLatencySamples = r.latency_samples;
   assignStringOut(r.name, outName, outNameLen);
   assignStringOut(r.error, outError, outErrorLen);
   return true;
@@ -260,11 +262,13 @@ bool hbk_worker_decode_load_result(const(ubyte)* data, int len,
 
 /// Decodes a WorkerResponse.process_done payload (zero-copy audio slice).
 bool hbk_worker_decode_process_done(const(ubyte)* data, int len,
-    const(ubyte)** outAudio, int* outAudioLen) {
+    const(ubyte)** outAudio, int* outAudioLen, int* outLatencySamples = null) {
   WorkerResponse resp;
   if (!decodeResponse(data, len, resp) || !resp.process_done.hasValue) {
     return false;
   }
+  if (outLatencySamples !is null)
+    *outLatencySamples = resp.process_done.value.latency_samples;
   assignBytesOut(resp.process_done.value.output_audio, outAudio, outAudioLen);
   return true;
 }
@@ -379,17 +383,19 @@ unittest {
   lr.success = true;
   lr.name = "Dexed";
   lr.is_instrument = true;
+  lr.latency_samples = 256;
   resp.load_result.set(lr);
   auto rBytes = encodeProto(resp);
   bool ok = false, isInst = false;
   const(char)* namePtr = null;
   const(char)* errPtr = null;
-  int nameLen = 0, errLen = 0;
+  int nameLen = 0, errLen = 0, latSamples = 0;
   assert(hbk_worker_decode_load_result(rBytes.ptr, cast(int)rBytes.length,
-      &ok, &namePtr, &nameLen, &isInst, &errPtr, &errLen));
+      &ok, &namePtr, &nameLen, &isInst, &errPtr, &errLen, &latSamples));
   assert(ok && isInst);
   assert(namePtr[0 .. nameLen] == "Dexed");
   assert(errLen == 0);
+  assert(latSamples == 256);
 
   // 4. Decode param_info
   WorkerResponse pResp;

@@ -116,6 +116,7 @@ void handleClient(socket_t conn_fd, AsyncPluginCache& plugin_cache) {
           result->set_success(true);
           result->set_name(plugin->getName());
           result->set_is_instrument(plugin->isInstrument());
+          result->set_latency_samples(plugin->getLatencySamples());
         } else {
           result->set_success(false);
           result->set_error("Failed to load plugin");
@@ -176,6 +177,7 @@ void handleClient(socket_t conn_fd, AsyncPluginCache& plugin_cache) {
 
         // Serialize output audio into response
         auto* done = resp.mutable_process_done();
+        done->set_latency_samples(plugin->getLatencySamples());
         std::string out_audio;
         out_audio.resize(num_channels * num_samples * sizeof(float));
         float* dst = reinterpret_cast<float*>(out_audio.data());
@@ -232,6 +234,7 @@ void handleClient(socket_t conn_fd, AsyncPluginCache& plugin_cache) {
           pi->set_path(plugin->getPath());
           pi->set_plugin_index(plugin->getPluginIndex());
           pi->set_is_instrument(plugin->isInstrument());
+          pi->set_latency_samples(plugin->getLatencySamples());
         }
         break;
       }

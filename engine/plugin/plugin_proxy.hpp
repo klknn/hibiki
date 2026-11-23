@@ -44,6 +44,7 @@ class PluginProxy : public IPlugin {
   const std::string& getPath() const override;
   int getPluginIndex() const override;
   bool isInstrument() const override;
+  int getLatencySamples() const override;
   bool captureEditorFrame(std::vector<uint8_t>& rgba, int& w, int& h) override;
   void sendEditorInput(int type, int x, int y, int button, int key_code,
                        int delta) override;
@@ -77,6 +78,7 @@ class PluginProxy : public IPlugin {
   int plugin_index_ = 0;
   double sample_rate_ = 44100.0;
   bool is_instrument_ = false;
+  int latency_samples_ = 0;
 };
 
 }  // namespace hibiki

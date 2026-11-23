@@ -76,6 +76,7 @@ int main(int argc, char** argv) {
           result->set_success(true);
           result->set_name(plugin->getName());
           result->set_is_instrument(plugin->isInstrument());
+          result->set_latency_samples(plugin->getLatencySamples());
         } else {
           result->set_success(false);
           result->set_error("Failed to load plugin");
@@ -125,7 +126,8 @@ int main(int argc, char** argv) {
         plugin->process(cmd.has_inputs() ? inputs : nullptr, outputs,
                         num_samples, ctx, events);
 
-        resp.mutable_process_done();
+        resp.mutable_process_done()->set_latency_samples(
+            plugin->getLatencySamples());
         break;
       }
 
@@ -178,6 +180,7 @@ int main(int argc, char** argv) {
           pi->set_path(plugin->getPath());
           pi->set_plugin_index(plugin->getPluginIndex());
           pi->set_is_instrument(plugin->isInstrument());
+          pi->set_latency_samples(plugin->getLatencySamples());
         }
         break;
       }

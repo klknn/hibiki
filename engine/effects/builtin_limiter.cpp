@@ -87,5 +87,9 @@ const std::string& BuiltinLimiter::getName() const { return kLimiterName; }
 const std::string& BuiltinLimiter::getPath() const { return kLimiterPath; }
 int BuiltinLimiter::getPluginIndex() const { return 0; }
 bool BuiltinLimiter::isInstrument() const { return false; }
+int BuiltinLimiter::getLatencySamples() const {
+  return d_limiter_get_latency_samples(sample_rate_, params_[PARAM_LOOKAHEAD],
+                                       enabled_);
+}
 
 }  // namespace hibiki

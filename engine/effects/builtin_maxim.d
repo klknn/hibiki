@@ -423,6 +423,17 @@ extern (C++,"hibiki") {
     return -200.0f;
   }
 
+  int d_maxim_get_latency_samples(const MaximDspState* state) nothrow @nogc @trusted {
+    if (state is null || !state.enabled || state.sample_rate <= 0.0)
+      return 0;
+    float la_ms = d_maxim_norm_to_lookahead_ms(state.params[MaximParamId
+        .PARAM_LOOKAHEAD]);
+    int la_samples = clampVal(cast(int)(
+        la_ms * 0.001f * cast(float)state.sample_rate), 0, kMaxLookahead - 1);
+    // Multiband stage (Low/Mid/High in parallel) + Master stage in series:
+    return la_samples * 2;
+  }
+
   void d_maxim_process(MaximDspState* state, const(float)* in_l, const(
       float)* in_r, float* out_l, float* out_r, int num_samples,
       double sample_rate, long continuous_time_samples) nothrow @nogc @trusted {

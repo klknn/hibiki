@@ -62,6 +62,10 @@ class IPlugin {
   virtual int getPluginIndex() const = 0;
   virtual bool isInstrument() const = 0;
 
+  /// Returns processing latency in audio samples introduced by this plugin
+  /// (e.g. lookahead limiters, FFT partition latency, or VST3 latency).
+  virtual int getLatencySamples() const { return 0; }
+
   // Editor framebuffer capture (for remote GUI forwarding).
   // Returns raw BGRA pixel data in `rgba`, sets width/height.
   virtual bool captureEditorFrame(std::vector<uint8_t>& /*rgba*/, int& /*w*/,

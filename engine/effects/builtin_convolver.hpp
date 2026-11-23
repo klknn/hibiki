@@ -42,6 +42,7 @@ class BuiltinConvolver : public IPlugin {
   const std::string& getPath() const override;
   int getPluginIndex() const override;
   bool isInstrument() const override;
+  int getLatencySamples() const override;
 
   // Load an impulse response WAV file
   bool loadIR(const std::string& path, double sample_rate);

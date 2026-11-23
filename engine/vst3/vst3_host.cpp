@@ -491,6 +491,11 @@ const std::string& Vst3Plugin::getPath() const { return impl->path; }
 int Vst3Plugin::getPluginIndex() const { return impl->pluginIndex; }
 bool Vst3Plugin::isInstrument() const { return impl->isInstrument; }
 
+int Vst3Plugin::getLatencySamples() const {
+  if (!impl || !impl->processor) return 0;
+  return static_cast<int>(impl->processor->getLatencySamples());
+}
+
 #if defined(__APPLE__)
 #include <mach-o/dyld.h>
 #elif defined(_WIN32)

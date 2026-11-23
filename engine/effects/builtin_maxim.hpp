@@ -91,6 +91,7 @@ class BuiltinMaxim : public IPlugin {
   const std::string& getPath() const override;
   int getPluginIndex() const override;
   bool isInstrument() const override;
+  int getLatencySamples() const override;
 
   // Parameter mappings
   static float normToFreq(double norm, float min_hz, float max_hz);

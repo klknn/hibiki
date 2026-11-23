@@ -52,9 +52,11 @@ bool hbk_worker_decode_ack(const uint8_t* data, int len);
 bool hbk_worker_decode_load_result(const uint8_t* data, int len,
                                    bool* outSuccess, const char** outName,
                                    int* outNameLen, bool* outIsInstrument,
-                                   const char** outError, int* outErrorLen);
+                                   const char** outError, int* outErrorLen,
+                                   int* outLatencySamples = nullptr);
 bool hbk_worker_decode_process_done(const uint8_t* data, int len,
-                                    const uint8_t** outAudio, int* outAudioLen);
+                                    const uint8_t** outAudio, int* outAudioLen,
+                                    int* outLatencySamples = nullptr);
 bool hbk_worker_decode_param_value(const uint8_t* data, int len,
                                    double* outValue);
 bool hbk_worker_decode_param_count(const uint8_t* data, int len, int* outCount);
@@ -177,10 +179,11 @@ bool PluginProxy::load(const std::string& path, int plugin_index,
   const char* err_ptr = nullptr;
   int name_len = 0;
   int err_len = 0;
+  int latency_samples = 0;
   if (!hbk_worker_decode_load_result(
           reinterpret_cast<const uint8_t*>(resp_data.data()),
           static_cast<int>(resp_data.size()), &success, &name_ptr, &name_len,
-          &is_instrument, &err_ptr, &err_len) ||
+          &is_instrument, &err_ptr, &err_len, &latency_samples) ||
       !success) {
     std::string err = (err_ptr && err_len > 0)
                           ? std::string(err_ptr, static_cast<size_t>(err_len))
@@ -193,6 +196,7 @@ bool PluginProxy::load(const std::string& path, int plugin_index,
               ? std::string(name_ptr, static_cast<size_t>(name_len))
               : "";
   is_instrument_ = is_instrument;
+  latency_samples_ = std::max(0, latency_samples);
   return true;
 }
 
@@ -251,14 +255,17 @@ void PluginProxy::process(float** inputs, float** outputs, int num_samples,
     return;
   }
 
+  int proc_latency = latency_samples_;
+  const uint8_t* out_ptr = nullptr;
+  int out_len = 0;
+  const bool decoded_done = hbk_worker_decode_process_done(
+      reinterpret_cast<const uint8_t*>(resp_data.data()),
+      static_cast<int>(resp_data.size()), &out_ptr, &out_len, &proc_latency);
+  if (decoded_done && proc_latency >= 0) {
+    latency_samples_ = proc_latency;
+  }
   if (is_remote_) {
-    const uint8_t* out_ptr = nullptr;
-    int out_len = 0;
-    if (outputs &&
-        hbk_worker_decode_process_done(
-            reinterpret_cast<const uint8_t*>(resp_data.data()),
-            static_cast<int>(resp_data.size()), &out_ptr, &out_len) &&
-        out_ptr && out_len > 0) {
+    if (outputs && decoded_done && out_ptr && out_len > 0) {
       const float* src = reinterpret_cast<const float*>(out_ptr);
       int total =
           static_cast<int>(static_cast<size_t>(out_len) / sizeof(float));
@@ -368,6 +375,7 @@ const std::string& PluginProxy::getName() const { return name_; }
 const std::string& PluginProxy::getPath() const { return path_; }
 int PluginProxy::getPluginIndex() const { return plugin_index_; }
 bool PluginProxy::isInstrument() const { return is_instrument_; }
+int PluginProxy::getLatencySamples() const { return latency_samples_; }
 
 void PluginProxy::showEditor() {
   if (!channel_ || !isWorkerAlive()) return;

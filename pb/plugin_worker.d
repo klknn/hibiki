@@ -128,10 +128,12 @@ struct LoadResult {
   @ProtoField(2) string name;
   @ProtoField(3) bool is_instrument = false;
   @ProtoField(4) string error;
+  @ProtoField(5) int latency_samples = 0;
 }
 
 struct ProcessDone {
   @ProtoField(1) ubyte[] output_audio;
+  @ProtoField(2) int latency_samples = 0;
 }
 
 struct ParamValue {
@@ -154,6 +156,7 @@ struct PluginInfoResult {
   @ProtoField(2) string path;
   @ProtoField(3) int plugin_index = 0;
   @ProtoField(4) bool is_instrument = false;
+  @ProtoField(5) int latency_samples = 0;
 }
 
 struct ListPluginsResult {

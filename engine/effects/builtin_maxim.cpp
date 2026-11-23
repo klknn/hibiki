@@ -15,6 +15,7 @@ double d_maxim_get_parameter(const MaximDspState* state, uint32_t id);
 float d_maxim_get_band_gain_reduction_db(const MaximDspState* state, int band);
 float d_maxim_get_band_input_db(const MaximDspState* state, int band);
 float d_maxim_get_band_output_db(const MaximDspState* state, int band);
+int d_maxim_get_latency_samples(const MaximDspState* state);
 void d_maxim_process(MaximDspState* state, const float* in_l, const float* in_r,
                      float* out_l, float* out_r, int num_samples,
                      double sample_rate, long continuous_time_samples);
@@ -117,6 +118,9 @@ const std::string& BuiltinMaxim::getName() const { return kMaximName; }
 const std::string& BuiltinMaxim::getPath() const { return kMaximPath; }
 int BuiltinMaxim::getPluginIndex() const { return 0; }
 bool BuiltinMaxim::isInstrument() const { return false; }
+int BuiltinMaxim::getLatencySamples() const {
+  return d_maxim_get_latency_samples(impl_->state);
+}
 
 float BuiltinMaxim::normToFreq(double norm, float min_hz, float max_hz) {
   return d_maxim_norm_to_freq(norm, min_hz, max_hz);

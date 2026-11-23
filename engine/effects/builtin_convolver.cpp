@@ -307,6 +307,10 @@ const std::string& BuiltinConvolver::getName() const { return kConvolverName; }
 const std::string& BuiltinConvolver::getPath() const { return kConvolverPath; }
 int BuiltinConvolver::getPluginIndex() const { return 0; }
 bool BuiltinConvolver::isInstrument() const { return false; }
+int BuiltinConvolver::getLatencySamples() const {
+  if (!enabled_ || num_partitions_ == 0 || ir_fft_l_.empty()) return 0;
+  return kBlockSize;
+}
 
 float BuiltinConvolver::getInputDb() const {
   return input_rms_ > 0 ? 20.0f * std::log10(input_rms_) : -100.0f;

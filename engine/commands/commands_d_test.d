@@ -271,4 +271,8 @@ import pb.notifications : Acknowledge, Notification, PlayheadInfo;
   assert(dispatchRequestD(req14, state, history, ackCb));
   assert(state.tracks[1].automationLanes.length == 0);
   assert(lastAckType == "REMOVE_LANE" && lastAckSuccess == true);
+  // Every committed mutation (play, set_loop, stop, set_bpm, undo, redo,
+  // set_volume, set_pan, set_mute, add_lane, add_clip, remove_lane) bumped
+  // stateRevision monotonically (12 committed mutations; seek/quit did not).
+  assert(state.stateRevision == 12);
 }

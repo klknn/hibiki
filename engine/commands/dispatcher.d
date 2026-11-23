@@ -14,6 +14,7 @@ void handleTransportCmdD(const ref TransportCmd cmd, ProjectStateD state,
   switch (cmd.action) {
   case TransportCmd.Action.ACTION_PLAY:
     state.isTimelinePlaying = true;
+    state.bumpRevision();
     if (ackSender)
       ackSender("PLAY", true);
     break;
@@ -23,6 +24,7 @@ void handleTransportCmdD(const ref TransportCmd cmd, ProjectStateD state,
     foreach (track; state.tracks) {
       track.stop();
     }
+    state.bumpRevision();
     if (ackSender)
       ackSender("STOP", true);
     break;
@@ -30,6 +32,7 @@ void handleTransportCmdD(const ref TransportCmd cmd, ProjectStateD state,
     state.recordStartSec = state.playheadPosSec;
     state.isRecording = true;
     state.isTimelinePlaying = true;
+    state.bumpRevision();
     if (ackSender)
       ackSender("RECORD", true);
     break;
@@ -42,6 +45,7 @@ void handleTransportCmdD(const ref TransportCmd cmd, ProjectStateD state,
     state.loopEnabled = cmd.loop_enabled;
     state.loopStartSec = cmd.loop_start;
     state.loopEndSec = cmd.loop_end;
+    state.bumpRevision();
     if (ackSender)
       ackSender("SET_LOOP", true);
     break;
@@ -59,6 +63,7 @@ void handleProjectCmdD(const ref ProjectCmd cmd, ProjectStateD state,
     break;
   case ProjectCmd.Action.ACTION_SET_BPM:
     state.setBpm(cmd.bpm);
+    state.bumpRevision();
     if (ackSender)
       ackSender("SET_BPM", true);
     break;
@@ -67,6 +72,7 @@ void handleProjectCmdD(const ref ProjectCmd cmd, ProjectStateD state,
     ubyte[] prev;
     if (history.undo(current, prev)) {
       state.applyState(prev);
+      state.bumpRevision();
       if (ackSender)
         ackSender("UNDO", true);
     } else {
@@ -79,6 +85,7 @@ void handleProjectCmdD(const ref ProjectCmd cmd, ProjectStateD state,
     ubyte[] next;
     if (history.redo(current, next)) {
       state.applyState(next);
+      state.bumpRevision();
       if (ackSender)
         ackSender("REDO", true);
     } else {
@@ -99,31 +106,39 @@ void handleTrackCmdD(const ref TrackCmd cmd, ProjectStateD state,
   switch (cmd.action) {
   case TrackCmd.Action.ACTION_SET_VOLUME:
     t.volume = cmd.value;
+    state.bumpRevision();
     if (ackSender)
       ackSender("SET_VOLUME", true);
     break;
   case TrackCmd.Action.ACTION_SET_PAN:
     t.pan = cmd.value;
+    state.bumpRevision();
     if (ackSender)
       ackSender("SET_PAN", true);
     break;
   case TrackCmd.Action.ACTION_SET_MUTE:
     t.muted = cmd.flag || (cmd.value > 0.5f);
+    state.bumpRevision();
     if (ackSender)
       ackSender("SET_MUTE", true);
     break;
   case TrackCmd.Action.ACTION_SET_SOLO:
     t.soloed = cmd.flag || (cmd.value > 0.5f);
+    state.bumpRevision();
     if (ackSender)
       ackSender("SET_SOLO", true);
     break;
   case TrackCmd.Action.ACTION_ARM_RECORD:
     t.recordArmed = cmd.flag;
+    state.bumpRevision();
     if (ackSender)
       ackSender("ARM_RECORD", true);
     break;
   case TrackCmd.Action.ACTION_SET_TRACK_TYPE:
-    t.trackType = cast(TrackD.TrackType)cast(int)cmd.value;
+    int typeVal = cmd.record_mode != 0 ?
+      cmd.record_mode : cast(int)cmd.value;
+    t.trackType = cast(TrackD.TrackType)typeVal;
+    state.bumpRevision();
     if (ackSender)
       ackSender("SET_TRACK_TYPE", true);
     break;
@@ -142,6 +157,7 @@ void handleAutomationCmdD(const ref AutomationCmd cmd, ProjectStateD state,
     int pidx = cmd.target.plugin_index.hasValue ?
       cast(int)cmd.target.plugin_index.value : 0;
     track.addAutomationLane(pidx, cmd.param_id);
+    state.bumpRevision();
     if (ackSender)
       ackSender("ADD_LANE", true);
     break;
@@ -149,6 +165,7 @@ void handleAutomationCmdD(const ref AutomationCmd cmd, ProjectStateD state,
     size_t lidx = cmd.target.lane_index.hasValue ?
       cast(size_t)cmd.target.lane_index.value : 0;
     track.removeAutomationLane(lidx);
+    state.bumpRevision();
     if (ackSender)
       ackSender("REMOVE_LANE", true);
     break;
@@ -163,6 +180,7 @@ void handleAutomationCmdD(const ref AutomationCmd cmd, ProjectStateD state,
       tc.clip.type = ClipD.Type.AUTOMATION;
       tc.clip.durationBeats = cmd.duration_beats;
       track.automationLanes[lidx].clips ~= tc;
+      state.bumpRevision();
     }
     if (ackSender)
       ackSender("ADD_CLIP", true);
@@ -191,8 +209,10 @@ bool dispatchRequestD(ref const(Request) req, ProjectStateD state,
   return false;
 }
 
-/// Dispatches an IPC request with D handling for core transport/project commands,
-/// falling back to the C++ backend for audio-device and VST3-heavy commands.
+/// Dispatches an IPC request, delegating state-mutating commands to the C++
+/// SSOT dispatcher so every committed mutation bumps `state_revision` and emits
+/// a `StateSync` diff notification. Only non-document fast-paths (`SEEK`,
+/// `PANIC`, `QUIT`) are handled directly in D.
 bool dispatchCommandWithFallback(const(ubyte)[] buffer,
     hibiki.ProjectState* cppState, hibiki.HistoryManager* cppHistory) {
   Request req;
@@ -203,42 +223,13 @@ bool dispatchCommandWithFallback(const(ubyte)[] buffer,
   if (req.transport.hasValue) {
     const t = req.transport.value;
     switch (t.action) {
-    case TransportCmd.Action.ACTION_PLAY:
-      hibiki.setTimelinePlaying(cppState, true);
-      hibiki.sendAck("PLAY", true);
-      return true;
-    case TransportCmd.Action.ACTION_STOP:
-      if (!hibiki.isRecording(cppState)) {
-        hibiki.setTimelinePlaying(cppState, false);
-        hibiki.stopPlaybackTracks(cppState);
-        hibiki.sendAck("STOP", true);
-        return true;
-      }
-      break;
     case TransportCmd.Action.ACTION_SEEK:
       hibiki.setPlayheadPos(cppState, t.seek_pos);
       hibiki.sendAck("SEEK", true);
       return true;
-    case TransportCmd.Action.ACTION_SET_LOOP:
-      hibiki.setLoop(cppState,
-          t.loop_enabled, t.loop_start, t.loop_end);
-      hibiki.sendAck("SET_LOOP", true);
-      return true;
-    case TransportCmd.Action.ACTION_SET_METRONOME:
-      hibiki.setMetronomeEnabled(cppState, t.enabled);
-      hibiki.sendAck("SET_METRONOME", true);
-      return true;
     case TransportCmd.Action.ACTION_PANIC:
       hibiki.triggerPanic(cppState);
       hibiki.sendAck("PANIC", true);
-      return true;
-    case TransportCmd.Action.ACTION_SET_MASTER_VOLUME:
-      hibiki.setMasterVolume(cppState, t.value);
-      hibiki.sendAck("SET_MASTER_VOLUME", true);
-      return true;
-    case TransportCmd.Action.ACTION_SET_MASTER_PITCH:
-      hibiki.setMasterPitch(cppState, t.value);
-      hibiki.sendAck("SET_MASTER_PITCH", true);
       return true;
     default:
       break;
@@ -251,6 +242,6 @@ bool dispatchCommandWithFallback(const(ubyte)[] buffer,
     }
   }
 
-  // Fall back to C++ command handler for recording, plugins, bouncing, and complex track operations
+  // Delegate all state-mutating commands and RequestFullSync to C++ SSOT handler
   return hibiki.dispatchIpcCommand(buffer.ptr, buffer.length, *cppState, *cppHistory);
 }

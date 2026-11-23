@@ -8,6 +8,7 @@ import engine.effects.builtin_compressor;
 import engine.effects.builtin_delay;
 import engine.effects.builtin_envelope_shaper;
 import engine.effects.builtin_eq;
+import engine.effects.builtin_flare;
 import engine.effects.builtin_hott;
 import engine.effects.builtin_limiter;
 import engine.effects.builtin_maxim;
@@ -224,4 +225,16 @@ import engine.effects.builtin_vocodey;
   }
   assert(voc_peak > 0.001f);
   d_vocodey_destroy(voc);
+
+  // 14. Flare
+  auto flare = d_flare_create();
+  assert(flare !is null);
+  assert(d_flare_get_latency_samples(flare) == 0);
+  d_flare_set_parameter(flare, FlareParamId.PARAM_OVERSAMPLE, 1.0); // 4x
+  assert(d_flare_get_latency_samples(flare) == 18);
+  float[64] fl_in = 0.5f;
+  float[64] fl_out_l, fl_out_r;
+  d_flare_process(flare, fl_in.ptr, fl_in.ptr, fl_out_l.ptr, fl_out_r.ptr, 64, 44100.0);
+  assert(fl_out_l[63] > 0.1f);
+  d_flare_destroy(flare);
 }

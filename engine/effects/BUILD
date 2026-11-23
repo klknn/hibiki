@@ -268,6 +268,26 @@ cc_library(
     ],
 )
 
+d_library(
+    name = "builtin_flare_d",
+    srcs = ["builtin_flare.d"],
+    betterc = True,
+    deps = [
+        "//engine/core:biquad_filter_d",
+        "//engine/core:math_d",
+    ],
+)
+
+cc_library(
+    name = "builtin_flare",
+    srcs = ["builtin_flare.cpp"],
+    hdrs = ["builtin_flare.hpp"],
+    deps = [
+        ":builtin_flare_d",
+        "//engine/plugin:iplugin",
+    ],
+)
+
 cc_library(
     name = "registry",
     srcs = ["registry.cpp"],
@@ -281,6 +301,7 @@ cc_library(
         ":builtin_delay",
         ":builtin_envelope_shaper",
         ":builtin_eq",
+        ":builtin_flare",
         ":builtin_hott",
         ":builtin_limiter",
         ":builtin_maxim",
@@ -303,6 +324,7 @@ cc_library(
         ":builtin_delay",
         ":builtin_envelope_shaper",
         ":builtin_eq",
+        ":builtin_flare",
         ":builtin_hott",
         ":builtin_limiter",
         ":builtin_maxim",
@@ -459,6 +481,16 @@ cc_test(
     ],
 )
 
+cc_test(
+    name = "builtin_flare_test",
+    srcs = ["builtin_flare_test.cpp"],
+    linkstatic = True,
+    deps = [
+        ":builtin_flare",
+        "@googletest//:gtest_main",
+    ],
+)
+
 d_test(
     name = "effects_d_test",
     srcs = ["effects_d_test.d"],
@@ -470,6 +502,7 @@ d_test(
         ":builtin_delay_d",
         ":builtin_envelope_shaper_d",
         ":builtin_eq_d",
+        ":builtin_flare_d",
         ":builtin_hott_d",
         ":builtin_limiter_d",
         ":builtin_maxim_d",

@@ -98,6 +98,8 @@ immutable BrowserEntry[] DEFAULT_BROWSER_ENTRIES = [
       "builtin://chorus", false),
   BrowserEntry(BrowserCategory.PLUGINS, "Effects", "FX: Bitcrusher",
       "builtin://bitcrusher", false),
+  BrowserEntry(BrowserCategory.PLUGINS, "Effects", "FX: Flare (Saturator)",
+      "builtin://flare", false),
   BrowserEntry(BrowserCategory.PLUGINS, "Effects", "FX: Envelope Shaper",
       "builtin://envelope_shaper", false),
   BrowserEntry(BrowserCategory.PLUGINS, "Effects", "FX: Convolver",

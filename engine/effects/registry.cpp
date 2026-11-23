@@ -8,6 +8,7 @@
 #include "engine/effects/builtin_delay.hpp"
 #include "engine/effects/builtin_envelope_shaper.hpp"
 #include "engine/effects/builtin_eq.hpp"
+#include "engine/effects/builtin_flare.hpp"
 #include "engine/effects/builtin_hott.hpp"
 #include "engine/effects/builtin_limiter.hpp"
 #include "engine/effects/builtin_maxim.hpp"
@@ -47,6 +48,8 @@ std::unique_ptr<IPlugin> createBuiltinEffect(const std::string& path) {
     return std::make_unique<BuiltinEnvelopeShaper>();
   } else if (path == BuiltinPhaser::kPath) {
     return std::make_unique<BuiltinPhaser>();
+  } else if (path == BuiltinFlare::kPath) {
+    return std::make_unique<BuiltinFlare>();
   } else if (path.rfind(BuiltinConvolver::kPath, 0) == 0) {
     return std::make_unique<BuiltinConvolver>();
   }

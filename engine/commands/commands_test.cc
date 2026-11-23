@@ -1246,4 +1246,26 @@ TEST_F(CommandsTest, PluginSetBypassEmitsAck) {
   hibiki::g_ipc_enabled = false;
 }
 
+TEST_F(CommandsTest, SetClipLoopTargetsSessionSlotZero) {
+  auto* track = hibiki::GetOrCreateTrack(state, 0);
+  auto audio_path = hibiki::find_test_file("testdata/loop140.wav");
+  ASSERT_TRUE(track->LoadClip(0, audio_path, /*is_loop=*/false));
+  track->AddTimelineClip("", 0.0, state.bpm, 4.0, state.sample_rate);
+  ASSERT_FALSE(track->clips[0]->is_loop);
+  ASSERT_FALSE(track->timeline_clips[0]->clip->is_loop);
+
+  hibiki::pb::commands::TrackCmd cmd;
+  cmd.set_action(hibiki::pb::commands::TrackCmd::ACTION_SET_CLIP_LOOP);
+  cmd.mutable_target()->set_track_index(0);
+  cmd.mutable_target()->set_session_slot(0);
+  cmd.set_flag(true);
+  hibiki::handleTrackCmd(cmd, state, history);
+
+  EXPECT_TRUE(track->clips[0]->is_loop)
+      << "session_slot=0 must toggle session clip loop, not timeline clip 0";
+  EXPECT_FALSE(track->timeline_clips[0]->clip->is_loop)
+      << "timeline clip 0 must remain untouched when session_slot=0 is "
+         "targeted";
+}
+
 }  // namespace hibiki

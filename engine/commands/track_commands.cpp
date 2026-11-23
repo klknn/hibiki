@@ -112,8 +112,7 @@ void handleTrackCmd(const pb::commands::TrackCmd& cmd, ProjectState& state,
       std::lock_guard<std::mutex> lock(state.tracks_mutex);
       history.pushState(CaptureProjectState(state));
       auto* track = GetOrCreateTrack(state, tidx);
-      if (cmd.target().timeline_clip() > 0 ||
-          cmd.target().session_slot() == 0) {
+      if (cmd.target().has_timeline_clip()) {
         // Timeline clip loop
         int tcidx = cmd.target().timeline_clip();
         if (tcidx >= 0 && tcidx < (int)track->timeline_clips.size()) {

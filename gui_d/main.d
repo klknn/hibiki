@@ -349,11 +349,17 @@ extern (C) int UIAppMain(string[] args) {
     if (atomicLoad(uiClosing))
       return;
     const bool structural = notif.plugin_list.hasValue ||
-      notif.clear_project.hasValue || notif.sequencer_sync.hasValue;
+      notif.clear_project.hasValue ||
+      notif.sequencer_sync.hasValue ||
+      notif.state_sync.hasValue || notif.full_sync.hasValue;
     window.executeInUiThread(() {
       if (atomicLoad(uiClosing))
         return;
       model.applyNotification(notif);
+      ulong reqRev = 0;
+      if (model.consumeFullSyncRequest(reqRev)) {
+        client.sendRequest(makeRequestFullSyncRequest(reqRev));
+      }
       if (notif.clip_midi_data.hasValue) {
         pianoRollCanvas.frameActiveNotes();
       }
@@ -510,6 +516,7 @@ extern (C) int UIAppMain(string[] args) {
         makeSequencerModeRequest(model.playbackMode == PlaybackMode.PAT ?
         PbPlaybackMode.PLAYBACK_MODE_PAT : PbPlaybackMode.PLAYBACK_MODE_SONG));
     client.sendRequest(makeClearHistoryRequest());
+    client.sendRequest(makeRequestFullSyncRequest(0));
   }
 
   // Popup menu helper for top bar and window ▼ menus
@@ -577,6 +584,7 @@ extern (C) int UIAppMain(string[] args) {
           if (client.isRunning())
             client.stop();
           if (client.start(enginePath)) {
+            model.engineConnected = true;
             syncTemplateToEngine();
             model.statusMessage = "New template synced to engine";
           }
@@ -673,24 +681,29 @@ extern (C) int UIAppMain(string[] args) {
       ];
       const int idx = id - 301;
       if (idx >= 0 && idx < 6) {
-        model.saveCurrentPatternToStore();
         const int chIdx = cast(int)model.channels.length;
-        ChannelState ch;
-        ch.initDefaults();
-        ch.index = chIdx;
-        ch.name = NAMES[idx];
-        ch.uri = URIS[idx];
-        ch.category = (idx == 3) ? "Drums" : "Synths";
-        ch.mixerInsert = (chIdx % 11) + 1;
-        ch.generatorPlugin = TransportModel.makeDefaultPluginSlot(ch.name, ch.uri,
-          true, 0);
-        model.channels ~= ch;
-        model.selectedChannelIndex = chIdx;
-        model.saveCurrentPatternToStore();
-        client.sendRequest(makeSequencerAddChannelRequest(ch.index, ch.name,
-          ch.uri, ch.category, ch.color, ch.mixerInsert));
-        model.hintText = format("Added '%s' -> Mixer Insert %d", ch.name, ch
-          .mixerInsert);
+        const string chName = NAMES[idx];
+        const string chUri = URIS[idx];
+        const string chCat = (idx == 3) ? "Drums" : "Synths";
+        const int chInsert = (chIdx % 11) + 1;
+        if (!client.isRunning()) {
+          model.saveCurrentPatternToStore();
+          ChannelState ch;
+          ch.initDefaults();
+          ch.index = chIdx;
+          ch.name = chName;
+          ch.uri = chUri;
+          ch.category = chCat;
+          ch.mixerInsert = chInsert;
+          ch.generatorPlugin = TransportModel.makeDefaultPluginSlot(ch.name, ch
+            .uri, true, 0);
+          model.channels ~= ch;
+          model.selectedChannelIndex = chIdx;
+          model.saveCurrentPatternToStore();
+        }
+        client.sendRequest(makeSequencerAddChannelRequest(chIdx, chName, chUri,
+          chCat, 0x004A6A8A, chInsert));
+        model.hintText = format("Added '%s' -> Mixer Insert %d", chName, chInsert);
         refreshUi();
       }
     });
@@ -701,29 +714,34 @@ extern (C) int UIAppMain(string[] args) {
     auto m = new MenuItem();
     m.add(new Action(401, "Insert New Pattern"d), new Action(402, "Clone Current Pattern"d));
     showMenuPopup(s, m, (int id) {
-      model.saveCurrentPatternToStore();
       const int prevIdx = model.selectedPatternIndex;
       const int idx = cast(int)model.patterns.length;
-      PatternState newPat = PatternState(idx, format("Pattern %d", idx + 1),
-        model.palette().clipPattern, 16);
+      const string patName = format("Pattern %d", idx + 1);
+      const uint patColor = model.palette().clipPattern;
+      int patLen = 16;
+      ChannelPatternSteps[] clonedSteps;
       if (id == 402 && prevIdx >= 0 && prevIdx < cast(int)model.patterns.length) {
-        newPat.lengthSteps = model.patterns[prevIdx].lengthSteps;
+        patLen = model.patterns[prevIdx].lengthSteps;
         foreach (cp; model.patterns[prevIdx].channelSteps) {
           ChannelPatternSteps copyCp = cp;
           copyCp.notes = cp.notes.dup;
-          newPat.channelSteps ~= copyCp;
+          clonedSteps ~= copyCp;
         }
       }
-      model.patterns ~= newPat;
-      model.selectedPatternIndex = idx;
-      model.activePickerKind = PlaylistClipKind.PATTERN;
-      model.activePickerIndex = idx;
-      model.loadPatternFromStore(idx);
-      client.sendRequest(makeSequencerAddPatternRequest(idx, newPat.name,
-        newPat.color, newPat.lengthSteps));
+      if (!client.isRunning()) {
+        model.saveCurrentPatternToStore();
+        PatternState newPat = PatternState(idx, patName, patColor, patLen);
+        newPat.channelSteps = clonedSteps;
+        model.patterns ~= newPat;
+        model.selectedPatternIndex = idx;
+        model.activePickerKind = PlaylistClipKind.PATTERN;
+        model.activePickerIndex = idx;
+        model.loadPatternFromStore(idx);
+      }
+      client.sendRequest(makeSequencerAddPatternRequest(idx, patName, patColor, patLen));
       if (id == 402) {
-        foreach (ref cp; newPat.channelSteps) {
-          foreach (stepIdx; 0 .. newPat.lengthSteps) {
+        foreach (ref cp; clonedSteps) {
+          foreach (stepIdx; 0 .. patLen) {
             if (cp.steps[stepIdx]) {
               client.sendRequest(makeSequencerStepRequest(idx, cp.channelIndex, stepIdx,
                 true));
@@ -736,7 +754,7 @@ extern (C) int UIAppMain(string[] args) {
         }
       }
       client.sendRequest(makeSequencerSelectPatternRequest(idx));
-      model.hintText = format("Selected %s", model.patterns[idx].name);
+      model.hintText = format("Selected %s", patName);
       refreshUi(true);
     });
     return true;
@@ -881,9 +899,11 @@ extern (C) int UIAppMain(string[] args) {
 
   // Start Engine IPC client and sync starter FL Studio template
   if (enginePath.length > 0 && client.start(enginePath)) {
+    model.engineConnected = true;
     syncTemplateToEngine();
     model.statusMessage = "Connected to Hibiki engine: " ~ enginePath;
   } else {
+    model.engineConnected = false;
     model.statusMessage = "FL Studio 2026 Prototype Mode (pass --engine=bazel-bin/engine/hbk-play for live audio)";
   }
 
@@ -925,11 +945,15 @@ extern (C) int UIAppMain(string[] args) {
       client.sendRequest(makeTransportRequest(TransportCmd.Action.ACTION_STOP));
       if (wasRec)
         disarmRecordTrackIfNeeded();
-      model.isPlaying = false;
-      model.isRecording = false;
+      if (!client.isRunning()) {
+        model.isPlaying = false;
+        model.isRecording = false;
+      }
     } else {
       client.sendRequest(makeTransportRequest(TransportCmd.Action.ACTION_PLAY));
-      model.isPlaying = true;
+      if (!client.isRunning()) {
+        model.isPlaying = true;
+      }
     }
     refreshUi();
   };
@@ -939,9 +963,11 @@ extern (C) int UIAppMain(string[] args) {
     disarmRecordTrackIfNeeded();
     client.sendRequest(makePanicRequest());
     client.sendRequest(makeSeekRequest(0.0));
-    model.isPlaying = false;
-    model.isRecording = false;
-    model.playheadPosSec = 0.0;
+    if (!client.isRunning()) {
+      model.isPlaying = false;
+      model.isRecording = false;
+      model.playheadPosSec = 0.0;
+    }
     model.oscilloscopeSamples.length = 0;
     foreach (ref trk; model.tracks) {
       trk.peakL = 0.0f;
@@ -1002,8 +1028,11 @@ extern (C) int UIAppMain(string[] args) {
     refreshUi();
   };
   toolbar.onLoopToggle = () {
-    model.loopEnabled = !model.loopEnabled;
-    client.sendRequest(makeSetLoopRequest(model.loopEnabled, model.loopStartSec, model
+    const bool nextLoop = !model.loopEnabled;
+    if (!client.isRunning()) {
+      model.loopEnabled = nextLoop;
+    }
+    client.sendRequest(makeSetLoopRequest(nextLoop, model.loopStartSec, model
         .loopEndSec));
     refreshUi();
   };
@@ -1041,24 +1070,26 @@ extern (C) int UIAppMain(string[] args) {
     refreshUi(true);
   };
   toolbar.onPatternAdd = () {
-    model.saveCurrentPatternToStore();
     const int idx = cast(int)model.patterns.length;
-    auto pat = PatternState(idx, format("Pattern %d", idx + 1), model.palette()
-        .clipPattern, 16);
-    model.patterns ~= pat;
-    model.selectedPatternIndex = idx;
-    model.activePickerKind = PlaylistClipKind.PATTERN;
-    model.activePickerIndex = idx;
-    model.loadPatternFromStore(idx);
-    if (model.channels.length > 0) {
-      int chIdx = model.selectedChannelIndex;
-      if (chIdx < 0 || chIdx >= cast(int)model.channels.length)
-        chIdx = 0;
-      model.activeMidi.channelIndex = chIdx;
-      model.activeMidi.events = null;
+    const string patName = format("Pattern %d", idx + 1);
+    const uint patColor = model.palette().clipPattern;
+    if (!client.isRunning()) {
+      model.saveCurrentPatternToStore();
+      auto pat = PatternState(idx, patName, patColor, 16);
+      model.patterns ~= pat;
+      model.selectedPatternIndex = idx;
+      model.activePickerKind = PlaylistClipKind.PATTERN;
+      model.activePickerIndex = idx;
+      model.loadPatternFromStore(idx);
+      if (model.channels.length > 0) {
+        int chIdx = model.selectedChannelIndex;
+        if (chIdx < 0 || chIdx >= cast(int)model.channels.length)
+          chIdx = 0;
+        model.activeMidi.channelIndex = chIdx;
+        model.activeMidi.events = null;
+      }
     }
-    client.sendRequest(makeSequencerAddPatternRequest(idx, pat.name, pat.color, pat
-        .lengthSteps));
+    client.sendRequest(makeSequencerAddPatternRequest(idx, patName, patColor, 16));
     client.sendRequest(makeSequencerSelectPatternRequest(idx));
     model.hintText = format("Created Pattern %d", idx + 1);
     refreshUi(true);
@@ -1113,34 +1144,39 @@ extern (C) int UIAppMain(string[] args) {
 
   // Browser Callbacks
   browserPanel.onAddGenerator = (string label, string uri, bool isInst) {
-    model.saveCurrentPatternToStore();
     const int chIdx = cast(int)model.channels.length;
-    ChannelState ch;
-    ch.initDefaults();
-    ch.index = chIdx;
-    ch.name = label.startsWith("Gen: ") ? label[5 .. $] : label;
-    ch.uri = uri;
-    ch.category = "Synths";
-    ch.color = model.palette().clipPattern;
-    ch.mixerInsert = (chIdx % 11) + 1;
-    ch.generatorPlugin = TransportModel.makeDefaultPluginSlot(ch.name, uri, true, 0);
-    model.channels ~= ch;
-    model.selectedChannelIndex = chIdx;
-    model.saveCurrentPatternToStore();
-    model.hintText = format("Added '%s' to Channel Rack -> Insert %d", ch.name, ch
-        .mixerInsert);
-    client.sendRequest(makeSequencerAddChannelRequest(ch.index, ch.name,
-        ch.uri, ch.category, ch.color, ch.mixerInsert));
+    const string chName = label.startsWith("Gen: ") ? label[5 .. $] : label;
+    const uint chColor = model.palette().clipPattern;
+    const int chInsert = (chIdx % 11) + 1;
+    if (!client.isRunning()) {
+      model.saveCurrentPatternToStore();
+      ChannelState ch;
+      ch.initDefaults();
+      ch.index = chIdx;
+      ch.name = chName;
+      ch.uri = uri;
+      ch.category = "Synths";
+      ch.color = chColor;
+      ch.mixerInsert = chInsert;
+      ch.generatorPlugin = TransportModel.makeDefaultPluginSlot(ch.name, uri, true,
+          0);
+      model.channels ~= ch;
+      model.selectedChannelIndex = chIdx;
+      model.saveCurrentPatternToStore();
+    }
+    model.hintText = format("Added '%s' to Channel Rack -> Insert %d", chName, chInsert);
+    client.sendRequest(makeSequencerAddChannelRequest(chIdx, chName, uri,
+        "Synths", chColor, chInsert));
     desktop.showWindow("win_channel_rack");
     openWrapperForTarget(WrapperTargetKind.CHANNEL_GENERATOR, chIdx, 0,
-        "Fruity Wrapper - " ~ ch.name);
+        "Fruity Wrapper - " ~ chName);
     refreshUi();
   };
   browserPanel.onAddEffect = (string label, string uri) {
     const int ins = model.selectedMixerInsert;
     const size_t tArr = model.ensureTrackIndex(ins);
     const int slotIdx = cast(int)model.tracks[tArr].plugins.length;
-    if (slotIdx < 10) {
+    if (!client.isRunning() && slotIdx < 10) {
       const string cleanName = label.startsWith("FX: ") ? label[4 .. $] : label;
       model.tracks[tArr].plugins ~= TransportModel.makeDefaultPluginSlot(
           cleanName, uri, false, slotIdx);
@@ -1158,17 +1194,19 @@ extern (C) int UIAppMain(string[] args) {
     const int targetLane = (model.selectedTrack > 0) ? model.selectedTrack : 1;
     client.sendRequest(makeAddTimelineClipRequest(targetLane, path,
         cast(float)model.playheadPosSec, 8.0f));
-    const size_t tArr = model.ensureTrackIndex(targetLane);
-    TimelineClipState c;
-    c.kind = PlaylistClipKind.AUDIO;
-    c.clipIndex = model.nextClipIndex(model.tracks[tArr], c.kind);
-    c.name = baseName(path);
-    c.color = model.palette().clipAudio;
-    c.startTimeSec = model.playheadPosSec;
-    c.durationSec = 4.0 * beatDurationSec(model.bpm) * 2.0;
-    c.waveform = model.samplePreview.waveform.dup;
-    model.tracks[tArr].clips ~= c;
-    model.hintText = format("Placed Audio Clip '%s' on Track %d", c.name, targetLane);
+    if (!client.isRunning()) {
+      const size_t tArr = model.ensureTrackIndex(targetLane);
+      TimelineClipState c;
+      c.kind = PlaylistClipKind.AUDIO;
+      c.clipIndex = model.nextClipIndex(model.tracks[tArr], c.kind);
+      c.name = baseName(path);
+      c.color = model.palette().clipAudio;
+      c.startTimeSec = model.playheadPosSec;
+      c.durationSec = 4.0 * beatDurationSec(model.bpm) * 2.0;
+      c.waveform = model.samplePreview.waveform.dup;
+      model.tracks[tArr].clips ~= c;
+    }
+    model.hintText = format("Placed Audio Clip '%s' on Track %d", baseName(path), targetLane);
     refreshUi();
   };
   browserPanel.onLoadProject = (string path) {
@@ -1312,27 +1350,32 @@ extern (C) int UIAppMain(string[] args) {
     showMenuPopup(channelRack, m, (int id) {
       const int ci = id - 860;
       if (ci >= 0 && ci < cast(int)choices.length) {
-        model.saveCurrentPatternToStore();
         const int chIdx = cast(int)model.channels.length;
-        ChannelState ch;
-        ch.initDefaults();
-        ch.index = chIdx;
-        ch.name = choices[ci].name;
-        ch.uri = choices[ci].uri;
-        ch.category = choices[ci].category;
-        ch.color = model.palette().clipPattern;
-        ch.mixerInsert = (chIdx % 11) + 1;
-        ch.generatorPlugin = TransportModel.makeDefaultPluginSlot(ch.name, ch.uri,
-          true, 0);
-        model.channels ~= ch;
-        model.selectedChannelIndex = chIdx;
-        model.saveCurrentPatternToStore();
-        client.sendRequest(makeSequencerAddChannelRequest(ch.index, ch.name,
-          ch.uri, ch.category, ch.color, ch.mixerInsert));
-        model.hintText = format("Added channel '%s' -> Insert %d", ch.name, ch
-          .mixerInsert);
+        const uint chColor = model.palette().clipPattern;
+        const int chInsert = (chIdx % 11) + 1;
+        if (!client.isRunning()) {
+          model.saveCurrentPatternToStore();
+          ChannelState ch;
+          ch.initDefaults();
+          ch.index = chIdx;
+          ch.name = choices[ci].name;
+          ch.uri = choices[ci].uri;
+          ch.category = choices[ci].category;
+          ch.color = chColor;
+          ch.mixerInsert = chInsert;
+          ch.generatorPlugin = TransportModel.makeDefaultPluginSlot(ch.name, ch
+            .uri, true, 0);
+          model.channels ~= ch;
+          model.selectedChannelIndex = chIdx;
+          model.saveCurrentPatternToStore();
+        }
+        client.sendRequest(makeSequencerAddChannelRequest(chIdx,
+          choices[ci].name,
+          choices[ci].uri, choices[ci].category, chColor, chInsert));
+        model.hintText = format("Added channel '%s' -> Insert %d", choices[ci]
+          .name, chInsert);
         openWrapperForTarget(WrapperTargetKind.CHANNEL_GENERATOR, chIdx, 0,
-          "Fruity Wrapper - " ~ ch.name);
+          "Fruity Wrapper - " ~ choices[ci].name);
         refreshUi();
       }
     });
@@ -1431,7 +1474,9 @@ extern (C) int UIAppMain(string[] args) {
       client.sendRequest(makeAutomationUpdatePointsRequest(trackIdx,
           foundLaneIdx, autoClipIdx, pbPts));
     }
-    model.tracks[idx].clips ~= clip;
+    if (!client.isRunning()) {
+      model.tracks[idx].clips ~= clip;
+    }
     model.hintText = format(
         "Painted '%s' at %.2fs on Track %d (Right-click to delete)",
         clip.name, startSec, trackIdx);
@@ -1596,8 +1641,10 @@ extern (C) int UIAppMain(string[] args) {
   pianoRollCanvas.onNotesChanged = (const(MidiEvent)[] evs) {
     if (model.activeMidi.channelIndex >= 0 &&
         model.activeMidi.channelIndex < cast(int)model.channels.length) {
-      model.channels[model.activeMidi.channelIndex].notes = evs.dup;
-      model.saveCurrentPatternToStore();
+      if (!client.isRunning()) {
+        model.channels[model.activeMidi.channelIndex].notes = evs.dup;
+        model.saveCurrentPatternToStore();
+      }
       client.sendRequest(makeSequencerChannelNotesRequest(
           model.selectedPatternIndex, model.activeMidi.channelIndex, evs));
     } else {
@@ -1690,9 +1737,11 @@ extern (C) int UIAppMain(string[] args) {
       if (ci >= 0 && ci < cast(int)choices.length) {
         const size_t tArr = model.ensureTrackIndex(trackIdx);
         const int actualSlot = cast(int)model.tracks[tArr].plugins.length;
-        auto slot = TransportModel.makeDefaultPluginSlot(choices[ci].name,
-          choices[ci].uri, false, actualSlot);
-        model.tracks[tArr].plugins ~= slot;
+        if (!client.isRunning()) {
+          auto slot = TransportModel.makeDefaultPluginSlot(choices[ci].name,
+            choices[ci].uri, false, actualSlot);
+          model.tracks[tArr].plugins ~= slot;
+        }
         client.sendRequest(makePluginLoadRequest(trackIdx, choices[ci].uri, actualSlot));
         openWrapperForTarget(WrapperTargetKind.MIXER_FX, trackIdx, actualSlot,
           format("Fruity Wrapper - Insert %d Slot %d", trackIdx, actualSlot + 1));

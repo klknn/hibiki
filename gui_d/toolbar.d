@@ -403,6 +403,7 @@ class FlToolbarWidget : Widget {
   private DragMode dragMode_ = DragMode.NONE;
   private int dragStartY_ = 0;
   private double dragStartVal_ = 0.0;
+  private double dragPreviewVal_ = 0.0;
 
   bool delegate() queryPlaylistVisible;
   bool delegate() queryChannelRackVisible;
@@ -607,25 +608,31 @@ class FlToolbarWidget : Widget {
       const float dy = cast(float)(dragStartY_ - event.y) / uiScale();
       if (dragMode_ == DragMode.MASTER_VOL) {
         float v = cast(float)dragStartVal_ + cast(float)dy / 100.0f;
-        model_.masterVolume = v < 0.0f ? 0.0f : (v > 1.0f ? 1.0f : v);
-        model_.hintText = format("Master Volume: %d%%",
-            cast(int)(model_.masterVolume * 100.0f + 0.5f));
+        const float clamped = v < 0.0f ? 0.0f : (v > 1.0f ? 1.0f : v);
+        dragPreviewVal_ = clamped;
+        if (!model_.engineConnected)
+          model_.masterVolume = clamped;
+        model_.hintText = format("Master Volume: %d%%", cast(int)(clamped * 100.0f + 0.5f));
         if (onMasterVolumeChanged !is null)
-          onMasterVolumeChanged(model_.masterVolume);
+          onMasterVolumeChanged(clamped);
       } else if (dragMode_ == DragMode.MASTER_PITCH) {
         float p = cast(float)dragStartVal_ + cast(float)dy / 60.0f;
-        model_.masterPitch = p < -1.0f ? -1.0f : (p > 1.0f ? 1.0f : p);
-        model_.hintText = format("Master Pitch: %+d cents", cast(int)(model_
-            .masterPitch * 1200.0f));
+        const float clamped = p < -1.0f ? -1.0f : (p > 1.0f ? 1.0f : p);
+        dragPreviewVal_ = clamped;
+        if (!model_.engineConnected)
+          model_.masterPitch = clamped;
+        model_.hintText = format("Master Pitch: %+d cents", cast(int)(clamped * 1200.0f));
         if (onMasterPitchChanged !is null)
-          onMasterPitchChanged(model_.masterPitch);
+          onMasterPitchChanged(clamped);
       } else if (dragMode_ == DragMode.BPM) {
         double newBpm = dragStartVal_ + cast(double)dy * 0.5;
         if (newBpm < 40.0)
           newBpm = 40.0;
         if (newBpm > 300.0)
           newBpm = 300.0;
-        model_.bpm = newBpm;
+        dragPreviewVal_ = newBpm;
+        if (!model_.engineConnected)
+          model_.bpm = newBpm;
         model_.hintText = format("Tempo: %.1f BPM", newBpm);
         if (onBpmChanged !is null)
           onBpmChanged(newBpm);
@@ -637,11 +644,13 @@ class FlToolbarWidget : Widget {
     if ((event.action == MouseAction.ButtonUp ||
         event.action == MouseAction.Cancel) && dragMode_ != DragMode.NONE) {
       if (dragMode_ == DragMode.BPM && onBpmChanged !is null) {
-        onBpmChanged(model_.bpm);
+        onBpmChanged(model_.engineConnected ? dragPreviewVal_ : model_.bpm);
       } else if (dragMode_ == DragMode.MASTER_VOL && onMasterVolumeChanged !is null) {
-        onMasterVolumeChanged(model_.masterVolume);
+        onMasterVolumeChanged(model_.engineConnected ?
+            cast(float)dragPreviewVal_ : model_.masterVolume);
       } else if (dragMode_ == DragMode.MASTER_PITCH && onMasterPitchChanged !is null) {
-        onMasterPitchChanged(model_.masterPitch);
+        onMasterPitchChanged(model_.engineConnected ? cast(float)dragPreviewVal_ : model_
+            .masterPitch);
       }
       dragMode_ = DragMode.NONE;
       return true;

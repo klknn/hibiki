@@ -654,19 +654,23 @@ class MixerCanvasWidget : Widget {
               if (event.button == MouseButton.Right) {
                 const string rName = plug.name;
                 const int removedPlugIdx = plug.pluginIndex;
-                trk.plugins = trk.plugins[0 .. plugArrIdx] ~ trk.plugins[plugArrIdx + 1 .. $];
-                foreach (ref rem; trk.plugins) {
-                  if (rem.pluginIndex > removedPlugIdx)
-                    rem.pluginIndex -= 1;
+                if (!model_.engineConnected) {
+                  trk.plugins = trk.plugins[0 .. plugArrIdx] ~ trk.plugins[plugArrIdx + 1 .. $];
+                  foreach (ref rem; trk.plugins) {
+                    if (rem.pluginIndex > removedPlugIdx)
+                      rem.pluginIndex -= 1;
+                  }
                 }
                 model_.hintText = format("Removed FX slot %d (%s)", slotIdx + 1, rName);
                 if (onRemoveFxSlot !is null)
                   onRemoveFxSlot(model_.selectedMixerInsert, removedPlugIdx);
               } else if (event.x >= fxRc.right - dp(22)) {
-                plug.enabled = !plug.enabled;
-                model_.hintText = format("%s: %s", plug.name, plug.enabled ? "Active" : "Bypassed");
+                const bool nextEn = !plug.enabled;
+                if (!model_.engineConnected)
+                  plug.enabled = nextEn;
+                model_.hintText = format("%s: %s", plug.name, nextEn ? "Active" : "Bypassed");
                 if (onFxBypass !is null)
-                  onFxBypass(model_.selectedMixerInsert, slotIdx, plug.enabled);
+                  onFxBypass(model_.selectedMixerInsert, slotIdx, nextEn);
               } else if (event.x >= fxRc.right - dp(44)) {
                 dragMode_ = DragMode.FX_MIX;
                 dragTrackIdx_ = model_.selectedMixerInsert;
@@ -717,23 +721,29 @@ class MixerCanvasWidget : Widget {
         const sm = computeStripMetrics(stripRc);
 
         if (sm.muteRc.isPointInside(event.x, event.y)) {
-          trk.muted = !trk.muted;
+          const bool nextMute = !trk.muted;
+          if (!model_.engineConnected)
+            trk.muted = nextMute;
           if (onMuteToggle !is null)
-            onMuteToggle(trackIdx, trk.muted);
+            onMuteToggle(trackIdx, nextMute);
           invalidate();
           return true;
         }
         if (sm.soloRc.isPointInside(event.x, event.y)) {
-          trk.soloed = !trk.soloed;
+          const bool nextSolo = !trk.soloed;
+          if (!model_.engineConnected)
+            trk.soloed = nextSolo;
           if (onSoloToggle !is null)
-            onSoloToggle(trackIdx, trk.soloed);
+            onSoloToggle(trackIdx, nextSolo);
           invalidate();
           return true;
         }
         if (sm.armRc.isPointInside(event.x, event.y)) {
-          trk.recordArmed = !trk.recordArmed;
+          const bool nextArm = !trk.recordArmed;
+          if (!model_.engineConnected)
+            trk.recordArmed = nextArm;
           if (onArmToggle !is null)
-            onArmToggle(trackIdx, trk.recordArmed);
+            onArmToggle(trackIdx, nextArm);
           invalidate();
           return true;
         }
@@ -858,7 +868,8 @@ class MixerCanvasWidget : Widget {
           p = -1.0f;
         if (p > 1.0f)
           p = 1.0f;
-        trk.pan = p;
+        if (!model_.engineConnected)
+          trk.pan = p;
         model_.hintText = format("%s Pan: %+d%%", trk.name, cast(int)(p * 100.0f));
         if (onPanChange !is null)
           onPanChange(dragTrackIdx_, p);
@@ -869,42 +880,50 @@ class MixerCanvasWidget : Widget {
           sp = -1.0f;
         if (sp > 1.0f)
           sp = 1.0f;
-        trk.stereoSep = sp;
+        if (!model_.engineConnected)
+          trk.stereoSep = sp;
         model_.hintText = format("%s Stereo Sep: %+d%%", trk.name, cast(int)(sp * 100.0f));
         if (onStereoSepChange !is null)
           onStereoSepChange(dragTrackIdx_, sp);
         break;
       case DragMode.EQ_LOW:
         float vL = dragStartVal_ + delta;
-        trk.eqLow = vL < 0.0f ? 0.0f : (vL > 1.0f ? 1.0f : vL);
-        model_.hintText = format("%s EQ Low: %d%%", trk.name, cast(int)(trk.eqLow * 100.0f + 0.5f));
+        const float clampedL = vL < 0.0f ? 0.0f : (vL > 1.0f ? 1.0f : vL);
+        if (!model_.engineConnected)
+          trk.eqLow = clampedL;
+        model_.hintText = format("%s EQ Low: %d%%", trk.name, cast(int)(clampedL * 100.0f + 0.5f));
         if (onEqChange !is null)
-          onEqChange(dragTrackIdx_, trk.eqLow, trk.eqMid, trk.eqHigh);
+          onEqChange(dragTrackIdx_, clampedL, trk.eqMid, trk.eqHigh);
         break;
       case DragMode.EQ_MID:
         float vM = dragStartVal_ + delta;
-        trk.eqMid = vM < 0.0f ? 0.0f : (vM > 1.0f ? 1.0f : vM);
-        model_.hintText = format("%s EQ Mid: %d%%", trk.name, cast(int)(trk.eqMid * 100.0f + 0.5f));
+        const float clampedM = vM < 0.0f ? 0.0f : (vM > 1.0f ? 1.0f : vM);
+        if (!model_.engineConnected)
+          trk.eqMid = clampedM;
+        model_.hintText = format("%s EQ Mid: %d%%", trk.name, cast(int)(clampedM * 100.0f + 0.5f));
         if (onEqChange !is null)
-          onEqChange(dragTrackIdx_, trk.eqLow, trk.eqMid, trk.eqHigh);
+          onEqChange(dragTrackIdx_, trk.eqLow, clampedM, trk.eqHigh);
         break;
       case DragMode.EQ_HIGH:
         float vH = dragStartVal_ + delta;
-        trk.eqHigh = vH < 0.0f ? 0.0f : (vH > 1.0f ? 1.0f : vH);
-        model_.hintText = format("%s EQ High: %d%%", trk.name,
-            cast(int)(trk.eqHigh * 100.0f + 0.5f));
+        const float clampedH = vH < 0.0f ? 0.0f : (vH > 1.0f ? 1.0f : vH);
+        if (!model_.engineConnected)
+          trk.eqHigh = clampedH;
+        model_.hintText = format("%s EQ High: %d%%", trk.name, cast(int)(clampedH * 100.0f + 0.5f));
         if (onEqChange !is null)
-          onEqChange(dragTrackIdx_, trk.eqLow, trk.eqMid, trk.eqHigh);
+          onEqChange(dragTrackIdx_, trk.eqLow, trk.eqMid, clampedH);
         break;
       case DragMode.FX_MIX:
         foreach (ref plug; trk.plugins) {
           if (plug.pluginIndex == dragSlotIdx_) {
             float mx = dragStartVal_ + delta;
-            plug.mix = mx < 0.0f ? 0.0f : (mx > 1.0f ? 1.0f : mx);
-            model_.hintText = format("%s Mix: %d%%", plug.name, cast(int)(plug
-                .mix * 100.0f + 0.5f));
+            const float clampedMx = mx < 0.0f ? 0.0f : (mx > 1.0f ? 1.0f : mx);
+            if (!model_.engineConnected)
+              plug.mix = clampedMx;
+            model_.hintText = format("%s Mix: %d%%", plug.name,
+                cast(int)(clampedMx * 100.0f + 0.5f));
             if (onFxMixChange !is null)
-              onFxMixChange(dragTrackIdx_, dragSlotIdx_, plug.mix);
+              onFxMixChange(dragTrackIdx_, dragSlotIdx_, clampedMx);
             break;
           }
         }
@@ -935,7 +954,8 @@ class MixerCanvasWidget : Widget {
     if (norm > 1.0f)
       norm = 1.0f;
     const float lin = flFaderToLinear(norm);
-    model_.tracks[idx].volume = lin;
+    if (!model_.engineConnected)
+      model_.tracks[idx].volume = lin;
     model_.hintText = format("%s Fader: %.1f dB (%d%%)",
         model_.tracks[idx].name,
         linearGainToDb(lin), cast(int)(norm * 100.0f + 0.5f));

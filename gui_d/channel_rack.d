@@ -409,7 +409,7 @@ class ChannelRackWidget : Widget {
         if (m.patLenRc.isPointInside(event.x, event.y)) {
           const int curLen = m.patSteps;
           const int nextLen = (curLen <= 16) ? 32 : ((curLen <= 32) ? 64 : 16);
-          if (model_.selectedPatternIndex >= 0 &&
+          if (!model_.engineConnected && model_.selectedPatternIndex >= 0 &&
               model_.selectedPatternIndex < cast(int)model_.patterns.length) {
             model_.patterns[model_.selectedPatternIndex].lengthSteps = nextLen;
           }
@@ -422,7 +422,8 @@ class ChannelRackWidget : Widget {
         }
         if (event.x >= _pos.left + dp(76) && event.x <= _pos.left + dp(170)) {
           if (event.button == MouseButton.Right) {
-            model_.swingAmount = 0.0f;
+            if (!model_.engineConnected)
+              model_.swingAmount = 0.0f;
             if (onSwingChanged !is null)
               onSwingChanged(0.0f);
           } else {
@@ -480,13 +481,17 @@ class ChannelRackWidget : Widget {
       // Mute/Solo LED
       if (event.x >= _pos.left + dp(8) && event.x <= _pos.left + dp(22)) {
         if (event.button == MouseButton.Right) {
-          ch.soloed = !ch.soloed;
+          const bool nextSolo = !ch.soloed;
+          if (!model_.engineConnected)
+            ch.soloed = nextSolo;
           if (onSoloChannel !is null)
-            onSoloChannel(ch.index, ch.soloed);
+            onSoloChannel(ch.index, nextSolo);
         } else {
-          ch.muted = !ch.muted;
+          const bool nextMute = !ch.muted;
+          if (!model_.engineConnected)
+            ch.muted = nextMute;
           if (onMuteChannel !is null)
-            onMuteChannel(ch.index, ch.muted);
+            onMuteChannel(ch.index, nextMute);
         }
         invalidate();
         return true;
@@ -574,7 +579,8 @@ class ChannelRackWidget : Widget {
         } else {
           dragStepPaintVal_ = !ch.steps[stepIdx];
         }
-        ch.steps[stepIdx] = dragStepPaintVal_;
+        if (!model_.engineConnected)
+          ch.steps[stepIdx] = dragStepPaintVal_;
         model_.hintText = format("%s Step %d: %s (drag to paint steps)",
             ch.name, stepIdx + 1, dragStepPaintVal_ ? "ON" : "OFF");
         if (onStepToggle !is null)

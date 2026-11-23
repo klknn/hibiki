@@ -785,9 +785,11 @@ class PluginWrapperWidget : Widget {
           return true;
         }
         if (m.bypRc.isPointInside(event.x, event.y)) {
-          plug.enabled = !plug.enabled;
+          const bool nextEn = !plug.enabled;
+          if (!model_.engineConnected)
+            plug.enabled = nextEn;
           if (onSetBypass !is null)
-            onSetBypass(trk, plug.pluginIndex, plug.enabled);
+            onSetBypass(trk, plug.pluginIndex, nextEn);
           invalidate();
           return true;
         }
@@ -906,7 +908,8 @@ class PluginWrapperWidget : Widget {
         v = 0.0f;
       if (v > 1.0f)
         v = 1.0f;
-      plug.params[dragParamIdx_].currentValue = v;
+      if (!model_.engineConnected)
+        plug.params[dragParamIdx_].currentValue = v;
       model_.hintText = format("%s — %s: %d%%", plug.name,
           plug.params[dragParamIdx_].name, cast(int)(v * 100.0f + 0.5f));
       const int trk = resolveTargetMixerTrack();

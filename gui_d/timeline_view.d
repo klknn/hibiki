@@ -718,6 +718,12 @@ class TimelineCanvasWidget : Widget {
   private int dragAnchorY_ = 0;
   private bool dragMoved_ = false;
   private Rect marqueeRc_;
+  // Ephemeral drag preview state (strictly widget-local in connected SSOT mode)
+  private bool hasDragPreview_ = false;
+  private double dragPreviewStartSec_ = 0.0;
+  private double dragPreviewDurSec_ = 0.0;
+  private int dragPreviewTrackIdx_ = -1;
+  private float dragPreviewTrimBeats_ = 0.0f;
 
   double pixelsPerSec = 52.0;
   double scrollSec = 0.0;
@@ -771,7 +777,7 @@ class TimelineCanvasWidget : Widget {
     if (x < arrRc.left)
       x = arrRc.left;
     double sec = pixelXToSec(x, effectivePxPerSec(), arrRc.left, scrollSec);
-    if (model_)
+    if (model_ && !model_.engineConnected)
       model_.playheadPosSec = sec;
     if (onSeek !is null)
       onSeek(sec);
@@ -920,13 +926,17 @@ class TimelineCanvasWidget : Widget {
               lanesTop + laneIdx * m.laneH + dp(22));
           if (mLed.isPointInside(event.x, event.y)) {
             if (event.button == MouseButton.Right) {
-              trk.soloed = !trk.soloed;
+              const bool nextSolo = !trk.soloed;
+              if (!model_.engineConnected)
+                trk.soloed = nextSolo;
               if (onTrackSoloToggle !is null)
-                onTrackSoloToggle(trk.index, trk.soloed);
+                onTrackSoloToggle(trk.index, nextSolo);
             } else {
-              trk.muted = !trk.muted;
+              const bool nextMute = !trk.muted;
+              if (!model_.engineConnected)
+                trk.muted = nextMute;
               if (onTrackMuteToggle !is null)
-                onTrackMuteToggle(trk.index, trk.muted);
+                onTrackMuteToggle(trk.index, nextMute);
             }
           } else {
             model_.selectedTrack = trk.index;
@@ -962,8 +972,10 @@ class TimelineCanvasWidget : Widget {
           const int clipId = trk.clips[hitArrIdx].clipIndex;
           const PlaylistClipKind clipKind = trk.clips[hitArrIdx].kind;
           const int laneId = trk.clips[hitArrIdx].laneIndex;
-          trk.clips = trk.clips[0 .. hitArrIdx] ~ trk.clips[hitArrIdx + 1 .. $];
-          model_.resequenceTrackClips(*trk);
+          if (!model_.engineConnected) {
+            trk.clips = trk.clips[0 .. hitArrIdx] ~ trk.clips[hitArrIdx + 1 .. $];
+            model_.resequenceTrackClips(*trk);
+          }
           if (onDeleteTypedClip !is null)
             onDeleteTypedClip(trk.index, clipId, clipKind, laneId);
           if (onDeleteClip !is null)
@@ -975,9 +987,11 @@ class TimelineCanvasWidget : Widget {
         if (hitArrIdx >= 0) {
           auto clip = &trk.clips[hitArrIdx];
           if (model_.playlistTool == EditorTool.MUTE) {
-            clip.muted = !clip.muted;
+            const bool nextMuted = !clip.muted;
+            if (!model_.engineConnected)
+              clip.muted = nextMuted;
             if (onMuteClip !is null)
-              onMuteClip(trk.index, clip.clipIndex, clip.muted);
+              onMuteClip(trk.index, clip.clipIndex, nextMuted);
             invalidate();
             return true;
           }
@@ -986,19 +1000,22 @@ class TimelineCanvasWidget : Widget {
             if (splitSec > clip.startTimeSec + 0.1 &&
                 splitSec < clip.startTimeSec + clip.durationSec - 0.1) {
               const int origClipIdx = clip.clipIndex;
-              TimelineClipState rightHalf = *clip;
-              rightHalf.clipIndex = model_.nextClipIndex(*trk, clip.kind, clip
+              const double rightDurSec = (clip.startTimeSec + clip.durationSec) - splitSec;
+              const int nextIdx = model_.nextClipIndex(*trk, clip.kind, clip
                   .laneIndex);
-              rightHalf.startTimeSec = splitSec;
-              rightHalf.durationSec = (clip.startTimeSec + clip.durationSec) - splitSec;
-              const double bps = (model_.bpm > 0.0 ? model_.bpm : 140.0) / 60.0;
-              rightHalf.trimStartBeats += (splitSec - clip.startTimeSec) * bps;
-              clip.durationSec = splitSec - clip.startTimeSec;
-              trk.clips ~= rightHalf;
+              if (!model_.engineConnected) {
+                TimelineClipState rightHalf = *clip;
+                rightHalf.clipIndex = nextIdx;
+                rightHalf.startTimeSec = splitSec;
+                rightHalf.durationSec = rightDurSec;
+                const double bps = (model_.bpm > 0.0 ? model_.bpm : 140.0) / 60.0;
+                rightHalf.trimStartBeats += (splitSec - clip.startTimeSec) * bps;
+                clip.durationSec = splitSec - clip.startTimeSec;
+                trk.clips ~= rightHalf;
+              }
               model_.hintText = "Sliced clip cleanly";
               if (onSliceClip !is null) {
-                onSliceClip(trk.index, origClipIdx, splitSec,
-                    rightHalf.clipIndex, rightHalf.durationSec);
+                onSliceClip(trk.index, origClipIdx, splitSec, nextIdx, rightDurSec);
               }
               invalidate();
             }
@@ -1073,7 +1090,7 @@ class TimelineCanvasWidget : Widget {
           const int origClipIdx = clip.clipIndex;
           const PlaylistClipKind origKind = clip.kind;
           const int origLaneIdx = clip.laneIndex;
-          if (dragIsCopy_) {
+          if (dragIsCopy_ && !model_.engineConnected) {
             TimelineClipState cloned = *clip;
             cloned.clipIndex = model_.nextClipIndex(*trk, cloned.kind, cloned
                 .laneIndex);
@@ -1113,6 +1130,11 @@ class TimelineCanvasWidget : Widget {
           dragOrigKind_ = origKind;
           dragOrigLaneIdx_ = origLaneIdx;
           dragStartSec_ = clip.startTimeSec;
+          dragPreviewStartSec_ = clip.startTimeSec;
+          dragPreviewDurSec_ = clip.durationSec;
+          dragPreviewTrackIdx_ = trk.index;
+          dragPreviewTrimBeats_ = clip.trimStartBeats;
+          hasDragPreview_ = model_.engineConnected;
           dragAnchorX_ = event.x;
           dragAnchorY_ = event.y;
           dragMoved_ = false;
@@ -1210,28 +1232,44 @@ class TimelineCanvasWidget : Widget {
             return true;
           }
           dragMoved_ = true;
-          clip.startTimeSec = snapSec(curSec - dragOffsetSec_);
-          // Support vertical cross-track drag for non-automation clips
-          size_t[] laneTracks;
-          foreach (idx, ref t; model_.tracks) {
-            if (t.index != 0)
-              laneTracks ~= idx;
-          }
-          int hoverLane = (event.y - lanesTop) / m.laneH;
-          if (hoverLane >= 0 && hoverLane < cast(int)laneTracks.length) {
-            const int destArrIdx = cast(int)laneTracks[hoverLane];
-            if (destArrIdx != dragTrackArrIdx_ && clip.kind != PlaylistClipKind
-                .AUTOMATION) {
-              TimelineClipState moved = *clip;
-              auto srcClips = model_.tracks[dragTrackArrIdx_].clips;
-              model_.tracks[dragTrackArrIdx_].clips =
-                srcClips[0 .. dragClipArrIdx_] ~ srcClips[dragClipArrIdx_ + 1 .. $];
-              model_.resequenceTrackClips(model_.tracks[dragTrackArrIdx_]);
-              moved.clipIndex = model_.nextClipIndex(model_.tracks[destArrIdx],
-                  moved.kind, moved.laneIndex);
-              model_.tracks[destArrIdx].clips ~= moved;
-              dragTrackArrIdx_ = destArrIdx;
-              dragClipArrIdx_ = cast(int)model_.tracks[destArrIdx].clips.length - 1;
+          const double newStart = snapSec(curSec - dragOffsetSec_);
+          if (model_.engineConnected) {
+            hasDragPreview_ = true;
+            dragPreviewStartSec_ = newStart;
+            size_t[] laneTracks;
+            foreach (idx, ref t; model_.tracks) {
+              if (t.index != 0)
+                laneTracks ~= idx;
+            }
+            int hoverLane = (event.y - lanesTop) / m.laneH;
+            if (hoverLane >= 0 && hoverLane < cast(int)laneTracks.length &&
+                clip.kind != PlaylistClipKind.AUTOMATION) {
+              dragPreviewTrackIdx_ = model_.tracks[laneTracks[hoverLane]].index;
+            }
+          } else {
+            clip.startTimeSec = newStart;
+            // Support vertical cross-track drag for non-automation clips
+            size_t[] laneTracks;
+            foreach (idx, ref t; model_.tracks) {
+              if (t.index != 0)
+                laneTracks ~= idx;
+            }
+            int hoverLane = (event.y - lanesTop) / m.laneH;
+            if (hoverLane >= 0 && hoverLane < cast(int)laneTracks.length) {
+              const int destArrIdx = cast(int)laneTracks[hoverLane];
+              if (destArrIdx != dragTrackArrIdx_ && clip.kind != PlaylistClipKind
+                  .AUTOMATION) {
+                TimelineClipState moved = *clip;
+                auto srcClips = model_.tracks[dragTrackArrIdx_].clips;
+                model_.tracks[dragTrackArrIdx_].clips = srcClips[0 ..
+                  dragClipArrIdx_] ~ srcClips[dragClipArrIdx_ + 1 .. $];
+                model_.resequenceTrackClips(model_.tracks[dragTrackArrIdx_]);
+                moved.clipIndex = model_.nextClipIndex(
+                    model_.tracks[destArrIdx], moved.kind, moved.laneIndex);
+                model_.tracks[destArrIdx].clips ~= moved;
+                dragTrackArrIdx_ = destArrIdx;
+                dragClipArrIdx_ = cast(int)model_.tracks[destArrIdx].clips.length - 1;
+              }
             }
           }
         } else if (dragMode_ == DragMode.RESIZE_CLIP) {
@@ -1239,14 +1277,24 @@ class TimelineCanvasWidget : Widget {
           double newDur = snapSec(curSec) - clip.startTimeSec;
           if (newDur < minDur)
             newDur = minDur;
-          clip.durationSec = newDur;
+          if (model_.engineConnected) {
+            hasDragPreview_ = true;
+            dragPreviewDurSec_ = newDur;
+          } else {
+            clip.durationSec = newDur;
+          }
         } else if (dragMode_ == DragMode.SLIP_CLIP) {
           const double bps = (model_.bpm > 0.0 ? model_.bpm : 140.0) / 60.0;
           const float deltaBeats = cast(float)((dragOffsetSec_ - curSec) * bps);
           float newTrim = dragOrigTrimBeats_ + deltaBeats;
           if (newTrim < 0.0f)
             newTrim = 0.0f;
-          clip.trimStartBeats = newTrim;
+          if (model_.engineConnected) {
+            hasDragPreview_ = true;
+            dragPreviewTrimBeats_ = newTrim;
+          } else {
+            clip.trimStartBeats = newTrim;
+          }
           model_.hintText = format("Slip '%s': trim %.2f beats", clip.name, newTrim);
         } else if (dragMode_ == DragMode.AUTO_POINT && dragAutoPtIdx_ >= 0 &&
             dragAutoPtIdx_ < cast(int)clip.autoPoints.length) {
@@ -1292,41 +1340,47 @@ class TimelineCanvasWidget : Widget {
             int)model_.tracks[dragTrackArrIdx_].clips.length) {
         const auto destTrack = &model_.tracks[dragTrackArrIdx_];
         const auto finClip = &destTrack.clips[dragClipArrIdx_];
+        const double finalStartSec = hasDragPreview_ ? dragPreviewStartSec_ : finClip
+          .startTimeSec;
+        const double finalDurSec = hasDragPreview_ ? dragPreviewDurSec_ : finClip
+          .durationSec;
+        const int finalDestTrackIdx = (hasDragPreview_ && dragPreviewTrackIdx_ >= 0) ? dragPreviewTrackIdx_ : destTrack
+          .index;
+        const float finalTrimBeats = hasDragPreview_ ? dragPreviewTrimBeats_
+          : finClip.trimStartBeats;
         if (dragMode_ == DragMode.MOVE_CLIP) {
           if (!dragMoved_ && !dragIsCopy_) {
             dragMode_ = DragMode.NONE;
             dragTrackArrIdx_ = -1;
             dragClipArrIdx_ = -1;
+            hasDragPreview_ = false;
             return true;
           }
           if (dragIsCopy_) {
             if (onCopyClip !is null) {
-              onCopyClip(dragOrigTrackIdx_, dragOrigClipIdx_,
-                  finClip.startTimeSec, destTrack.index);
+              onCopyClip(dragOrigTrackIdx_, dragOrigClipIdx_, finalStartSec, finalDestTrackIdx);
             }
           } else {
             if (onMoveTypedClip !is null) {
               onMoveTypedClip(dragOrigTrackIdx_, dragOrigClipIdx_,
-                  finClip.startTimeSec,
-                  destTrack.index, dragOrigKind_, dragOrigLaneIdx_);
+                  finalStartSec,
+                  finalDestTrackIdx, dragOrigKind_, dragOrigLaneIdx_);
             }
             if (onMoveClip !is null) {
-              onMoveClip(dragOrigTrackIdx_, dragOrigClipIdx_,
-                  finClip.startTimeSec, destTrack.index);
+              onMoveClip(dragOrigTrackIdx_, dragOrigClipIdx_, finalStartSec, finalDestTrackIdx);
             }
           }
         } else if (dragMode_ == DragMode.RESIZE_CLIP) {
           if (onResizeTypedClip !is null) {
-            onResizeTypedClip(destTrack.index, finClip.clipIndex,
-                finClip.durationSec, finClip.kind, finClip.laneIndex);
+            onResizeTypedClip(destTrack.index, finClip.clipIndex, finalDurSec,
+                finClip.kind, finClip.laneIndex);
           }
           if (onResizeClip !is null) {
-            onResizeClip(destTrack.index, finClip.clipIndex, finClip.durationSec);
+            onResizeClip(destTrack.index, finClip.clipIndex, finalDurSec);
           }
         } else if (dragMode_ == DragMode.SLIP_CLIP) {
           if (onSlipClip !is null) {
-            onSlipClip(destTrack.index, finClip.clipIndex, finClip.durationSec,
-                finClip.trimStartBeats);
+            onSlipClip(destTrack.index, finClip.clipIndex, finalDurSec, finalTrimBeats);
           }
         } else if (dragMode_ == DragMode.AUTO_POINT) {
           if (onAutomationPointsChanged !is null) {
@@ -1344,6 +1398,8 @@ class TimelineCanvasWidget : Widget {
       dragOrigLaneIdx_ = 0;
       dragAutoPtIdx_ = -1;
       dragIsCopy_ = false;
+      hasDragPreview_ = false;
+      dragPreviewTrackIdx_ = -1;
       marqueeRc_ = Rect.init;
       invalidate();
       return true;
@@ -1363,8 +1419,10 @@ class TimelineCanvasWidget : Widget {
             const PlaylistClipKind kind = cl.kind;
             const int laneId = cl.laneIndex;
             const int cid = cl.clipIndex;
-            trk.clips = trk.clips[0 .. ci] ~ trk.clips[ci + 1 .. $];
-            model_.resequenceTrackClips(trk);
+            if (!model_.engineConnected) {
+              trk.clips = trk.clips[0 .. ci] ~ trk.clips[ci + 1 .. $];
+              model_.resequenceTrackClips(trk);
+            }
             if (onDeleteTypedClip !is null)
               onDeleteTypedClip(trk.index, cid, kind, laneId);
             if (onDeleteClip !is null)
@@ -1575,4 +1633,43 @@ unittest {
   ClipPreviewBar[] pat0Bars;
   collectPatternPreviewBars(&model, pat0Clip, pat0Bars);
   assert(pat0Bars.length > 0, "Expected Pattern 0 with active steps to produce preview bars");
+
+  // Phase 1 SSOT: when engineConnected=true, drag & delete emit intents without mutating TransportModel
+  {
+    TransportModel connModel;
+    connModel.initDefaultTemplate();
+    connModel.engineConnected = true;
+    connModel.playlistTool = EditorTool.DRAW;
+    auto connTl = new TimelineCanvasWidget("conn_tl", &connModel);
+    connTl.layout(Rect(0, 0, 1000, 500));
+    const size_t t1 = connModel.ensureTrackIndex(1);
+    const double origStart = connModel.tracks[t1].clips[0].startTimeSec;
+    const size_t origCount = connModel.tracks[t1].clips.length;
+    double movedToSec = -1.0;
+    int delClipIdx = -1;
+    connTl.onMoveTypedClip = (int srcT, int cIdx, double ns, int dstT, PlaylistClipKind k,
+        int ln) { movedToSec = ns; };
+    connTl.onDeleteTypedClip = (int trkI, int cIdx, PlaylistClipKind k, int ln) {
+      delClipIdx = cIdx;
+    };
+    const int cLane0Y = TOOLBAR_H + RULER_H + LANE_H / 2;
+    const short x0 = cast(short)secToPixelX(0.5, connTl.pixelsPerSec, PICKER_W + HEADER_W);
+    const short x1 = cast(short)secToPixelX(2.5, connTl.pixelsPerSec, PICKER_W + HEADER_W);
+    connTl.onMouseEvent(new MouseEvent(MouseAction.ButtonDown, MouseButton.Left,
+        MouseFlag.LButton, x0, cast(short)cLane0Y));
+    connTl.onMouseEvent(new MouseEvent(MouseAction.Move, MouseButton.None,
+        MouseFlag.LButton, x1, cast(short)cLane0Y));
+    // During drag, TransportModel must remain untouched
+    assert(connModel.tracks[t1].clips[0].startTimeSec == origStart, "Expected connected-mode drag preview to stay inside widget, not mutate TransportModel");
+    connTl.onMouseEvent(new MouseEvent(MouseAction.ButtonUp, MouseButton.Left,
+        0, x1, cast(short)cLane0Y));
+    assert(movedToSec > origStart, "Expected ButtonUp to emit onMoveTypedClip with ephemeral drag preview position");
+    assert(connModel.tracks[t1].clips[0].startTimeSec == origStart,
+        "Expected TransportModel to wait for Engine StateSync after ButtonUp");
+
+    // Right-click delete emits intent without mutating clips array locally
+    connTl.onMouseEvent(new MouseEvent(MouseAction.ButtonDown,
+        MouseButton.Right, MouseFlag.RButton, x0, cast(short)cLane0Y));
+    assert(delClipIdx == 0 && connModel.tracks[t1].clips.length == origCount, "Expected connected-mode delete to emit intent without mutating TransportModel clips");
+  }
 }

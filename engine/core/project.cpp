@@ -3213,11 +3213,24 @@ void RenderProjectAudioBlock(ProjectState& state, HostProcessContext& context,
     }
     const int out_delta = std::max(0, target_arrival_lat - track_out_lat);
     edge_pdc->configure(out_delta, bs);
+    const double* final_l = bufferL;
+    const double* final_r = bufferR;
     if (out_delta > 0) {
       edge_pdc->process(bufferL, bufferR, pdcBufL, pdcBufR, bs);
-      d_accumulate_mix(pdcBufL, pdcBufR, dest_l, dest_r, bs);
-    } else {
-      d_accumulate_mix(bufferL, bufferR, dest_l, dest_r, bs);
+      final_l = pdcBufL;
+      final_r = pdcBufR;
+    }
+    d_accumulate_mix(final_l, final_r, dest_l, dest_r, bs);
+    if (opts.stem_taps != nullptr) {
+      auto tap_it = opts.stem_taps->find(track_idx);
+      if (tap_it != opts.stem_taps->end()) {
+        const float gmv = state.master_volume.load(std::memory_order_relaxed);
+        auto& out_buf = tap_it->second;
+        for (int i = 0; i < bs; ++i) {
+          out_buf.push_back(static_cast<float>(final_l[i] * gmv));
+          out_buf.push_back(static_cast<float>(final_r[i] * gmv));
+        }
+      }
     }
 
     if (opts.update_meters) {

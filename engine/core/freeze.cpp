@@ -317,9 +317,147 @@ absl::Status UnfreezeTrack(ProjectState& state, int track_idx) {
 
 absl::StatusOr<StemExportResult> ExportStems(const ProjectState& live_state,
                                              const StemExportOptions& opts) {
-  (void)live_state;
-  (void)opts;
-  return absl::UnimplementedError("ExportStems not implemented yet");
+  if (opts.output_dir.empty()) {
+    return absl::InvalidArgumentError("StemExportOptions::output_dir is empty");
+  }
+  double sr = live_state.sample_rate.load();
+  if (std::isnan(sr) || sr <= 0.0) sr = 44100.0;
+  double bpm = live_state.bpm.load();
+  if (std::isnan(bpm) || bpm <= 0.0) bpm = 120.0;
+
+  double start_sec = std::max(0.0, opts.start_sec);
+  double dur_sec = opts.duration_sec;
+  if (dur_sec <= 0.0) {
+    dur_sec = GetProjectDuration(live_state);
+  }
+  if (dur_sec <= 0.0) {
+    return absl::FailedPreconditionError(
+        "Project has zero duration; nothing to export");
+  }
+  const double end_sec = start_sec + dur_sec + std::max(0.0f, opts.tail_sec);
+
+  // Clone live state into an isolated offline ProjectState.
+  std::vector<uint8_t> snapshot = CaptureProjectState(live_state);
+  ProjectState offline;
+  offline.sample_rate = sr;
+  auto apply_status = ApplyProjectState(offline, snapshot);
+  if (!apply_status.ok()) {
+    return apply_status;
+  }
+  offline.bpm = bpm;
+  offline.is_timeline_playing = true;
+  offline.playhead_pos_sec = start_sec;
+
+  // Prepare per-track stem taps for all active non-MASTER tracks in a single
+  // offline pass.
+  const int block_size = std::clamp(opts.block_size, 64, 4096);
+  const double time_per_block = block_size / sr;
+  const int num_blocks =
+      static_cast<int>(std::ceil((end_sec - start_sec) / time_per_block));
+  const size_t est_samples = static_cast<size_t>(num_blocks) * block_size * 2;
+
+  std::map<int, std::vector<float>> stem_taps;
+  std::map<int, std::string> track_names;
+  for (const auto& [tidx, tr] : offline.tracks) {
+    if (!tr || tr->track_type == Track::TrackType::MASTER) continue;
+    auto& buf = stem_taps[tidx];
+    buf.reserve(est_samples);
+    track_names[tidx] = tr->name;
+  }
+
+  std::vector<float> master_buf;
+  master_buf.reserve(est_samples);
+
+  HostProcessContext ctx{};
+  ctx.sampleRate = sr;
+  ctx.tempo = bpm;
+  ctx.timeSigNumerator = 4;
+  ctx.timeSigDenominator = 4;
+
+  RenderProjectWorkspace ws;
+  ws.reserve(block_size);
+
+  RenderBlockOptions ropts;
+  ropts.capture_live_inputs = false;
+  ropts.update_meters = false;
+  ropts.render_metronome = false;
+  ropts.cur_bpm = bpm;
+  ropts.sample_rate = static_cast<float>(sr);
+  ropts.cur_playing = true;
+  ropts.cur_recording = false;
+  ropts.stem_taps = &stem_taps;
+
+  for (int b = 0; b < num_blocks; ++b) {
+    const double cur_sec = start_sec + b * time_per_block;
+    ropts.cur_playhead_sec = cur_sec;
+    ctx.continuousTimeSamples = static_cast<int64_t>(b) * block_size;
+    ctx.projectTimeMusic = cur_sec * (bpm / 60.0);
+
+    RenderProjectAudioBlock(offline, ctx, ws, block_size, ropts);
+    for (int i = 0; i < block_size; ++i) {
+      master_buf.push_back(static_cast<float>(ws.mixBufferL[i]));
+      master_buf.push_back(static_cast<float>(ws.mixBufferR[i]));
+    }
+  }
+
+  std::error_code dir_ec;
+  std::filesystem::create_directories(opts.output_dir, dir_ec);
+  if (dir_ec) {
+    return absl::InternalError(absl::StrCat("Failed to create stem export dir ",
+                                            opts.output_dir, ": ",
+                                            dir_ec.message()));
+  }
+
+  const int sr_int = static_cast<int>(std::llround(sr));
+  auto writeWav = [&](const std::string& p,
+                      const std::vector<float>& data) -> absl::Status {
+    return opts.float32 ? SaveWavFloat32(p, data, 2, sr_int)
+                        : SaveWav(p, data, 2, sr_int);
+  };
+
+  auto sanitize = [](const std::string& name) {
+    std::string out;
+    out.reserve(name.size());
+    for (char c : name) {
+      if ((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') ||
+          (c >= '0' && c <= '9') || c == '-' || c == '_') {
+        out.push_back(c);
+      } else if (c == ' ') {
+        out.push_back('_');
+      }
+    }
+    return out.empty() ? std::string("track") : out;
+  };
+
+  StemExportResult result;
+  result.sample_rate = sr_int;
+  result.total_frames = static_cast<int>(master_buf.size() / 2);
+  result.master_wav_path =
+      (std::filesystem::path(opts.output_dir) / "master.wav").string();
+  if (auto st = writeWav(result.master_wav_path, master_buf); !st.ok()) {
+    return st;
+  }
+
+  for (const auto& [tidx, data] : stem_taps) {
+    // Export every active track/insert that produced non-zero audio energy.
+    float peak = 0.0f;
+    for (float v : data) {
+      float av = std::abs(v);
+      if (av > peak) peak = av;
+    }
+    if (peak <= 1e-8f) continue;
+
+    std::string fname = absl::StrCat("stem_track_", tidx, "_",
+                                     sanitize(track_names[tidx]), ".wav");
+    std::string spath =
+        (std::filesystem::path(opts.output_dir) / fname).string();
+    if (auto st = writeWav(spath, data); !st.ok()) {
+      return st;
+    }
+    result.track_stems.emplace_back(tidx, spath);
+  }
+
+  return result;
 }
 
 }  // namespace hibiki

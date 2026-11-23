@@ -296,6 +296,10 @@ struct RenderBlockOptions {
   float sample_rate = 44100.0f;
   bool cur_playing = false;
   bool cur_recording = false;
+  // Optional single-pass stem tap map (key = track_index, value = interleaved
+  // stereo float buffer). When non-null, each track appends its post-fader,
+  // PDC-aligned contribution (scaled by global master volume) per block.
+  std::map<int, std::vector<float>>* stem_taps = nullptr;
 };
 
 // Renders one stereo block of the entire project (Pass 1 Normal -> Pass 2

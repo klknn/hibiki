@@ -2521,4 +2521,132 @@ TEST_F(CommandsTest, ClipBoundAutomationMoveDuplicateUndoRedoAndRender) {
   EXPECT_NEAR(plug_ptr->getParameterValue(0), 0.6, 0.02);
 }
 
+TEST_F(CommandsTest, FreezeAndUnfreezeTrackCommand) {
+  auto* tr = hibiki::GetOrCreateTrack(state, 1);
+  ASSERT_GE(tr->LoadPlugin("builtin://sylph", 0, 44100.0).index, 0);
+  tr->SetPluginId(0, state.allocEntityId());
+  tr->AddTimelineClip("", 0.0, 120.0, 2.0, 44100.0);
+  ASSERT_FALSE(tr->timeline_clips.empty());
+  hibiki::MidiEvent on{};
+  on.beats = 0.0;
+  on.type = 0x90;
+  on.note = 60;
+  on.velocity = 100;
+  hibiki::MidiEvent off{};
+  off.beats = 1.0;
+  off.type = 0x80;
+  off.note = 60;
+  off.velocity = 0;
+  tr->timeline_clips[0]->clip->midi_events.push_back(on);
+  tr->timeline_clips[0]->clip->midi_events.push_back(off);
+
+  const char* tmp = std::getenv("TEST_TMPDIR");
+  std::string cache_dir = tmp ? std::string(tmp) + "/cmd_freeze_cache"
+                              : "/tmp/hibiki_cmd_freeze_cache";
+
+  hibiki::pb::commands::TrackCmd fcmd;
+  fcmd.set_action(hibiki::pb::commands::TrackCmd::ACTION_FREEZE_TRACK);
+  fcmd.mutable_target()->set_track_index(1);
+  fcmd.set_cache_dir(cache_dir);
+  fcmd.set_bounce_tail_sec(0.2f);
+  hibiki::handleTrackCmd(fcmd, state, history);
+
+  EXPECT_TRUE(tr->freeze_state.is_frozen);
+  EXPECT_FALSE(tr->freeze_state.frozen_wav_path.empty());
+
+  hibiki::pb::commands::TrackCmd ucmd;
+  ucmd.set_action(hibiki::pb::commands::TrackCmd::ACTION_UNFREEZE_TRACK);
+  ucmd.mutable_target()->set_track_index(1);
+  hibiki::handleTrackCmd(ucmd, state, history);
+
+  EXPECT_FALSE(tr->freeze_state.is_frozen);
+}
+
+TEST_F(CommandsTest, BounceTrackInPlaceUndoRedo) {
+  auto* tr = hibiki::GetOrCreateTrack(state, 1);
+  tr->name = "SynthTrack";
+  ASSERT_GE(tr->LoadPlugin("builtin://3xosc", 0, 44100.0).index, 0);
+  tr->SetPluginId(0, state.allocEntityId());
+  tr->AddTimelineClip("", 0.0, 120.0, 2.0, 44100.0);
+  ASSERT_EQ(tr->timeline_clips.size(), 1u);
+  hibiki::MidiEvent on{};
+  on.beats = 0.0;
+  on.type = 0x90;
+  on.note = 60;
+  on.velocity = 110;
+  hibiki::MidiEvent off{};
+  off.beats = 1.0;
+  off.type = 0x80;
+  off.note = 60;
+  off.velocity = 0;
+  tr->timeline_clips[0]->clip->midi_events.push_back(on);
+  tr->timeline_clips[0]->clip->midi_events.push_back(off);
+
+  const char* tmp = std::getenv("TEST_TMPDIR");
+  std::string cache_dir = tmp ? std::string(tmp) + "/cmd_bounce_track_cache"
+                              : "/tmp/hibiki_cmd_bounce_track_cache";
+
+  hibiki::pb::commands::TrackCmd bcmd;
+  bcmd.set_action(hibiki::pb::commands::TrackCmd::ACTION_BOUNCE_TRACK_IN_PLACE);
+  bcmd.mutable_target()->set_track_index(1);
+  bcmd.set_cache_dir(cache_dir);
+  bcmd.set_bounce_tail_sec(0.2f);
+  hibiki::handleTrackCmd(bcmd, state, history);
+
+  // Source clip muted, new bounced audio track created at index 2.
+  EXPECT_TRUE(tr->timeline_clips[0]->muted);
+  ASSERT_EQ(state.tracks.count(2), 1u);
+  ASSERT_EQ(state.tracks[2]->timeline_clips.size(), 1u);
+  EXPECT_EQ(state.tracks[2]->timeline_clips[0]->clip->type,
+            hibiki::Clip::Type::AUDIO);
+
+  // Undo reverts Bounce in Place cleanly: removes track 2 and unmutes source.
+  hibiki::pb::commands::ProjectCmd undo_cmd;
+  undo_cmd.set_action(hibiki::pb::commands::ProjectCmd::ACTION_UNDO);
+  hibiki::handleProjectCmd(undo_cmd, state, history);
+  EXPECT_FALSE(tr->timeline_clips[0]->muted);
+  EXPECT_EQ(state.tracks.count(2), 0u);
+
+  // Redo reapplies Bounce in Place cleanly.
+  hibiki::pb::commands::ProjectCmd redo_cmd;
+  redo_cmd.set_action(hibiki::pb::commands::ProjectCmd::ACTION_REDO);
+  hibiki::handleProjectCmd(redo_cmd, state, history);
+  EXPECT_TRUE(tr->timeline_clips[0]->muted);
+  ASSERT_EQ(state.tracks.count(2), 1u);
+  ASSERT_EQ(state.tracks[2]->timeline_clips.size(), 1u);
+}
+
+TEST_F(CommandsTest, ExportStemsCommand) {
+  auto* t1 = hibiki::GetOrCreateTrack(state, 1);
+  t1->name = "Kick";
+  ASSERT_GE(t1->LoadPlugin("builtin://3xosc", 0, 44100.0).index, 0);
+  t1->SetPluginId(0, state.allocEntityId());
+  t1->AddTimelineClip("", 0.0, 120.0, 1.0, 44100.0);
+  hibiki::MidiEvent on{};
+  on.beats = 0.0;
+  on.type = 0x90;
+  on.note = 48;
+  on.velocity = 110;
+  hibiki::MidiEvent off{};
+  off.beats = 0.5;
+  off.type = 0x80;
+  off.note = 48;
+  off.velocity = 0;
+  t1->timeline_clips[0]->clip->midi_events.push_back(on);
+  t1->timeline_clips[0]->clip->midi_events.push_back(off);
+
+  const char* tmp = std::getenv("TEST_TMPDIR");
+  std::string out_dir = tmp ? std::string(tmp) + "/cmd_export_stems"
+                            : "/tmp/hibiki_cmd_export_stems";
+
+  hibiki::pb::commands::ProjectCmd scmd;
+  scmd.set_action(hibiki::pb::commands::ProjectCmd::ACTION_EXPORT_STEMS);
+  scmd.set_path(out_dir);
+  scmd.set_export_float32(true);
+  scmd.set_tail_sec(0.1f);
+  hibiki::handleProjectCmd(scmd, state, history);
+
+  EXPECT_TRUE(std::filesystem::exists(out_dir + "/master.wav"));
+}
+
 }  // namespace hibiki

@@ -26,6 +26,7 @@ cc_library(
         "//engine/core:audio_editor",
         "//engine/core:audio_file",
         "//engine/core:clip",
+        "//engine/core:freeze",
         "//engine/core:history",
         "//engine/core:midi",
         "//engine/core:project",

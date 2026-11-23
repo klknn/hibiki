@@ -10,6 +10,7 @@
 
 #include "absl/log/log.h"
 #include "engine/commands/commands.hpp"
+#include "engine/core/freeze.hpp"
 #include "engine/core/track.hpp"
 #include "engine/ipc/ipc.hpp"
 #include "pb/commands.pb.h"
@@ -352,6 +353,23 @@ void handleProjectCmd(const pb::commands::ProjectCmd& cmd, ProjectState& state,
       std::lock_guard<std::mutex> lock(state.tracks_mutex);
       history.clear();
       sendAck("CLEAR_HISTORY", true);
+      break;
+    }
+    case pb::commands::ProjectCmd::ACTION_EXPORT_STEMS: {
+      std::lock_guard<std::mutex> lock(state.tracks_mutex);
+      StemExportOptions sopts;
+      sopts.output_dir = cmd.path();
+      sopts.float32 = cmd.export_float32();
+      sopts.tail_sec = cmd.tail_sec();
+      auto res = ExportStems(state, sopts);
+      if (res.ok()) {
+        sendBounceFinished(res->master_wav_path, true);
+        sendAck("EXPORT_STEMS", true);
+      } else {
+        LOG(ERROR) << "ExportStems failed: " << res.status().message();
+        sendBounceFinished(cmd.path(), false);
+        sendAck("EXPORT_STEMS", false);
+      }
       break;
     }
     default:

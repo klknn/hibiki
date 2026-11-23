@@ -361,5 +361,69 @@ TEST(FreezeTest, FreezeAutoTailDetectionAndProjectSerializationRoundTrip) {
             tr->freeze_state.frozen_audio_data.size());
 }
 
+TEST(FreezeTest, BatchStemExportPhaseAlignedSumMatchesMaster) {
+  ProjectState state;
+  state.bpm = 120.0;
+  state.sample_rate = 44100.0;
+  state.master_volume = 0.85f;
+
+  // Track 1: Sylph playing C4
+  Track* t1 = GetOrCreateTrack(state, 1);
+  t1->name = "Lead";
+  t1->volume = 0.7f;
+  t1->pan = -0.3f;
+  ASSERT_GE(t1->LoadPlugin("builtin://sylph", 0, 44100.0).index, 0);
+  t1->SetPluginId(0, state.allocEntityId());
+  addMidiNoteClip(t1, 0.0, 2.0, 60, 0.0, 1.0);
+
+  // Track 2: 3xOsc playing G4
+  Track* t2 = GetOrCreateTrack(state, 2);
+  t2->name = "Bass";
+  t2->volume = 0.6f;
+  t2->pan = 0.4f;
+  ASSERT_GE(t2->LoadPlugin("builtin://3xosc", 0, 44100.0).index, 0);
+  t2->SetPluginId(0, state.allocEntityId());
+  addMidiNoteClip(t2, 0.0, 2.0, 67, 0.25, 1.25);
+
+  StemExportOptions sopts;
+  sopts.output_dir = getTestTempDir("stem_export_phase_test");
+  sopts.float32 = true;
+  sopts.tail_sec = 0.25f;
+  sopts.duration_sec = 1.0;
+
+  auto res_or = ExportStems(state, sopts);
+  ASSERT_TRUE(res_or.ok()) << res_or.status().message();
+  const auto& res = *res_or;
+
+  EXPECT_TRUE(std::filesystem::exists(res.master_wav_path));
+  ASSERT_EQ(res.track_stems.size(), 2u);
+
+  std::vector<float> master_data;
+  int master_ch = 0;
+  double master_dur = 0.0;
+  ASSERT_TRUE(
+      LoadWav(res.master_wav_path, master_data, master_ch, master_dur).ok());
+  EXPECT_EQ(master_ch, 2);
+  EXPECT_GT(computeRmsLevel(master_data), 0.01);
+
+  std::vector<float> sum_stems(master_data.size(), 0.0f);
+  for (const auto& [tidx, stem_path] : res.track_stems) {
+    EXPECT_TRUE(std::filesystem::exists(stem_path));
+    std::vector<float> stem_data;
+    int ch = 0;
+    double dur = 0.0;
+    ASSERT_TRUE(LoadWav(stem_path, stem_data, ch, dur).ok());
+    EXPECT_EQ(ch, 2);
+    ASSERT_EQ(stem_data.size(), master_data.size());
+    EXPECT_GT(computeRmsLevel(stem_data), 0.005);
+    for (size_t i = 0; i < sum_stems.size(); ++i) {
+      sum_stems[i] += stem_data[i];
+    }
+  }
+
+  double rms_err = computeRmsError(master_data, sum_stems);
+  EXPECT_LT(rms_err, 1e-5) << "sum(stems) vs Master RMS error: " << rms_err;
+}
+
 }  // namespace
 }  // namespace hibiki

@@ -10,6 +10,7 @@
 #include "engine/commands/commands.hpp"
 #include "engine/core/audio_file.hpp"
 #include "engine/core/clip.hpp"
+#include "engine/core/freeze.hpp"
 #include "engine/core/midi.hpp"
 #include "engine/core/project.hpp"
 #include "engine/core/track.hpp"
@@ -700,8 +701,14 @@ void handleTrackCmd(const pb::commands::TrackCmd& cmd, ProjectState& state,
         bounce_end = clip_start + clip_duration + tail_sec;
         bpm = state.bpm;
         sr = state.sample_rate;
-        bounce_path = "/tmp/hibiki_bounce_" + std::to_string(tidx) + "_" +
-                      std::to_string(cidx) + ".wav";
+        std::string bounce_dir =
+            !cmd.cache_dir().empty() ? cmd.cache_dir() : "/tmp";
+        std::error_code dir_ec;
+        std::filesystem::create_directories(bounce_dir, dir_ec);
+        bounce_path = (std::filesystem::path(bounce_dir) /
+                       ("hibiki_bounce_" + std::to_string(tidx) + "_" +
+                        std::to_string(cidx) + ".wav"))
+                          .string();
         snapshot = CaptureProjectState(state);
 
         // Deep-copy timeline clips to preserve MIDI events and audio data
@@ -1349,6 +1356,152 @@ void handleTrackCmd(const pb::commands::TrackCmd& cmd, ProjectState& state,
       }
       commitClipDiff(state, tidx, cidx);
       sendAck("SET_CLIP_WARP", true);
+      break;
+    }
+    case pb::commands::TrackCmd::ACTION_FREEZE_TRACK: {
+      std::lock_guard<std::mutex> lock(state.tracks_mutex);
+      FreezeOptions fopts;
+      if (!cmd.cache_dir().empty()) {
+        fopts.cache_dir = cmd.cache_dir();
+      }
+      if (cmd.bounce_tail_sec() > 0.0f) {
+        fopts.tail_sec = cmd.bounce_tail_sec();
+        fopts.auto_tail_detect = false;
+      }
+      auto status = FreezeTrack(state, tidx, fopts);
+      if (status.ok()) {
+        commitTrackDiff(state, tidx);
+        sendAck("FREEZE_TRACK", true);
+      } else {
+        LOG(ERROR) << "FreezeTrack failed: " << status.message();
+        sendAck("FREEZE_TRACK", false);
+      }
+      break;
+    }
+    case pb::commands::TrackCmd::ACTION_UNFREEZE_TRACK: {
+      std::lock_guard<std::mutex> lock(state.tracks_mutex);
+      auto status = UnfreezeTrack(state, tidx);
+      if (status.ok()) {
+        commitTrackDiff(state, tidx);
+        sendAck("UNFREEZE_TRACK", true);
+      } else {
+        LOG(ERROR) << "UnfreezeTrack failed: " << status.message();
+        sendAck("UNFREEZE_TRACK", false);
+      }
+      break;
+    }
+    case pb::commands::TrackCmd::ACTION_BOUNCE_TRACK_IN_PLACE: {
+      std::lock_guard<std::mutex> lock(state.tracks_mutex);
+      auto it = state.tracks.find(tidx);
+      if (it == state.tracks.end() || !it->second) {
+        sendAck("BOUNCE_TRACK_IN_PLACE", false);
+        break;
+      }
+      Track* src_track = it->second.get();
+      if (src_track->timeline_clips.empty()) {
+        sendAck("BOUNCE_TRACK_IN_PLACE", false);
+        break;
+      }
+
+      // Render track stem via FreezeTrack into cache dir, then unfreeze source
+      // track so its original state stays intact while creating an undoable
+      // bounced audio track on the timeline.
+      const bool was_frozen = src_track->freeze_state.is_frozen;
+      std::string wav_path;
+      if (was_frozen && !src_track->freeze_state.frozen_wav_path.empty()) {
+        wav_path = src_track->freeze_state.frozen_wav_path;
+      } else {
+        FreezeOptions fopts;
+        if (!cmd.cache_dir().empty()) {
+          fopts.cache_dir = cmd.cache_dir();
+        }
+        if (cmd.bounce_tail_sec() > 0.0f) {
+          fopts.tail_sec = cmd.bounce_tail_sec();
+          fopts.auto_tail_detect = false;
+        }
+        auto fst = FreezeTrack(state, tidx, fopts);
+        if (!fst.ok()) {
+          LOG(ERROR) << "BounceTrackInPlace render failed: " << fst.message();
+          sendAck("BOUNCE_TRACK_IN_PLACE", false);
+          break;
+        }
+        wav_path = src_track->freeze_state.frozen_wav_path;
+        (void)UnfreezeTrack(state, tidx);
+      }
+
+      auto clip_result = LoadClip(wav_path, false, state.sample_rate.load());
+      if (!clip_result.ok()) {
+        LOG(ERROR) << "BounceTrackInPlace failed to load WAV: "
+                   << clip_result.status().message();
+        sendAck("BOUNCE_TRACK_IN_PLACE", false);
+        break;
+      }
+
+      pb::history::UndoTransaction tx;
+      tx.set_label("Bounce Track In Place");
+      tx.set_timestamp_ms(currentTimestampMs());
+
+      // Mute all active source clips on the original track (undoable).
+      pb::notifications::StateDiff diff;
+      for (int cidx = 0;
+           cidx < static_cast<int>(src_track->timeline_clips.size()); ++cidx) {
+        auto& tc = src_track->timeline_clips[cidx];
+        if (!tc || tc->muted) continue;
+        if (tc->clip_id == 0) tc->clip_id = state.allocEntityId();
+        auto old_s = captureTimelineClipTransformState(
+            tidx, src_track->track_id, cidx, *tc);
+        tc->muted = true;
+        auto new_s = captureTimelineClipTransformState(
+            tidx, src_track->track_id, cidx, *tc);
+        auto* mop = tx.add_ops()->mutable_clip_transform();
+        mop->set_clip_id(tc->clip_id);
+        *mop->mutable_old_state() = std::move(old_s);
+        *mop->mutable_new_state() = std::move(new_s);
+
+        auto* cd = diff.add_clip_diffs();
+        cd->set_track_id(src_track->track_id);
+        cd->set_track_index(static_cast<uint32_t>(tidx));
+        cd->set_clip_id(tc->clip_id);
+        cd->set_clip_index(static_cast<uint32_t>(cidx));
+        cd->set_removed(false);
+        *cd->mutable_clip() = BuildTimelineClipProto(cidx, *tc);
+      }
+
+      // Create new audio track containing the bounced audio clip.
+      int new_tidx = 0;
+      for (const auto& [idx, t] : state.tracks) {
+        new_tidx = std::max(new_tidx, idx + 1);
+      }
+      auto* new_track = GetOrCreateTrack(state, new_tidx);
+      new_track->name = src_track->name + " (Bounced)";
+      new_track->volume = src_track->volume;
+      new_track->pan = src_track->pan;
+
+      auto new_tc = std::make_unique<TimelineClip>();
+      new_tc->clip_id = state.allocEntityId();
+      new_tc->clip = std::make_unique<Clip>(std::move(*clip_result));
+      new_tc->start_time_sec = 0.0;
+      new_tc->duration_sec = new_tc->clip->duration_sec;
+      new_track->timeline_clips.push_back(std::move(new_tc));
+
+      auto* trk_op = tx.add_ops()->mutable_track_entity();
+      trk_op->set_track_index(static_cast<uint32_t>(new_tidx));
+      trk_op->set_track_id(new_track->track_id);
+      trk_op->set_existed_before(false);
+      trk_op->set_exists_after(true);
+      trk_op->set_lane_index(-1);
+      *trk_op->mutable_new_track() = BuildTrackProto(new_tidx, *new_track);
+      history.pushTransaction(std::move(tx));
+
+      auto* new_td = diff.add_track_diffs();
+      new_td->set_track_id(new_track->track_id);
+      new_td->set_track_index(static_cast<uint32_t>(new_tidx));
+      new_td->set_removed(false);
+      *new_td->mutable_track() = BuildTrackProto(new_tidx, *new_track);
+      commitStateDiff(state, std::move(diff));
+
+      sendTrackInfo(new_tidx, new_track->name);
+      sendAck("BOUNCE_TRACK_IN_PLACE", true);
       break;
     }
     default:

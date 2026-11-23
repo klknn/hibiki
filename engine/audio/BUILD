@@ -1,4 +1,4 @@
-load("@rules_cc//cc:defs.bzl", "cc_library")
+load("@rules_cc//cc:defs.bzl", "cc_library", "cc_test")
 load("//tools/d_rules:defs.bzl", "d_library", "d_test")
 
 package(default_visibility = ["//visibility:public"])
@@ -12,6 +12,42 @@ d_library(
 d_test(
     name = "ring_buffer_d_test",
     srcs = ["ring_buffer.d"],
+)
+
+d_library(
+    name = "disk_streamer_d",
+    srcs = ["disk_streamer.d"],
+    betterc = True,
+    deps = [
+        ":ring_buffer_d",
+        "//engine/core:audio_file_d",
+    ],
+)
+
+d_test(
+    name = "disk_streamer_d_test",
+    srcs = ["disk_streamer.d"],
+    deps = [
+        ":ring_buffer_d",
+        "//engine/core:audio_file_d",
+    ],
+)
+
+cc_library(
+    name = "disk_streamer",
+    hdrs = ["disk_streamer.hpp"],
+    deps = [":disk_streamer_d"],
+)
+
+cc_test(
+    name = "disk_streamer_test",
+    size = "small",
+    srcs = ["disk_streamer_test.cpp"],
+    linkstatic = True,
+    deps = [
+        ":disk_streamer",
+        "@googletest//:gtest_main",
+    ],
 )
 
 d_library(
@@ -36,12 +72,14 @@ d_test(
 d_test(
     name = "rt_safety_betterc_test",
     srcs = [
+        "disk_streamer.d",
         "graph.d",
         "ring_buffer.d",
     ],
     betterc = True,
     deps = [
         "//engine:playback_mixer_d",
+        "//engine/core:audio_file_d",
         "//engine/core:math_d",
     ],
 )

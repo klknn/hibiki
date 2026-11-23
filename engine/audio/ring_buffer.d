@@ -38,6 +38,12 @@ struct AudioRingBuffer {
     atomicStore!(MemoryOrder.rel)(writePtr_, 0);
   }
 
+  /// Resets read/write pointers to empty without freeing backing storage.
+  void reset() @nogc nothrow @trusted {
+    atomicStore!(MemoryOrder.rel)(readPtr_, 0);
+    atomicStore!(MemoryOrder.rel)(writePtr_, 0);
+  }
+
   /// Returns the total capacity in samples.
   size_t capacity() const @nogc nothrow pure @safe {
     return capacity_;
@@ -224,6 +230,12 @@ struct SpscQueue(T) {
       buffer_ = null;
     }
     capacity_ = 0;
+    atomicStore!(MemoryOrder.rel)(readPtr_, 0);
+    atomicStore!(MemoryOrder.rel)(writePtr_, 0);
+  }
+
+  /// Resets read/write pointers to empty without freeing backing storage.
+  void reset() @nogc nothrow @trusted {
     atomicStore!(MemoryOrder.rel)(readPtr_, 0);
     atomicStore!(MemoryOrder.rel)(writePtr_, 0);
   }

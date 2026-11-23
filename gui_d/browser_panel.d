@@ -120,6 +120,8 @@ immutable BrowserEntry[] DEFAULT_BROWSER_ENTRIES = [
       "builtin://chroma", false),
   BrowserEntry(BrowserCategory.PLUGINS, "Effects",
       "FX: ChronoCut (Time Glitch)", "builtin://chronocut", false),
+  BrowserEntry(BrowserCategory.PLUGINS, "Effects",
+      "FX: AetherVerb (Hybrid Reverb)", "builtin://aetherverb", false),
   BrowserEntry(BrowserCategory.PLUGINS, "Effects", "FX: Aux Bus", "builtin://aux",
       false),
 ];

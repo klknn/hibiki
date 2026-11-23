@@ -1,6 +1,7 @@
 module engine.effects.effects_d_test;
 
 import core.math : fabs;
+import engine.effects.builtin_aetherverb;
 import engine.effects.builtin_aux;
 import engine.effects.builtin_bitcrusher;
 import engine.effects.builtin_chorus;
@@ -296,4 +297,11 @@ import engine.effects.builtin_vocodey;
       48000.0, 120.0, 0.0, null, 0);
   assert(fabs(tr_out_l[0] - tr_in[0]) < 1e-4f);
   d_chronocut_destroy(cc);
+
+  // 21. AetherVerb
+  auto av = d_aetherverb_create(48000.0);
+  assert(av !is null);
+  d_aetherverb_process(av, tr_in.ptr, tr_in.ptr, tr_out_l.ptr, tr_out_r.ptr, 16, 48000.0,
+      120.0);
+  d_aetherverb_destroy(av);
 }

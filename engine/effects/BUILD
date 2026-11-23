@@ -4,6 +4,23 @@ load("//tools/d_rules:defs.bzl", "d_library", "d_test")
 package(default_visibility = ["//visibility:public"])
 
 d_library(
+    name = "builtin_aetherverb_d",
+    srcs = ["builtin_aetherverb.d"],
+    betterc = True,
+    deps = ["//engine/core:math_d"],
+)
+
+cc_library(
+    name = "builtin_aetherverb",
+    srcs = ["builtin_aetherverb.cpp"],
+    hdrs = ["builtin_aetherverb.hpp"],
+    deps = [
+        ":builtin_aetherverb_d",
+        "//engine/plugin:iplugin",
+    ],
+)
+
+d_library(
     name = "builtin_aux_d",
     srcs = ["builtin_aux.d"],
     betterc = True,
@@ -402,6 +419,7 @@ cc_library(
     srcs = ["registry.cpp"],
     hdrs = ["registry.hpp"],
     deps = [
+        ":builtin_aetherverb",
         ":builtin_aux",
         ":builtin_bitcrusher",
         ":builtin_chorus",
@@ -431,6 +449,7 @@ cc_library(
 cc_library(
     name = "effects",
     deps = [
+        ":builtin_aetherverb",
         ":builtin_aux",
         ":builtin_bitcrusher",
         ":builtin_chorus",
@@ -453,6 +472,16 @@ cc_library(
         ":builtin_trim",
         ":builtin_velofilter",
         ":builtin_vocodey",
+    ],
+)
+
+cc_test(
+    name = "builtin_aetherverb_test",
+    srcs = ["builtin_aetherverb_test.cpp"],
+    linkstatic = True,
+    deps = [
+        ":builtin_aetherverb",
+        "@googletest//:gtest_main",
     ],
 )
 
@@ -677,6 +706,7 @@ d_test(
     name = "effects_d_test",
     srcs = ["effects_d_test.d"],
     deps = [
+        ":builtin_aetherverb_d",
         ":builtin_aux_d",
         ":builtin_bitcrusher_d",
         ":builtin_chorus_d",

@@ -1,5 +1,6 @@
 #include "engine/effects/registry.hpp"
 
+#include "engine/effects/builtin_aetherverb.hpp"
 #include "engine/effects/builtin_aux.hpp"
 #include "engine/effects/builtin_bitcrusher.hpp"
 #include "engine/effects/builtin_chorus.hpp"
@@ -28,6 +29,8 @@ namespace hibiki {
 std::unique_ptr<IPlugin> createBuiltinEffect(const std::string& path) {
   if (path == BuiltinAux::kPath) {
     return std::make_unique<BuiltinAux>();
+  } else if (path == BuiltinAetherVerb::kPath) {
+    return std::make_unique<BuiltinAetherVerb>();
   } else if (path == BuiltinEq::kPath) {
     return std::make_unique<BuiltinEq>();
   } else if (path == BuiltinCompressor::kPath) {

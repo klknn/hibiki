@@ -253,6 +253,7 @@ cc_library(
         "//engine:builtin_registry",
         "//engine/audio:sound",
         "//engine/ipc",
+        "//engine/midi_fx",
         "//engine/plugin:plugin_proxy",
         "//engine/vst3:vst3_host",
         "//pb:commands_cc_proto",

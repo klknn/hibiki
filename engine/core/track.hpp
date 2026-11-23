@@ -14,6 +14,7 @@
 #include "engine/core/modulator.hpp"
 #include "engine/core/param_smoother.hpp"
 #include "engine/core/time_stretch.hpp"
+#include "engine/midi_fx/imidi_effect.hpp"
 #include "engine/plugin/iplugin.hpp"
 #include "engine/plugin/plugin_proxy.hpp"
 #include "engine/vst3/vst3_host.hpp"
@@ -241,6 +242,13 @@ class Track {
   // MIDI-to-FX routing: per-plugin MIDI source track index (absent/-1 = own
   // track)
   std::map<int, int> plugin_midi_source;  // key = plugin_index
+  // Pre-generator native MIDI effects chain (v2.1 Phase 1)
+  struct MidiEffectSlot {
+    std::unique_ptr<IMidiEffect> effect;
+    uint64_t effect_id = 0;
+    bool bypassed = false;
+  };
+  std::vector<MidiEffectSlot> midi_effects;
   // Per-block collected/processed MIDI events (populated in Pass 0 for
   // instruments & MIDI-to-FX)
   std::vector<MidiNoteEvent> rt_block_midi_events;

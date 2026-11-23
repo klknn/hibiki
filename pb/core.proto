@@ -205,6 +205,17 @@ message FreezeState {
   double duration_sec = 6;
 }
 
+// A native pre-generator MIDI effect slot on a track (v2.1 Phase 1).
+message MidiEffectState {
+  uint32 index = 1;
+  string path = 2;  // e.g. "midi://arp", "midi://scale", "midi://chord",
+                    // "midi://velocity"
+  string name = 3;
+  bool bypassed = 4;
+  repeated ParamInfo params = 5;
+  uint64 effect_id = 6;
+}
+
 // A mixer/instrument track containing everything.
 message Track {
   uint32 track_index = 1;
@@ -238,6 +249,7 @@ message Track {
   repeated float plugin_mix = 27;
   uint64 track_id = 28;           // Stable monotonically allocated track ID
   FreezeState freeze_state = 29;  // Reversible track freeze state (Phase 6)
+  repeated MidiEffectState midi_effects = 30;  // Pre-generator MIDI FX chain
 }
 
 // Transport state enum. Prefer enum over bool `is_playing`

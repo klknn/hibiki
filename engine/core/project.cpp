@@ -449,6 +449,28 @@ hibiki::pb::core::Track BuildTrackProto(int idx, const Track& track) {
       }
     }
   }
+  for (size_t mi = 0; mi < track.midi_effects.size(); ++mi) {
+    const auto& slot = track.midi_effects[mi];
+    if (!slot.effect) continue;
+    auto* ms = ts.add_midi_effects();
+    ms->set_index(static_cast<uint32_t>(mi));
+    ms->set_path(slot.effect->getPath());
+    ms->set_name(slot.effect->getName());
+    ms->set_bypassed(slot.bypassed);
+    ms->set_effect_id(slot.effect_id);
+    const int nparams = slot.effect->getParameterCount();
+    for (int p = 0; p < nparams; ++p) {
+      VstParamInfo info;
+      if (slot.effect->getParameterInfo(p, info)) {
+        auto* param = ms->add_params();
+        param->set_id(info.id);
+        param->set_name(info.name);
+        param->set_default_value(static_cast<float>(info.defaultValue));
+        param->set_current_value(
+            static_cast<float>(slot.effect->getParameterValue(info.id)));
+      }
+    }
+  }
   return ts;
 }
 
@@ -1026,6 +1048,25 @@ void RestoreTrackFromProto(ProjectState& state,
                                  track_data.plugins(pi), bp_set.count(pi) > 0,
                                  mix, /*replace_existing=*/false);
   }
+  track->midi_effects.clear();
+  for (const auto& mf_data : track_data.midi_effects()) {
+    auto fx = CreateBuiltinMidiEffect(mf_data.path());
+    if (!fx) continue;
+    for (const auto& pm : mf_data.params()) {
+      fx->setParameterValue(pm.id(), pm.current_value());
+    }
+    uint64_t eid = mf_data.effect_id();
+    if (eid == 0) {
+      eid = state.allocEntityId();
+    } else {
+      state.advanceEntityIdWatermark(eid);
+    }
+    Track::MidiEffectSlot slot;
+    slot.effect = std::move(fx);
+    slot.effect_id = eid;
+    slot.bypassed = mf_data.bypassed();
+    track->midi_effects.push_back(std::move(slot));
+  }
   double sr = state.sample_rate.load();
   if (std::isnan(sr) || sr <= 0.0) sr = 44100.0;
   for (const auto& slot_data : track_data.session_slots()) {
@@ -1173,6 +1214,26 @@ static void LoadTracksFromProto(ProjectState& state,
           }
         }
       }
+    }
+
+    track->midi_effects.clear();
+    for (const auto& mf_data : track_data.midi_effects()) {
+      auto fx = CreateBuiltinMidiEffect(mf_data.path());
+      if (!fx) continue;
+      for (const auto& pm : mf_data.params()) {
+        fx->setParameterValue(pm.id(), pm.current_value());
+      }
+      uint64_t eid = mf_data.effect_id();
+      if (eid == 0) {
+        eid = state.allocEntityId();
+      } else {
+        state.advanceEntityIdWatermark(eid);
+      }
+      Track::MidiEffectSlot slot;
+      slot.effect = std::move(fx);
+      slot.effect_id = eid;
+      slot.bypassed = mf_data.bypassed();
+      track->midi_effects.push_back(std::move(slot));
     }
 
     for (const auto& slot_data : track_data.session_slots()) {
@@ -3293,6 +3354,16 @@ void RenderProjectAudioBlock(ProjectState& state, HostProcessContext& context,
     if (master_pitch_shift != 0 && !is_drum_inst) {
       for (auto& ev : block_events) {
         ev.pitch = std::clamp(ev.pitch + master_pitch_shift, 0, 127);
+      }
+    }
+    // Run native pre-generator MIDI effects chain (feeds both slot-0
+    // instruments and MIDI-to-FX insert effects).
+    if (!track->midi_effects.empty()) {
+      for (auto& slot : track->midi_effects) {
+        if (!slot.effect || slot.bypassed) continue;
+        ws.allEvents.clear();
+        slot.effect->processMidi(block_events, ws.allEvents, context, bs);
+        block_events.swap(ws.allEvents);
       }
     }
   }

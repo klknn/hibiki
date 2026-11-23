@@ -38,6 +38,8 @@ struct TrackPropState {
   @ProtoField(19) ProtoOptional!(float) plugin_mix;
   @ProtoField(20) ProtoOptional!(int) plugin_sidechain_track_index;
   @ProtoField(21) ProtoOptional!(int) plugin_midi_source_track_index;
+  @ProtoField(22) pb.core.MidiEffectState[] midi_effects;
+  @ProtoField(23) bool update_midi_effects = false;
 }
 
 struct SetTrackPropDelta {

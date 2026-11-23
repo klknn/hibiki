@@ -80,7 +80,8 @@ bool hasTrackFieldsInPropState(const pb::history::TrackPropState& prop) {
          prop.has_eq_high() || prop.has_stereo_sep() || prop.has_track_type() ||
          prop.has_output_track_index() || prop.has_group_parent_index() ||
          prop.update_aux_sends() || prop.has_name() ||
-         prop.has_record_armed() || prop.has_plugin_index();
+         prop.has_record_armed() || prop.has_plugin_index() ||
+         prop.update_midi_effects();
 }
 
 absl::Status applyTrackPropState(ProjectState& state, uint32_t track_index,
@@ -179,6 +180,28 @@ absl::Status applyTrackPropState(ProjectState& state, uint32_t track_index,
       } else {
         track->plugin_midi_source[pidx] = prop.plugin_midi_source_track_index();
       }
+    }
+  }
+
+  if (prop.update_midi_effects()) {
+    track->midi_effects.clear();
+    for (const auto& mf_data : prop.midi_effects()) {
+      auto fx = CreateBuiltinMidiEffect(mf_data.path());
+      if (!fx) continue;
+      for (const auto& pm : mf_data.params()) {
+        fx->setParameterValue(pm.id(), pm.current_value());
+      }
+      uint64_t eid = mf_data.effect_id();
+      if (eid == 0) {
+        eid = state.allocEntityId();
+      } else {
+        state.advanceEntityIdWatermark(eid);
+      }
+      Track::MidiEffectSlot slot;
+      slot.effect = std::move(fx);
+      slot.effect_id = eid;
+      slot.bypassed = mf_data.bypassed();
+      track->midi_effects.push_back(std::move(slot));
     }
   }
 

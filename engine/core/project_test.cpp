@@ -3393,4 +3393,98 @@ TEST_F(ProjectTest, VocodeyReceivesCrossTrackMidiSourceAndRoundTrips) {
       << "BuiltinVocodey on Track 0 must receive cross-track MIDI from Track 1";
 }
 
+TEST_F(ProjectTest, MidiEffectsChainRunsBeforeGeneratorAndRoundTrips) {
+  class MidiRecordingInstrument : public hibiki::MockPlugin {
+   public:
+    void process(float** /*inputs*/, float** outputs, int num_samples,
+                 const hibiki::HostProcessContext& /*context*/,
+                 const std::vector<hibiki::MidiNoteEvent>& events,
+                 float** /*sidechain*/ = nullptr) override {
+      for (const auto& ev : events) {
+        if (ev.isNoteOn) recorded_pitches.push_back(ev.pitch);
+      }
+      if (outputs && outputs[0] && outputs[1]) {
+        std::fill_n(outputs[0], num_samples, 0.0f);
+        std::fill_n(outputs[1], num_samples, 0.0f);
+      }
+    }
+    std::vector<int> recorded_pitches;
+  };
+
+  hibiki::ProjectState state;
+  state.bpm = 120.0;
+  state.sample_rate = 48000.0;
+
+  auto* trk = hibiki::GetOrCreateTrack(state, 0);
+  trk->track_id = state.allocEntityId();
+  auto rec = std::make_unique<MidiRecordingInstrument>();
+  auto* rec_ptr = rec.get();
+  trk->plugins.push_back(std::move(rec));
+  trk->plugin_ids.push_back(state.allocEntityId());
+
+  // Add ArpGen -> ScaleLock (C Natural Minor) pre-generator MIDI FX chain
+  auto arp = hibiki::CreateBuiltinMidiEffect("midi://arp");
+  ASSERT_NE(arp, nullptr);
+  arp->setParameterValue(0, 0.0);        // Up
+  arp->setParameterValue(1, 0.0);        // 1 octave
+  arp->setParameterValue(2, 4.0 / 7.0);  // 1/16 rate
+  arp->setParameterValue(3, 0.5);        // 50% gate
+  trk->midi_effects.push_back({std::move(arp), state.allocEntityId(), false});
+
+  auto scale = hibiki::CreateBuiltinMidiEffect("midi://scale");
+  ASSERT_NE(scale, nullptr);
+  scale->setParameterValue(0, 0.0);         // Root C
+  scale->setParameterValue(1, 1.0 / 14.0);  // Natural Minor
+  scale->setParameterValue(2, 0.0);         // Snap
+  trk->midi_effects.push_back({std::move(scale), state.allocEntityId(), false});
+
+  // Verify CaptureProjectState / ApplyProjectState round-trips midi_effects
+  auto snap = hibiki::CaptureProjectState(state);
+  hibiki::ProjectState restored;
+  restored.bpm = 120.0;
+  restored.sample_rate = 48000.0;
+  ASSERT_TRUE(hibiki::ApplyProjectState(restored, snap).ok());
+  ASSERT_EQ(restored.tracks[0]->midi_effects.size(), 2u);
+  EXPECT_EQ(restored.tracks[0]->midi_effects[0].effect->getPath(),
+            "midi://arp");
+  EXPECT_EQ(restored.tracks[0]->midi_effects[1].effect->getPath(),
+            "midi://scale");
+
+  // Hold C-minor triad (C4, Eb4, G4) in a MIDI clip from beat 0 to beat 2
+  auto midi_clip = std::make_unique<hibiki::Clip>();
+  midi_clip->type = hibiki::Clip::Type::MIDI;
+  midi_clip->duration_beats = 4.0;
+  for (uint8_t note : {uint8_t{60}, uint8_t{63}, uint8_t{67}}) {
+    midi_clip->midi_events.push_back({0.0, 0x90, 0, note, 110});
+    midi_clip->midi_events.push_back({2.0, 0x80, 0, note, 0});
+  }
+  auto tc = std::make_unique<hibiki::TimelineClip>();
+  tc->clip = std::move(midi_clip);
+  tc->start_time_sec = 0.0;
+  tc->duration_beats = 4.0;
+  trk->timeline_clips.push_back(std::move(tc));
+
+  const int bs = 1000;
+  hibiki::RenderProjectWorkspace ws;
+  ws.reserve(bs);
+  hibiki::HostProcessContext ctx{};
+  ctx.sampleRate = 48000.0;
+  ctx.tempo = 120.0;
+  hibiki::RenderBlockOptions opts;
+  opts.cur_bpm = 120.0;
+  opts.sample_rate = 48000.0f;
+  opts.cur_playing = true;
+
+  for (int blk = 0; blk < 24; ++blk) {
+    opts.cur_playhead_sec = blk * (bs / 48000.0);
+    hibiki::RenderProjectAudioBlock(state, ctx, ws, bs, opts);
+  }
+
+  ASSERT_EQ(rec_ptr->recorded_pitches.size(), 4u)
+      << "ArpGen -> ScaleLock must expand held C-minor triad into 4 1/16th "
+         "notes over 0.5s at 120 BPM";
+  const std::vector<int> expected = {60, 63, 67, 60};
+  EXPECT_EQ(rec_ptr->recorded_pitches, expected);
+}
+
 }  // namespace hibiki

@@ -2884,4 +2884,78 @@ TEST_F(CommandsTest, PluginListDirectoryExpandsNestedVst3Bundles) {
   fs::remove_all(root, ec);
 }
 
+TEST_F(CommandsTest, MidiFxAddSetParamBypassRemoveAndUndoRedo) {
+  hibiki::GetOrCreateTrack(state, 0);
+  auto sendMidiFx = [&](const hibiki::pb::commands::MidiFxCmd& mcmd) {
+    hibiki::pb::commands::Request req;
+    *req.mutable_midi_fx() = mcmd;
+    std::string bytes;
+    ASSERT_TRUE(req.SerializeToString(&bytes));
+    ASSERT_TRUE(hibiki::dispatchIpcCommand(
+        reinterpret_cast<const uint8_t*>(bytes.data()), bytes.size(), state,
+        history));
+  };
+
+  // 1. Add ArpGen
+  {
+    hibiki::pb::commands::MidiFxCmd cmd;
+    cmd.set_action(hibiki::pb::commands::MidiFxCmd::ACTION_ADD);
+    cmd.mutable_target()->set_track_index(0);
+    cmd.set_path("midi://arp");
+    sendMidiFx(cmd);
+  }
+  ASSERT_EQ(state.tracks[0]->midi_effects.size(), 1u);
+  EXPECT_EQ(state.tracks[0]->midi_effects[0].effect->getPath(), "midi://arp");
+  EXPECT_FALSE(state.tracks[0]->midi_effects[0].bypassed);
+
+  // 2. Set param 1 (Octaves) = 0.75
+  {
+    hibiki::pb::commands::MidiFxCmd cmd;
+    cmd.set_action(hibiki::pb::commands::MidiFxCmd::ACTION_SET_PARAM);
+    cmd.mutable_target()->set_track_index(0);
+    cmd.mutable_target()->set_plugin_index(0);
+    cmd.set_param_id(1);
+    cmd.set_param_value(0.75f);
+    sendMidiFx(cmd);
+  }
+  EXPECT_NEAR(state.tracks[0]->midi_effects[0].effect->getParameterValue(1),
+              0.75, 1e-5);
+
+  // 3. Set bypass = true
+  {
+    hibiki::pb::commands::MidiFxCmd cmd;
+    cmd.set_action(hibiki::pb::commands::MidiFxCmd::ACTION_SET_BYPASS);
+    cmd.mutable_target()->set_track_index(0);
+    cmd.mutable_target()->set_plugin_index(0);
+    cmd.set_flag(true);
+    sendMidiFx(cmd);
+  }
+  EXPECT_TRUE(state.tracks[0]->midi_effects[0].bypassed);
+
+  // 4. Undo bypass -> false; Undo param -> 0.0; Undo add -> empty
+  ASSERT_TRUE(hibiki::undoProjectTransaction(state, history));
+  EXPECT_FALSE(state.tracks[0]->midi_effects[0].bypassed);
+  ASSERT_TRUE(hibiki::undoProjectTransaction(state, history));
+  EXPECT_NEAR(state.tracks[0]->midi_effects[0].effect->getParameterValue(1),
+              0.0, 1e-5);
+  ASSERT_TRUE(hibiki::undoProjectTransaction(state, history));
+  EXPECT_TRUE(state.tracks[0]->midi_effects.empty());
+
+  // 5. Redo add & param, then ACTION_REMOVE
+  ASSERT_TRUE(hibiki::redoProjectTransaction(state, history));
+  ASSERT_EQ(state.tracks[0]->midi_effects.size(), 1u);
+  ASSERT_TRUE(hibiki::redoProjectTransaction(state, history));
+  EXPECT_NEAR(state.tracks[0]->midi_effects[0].effect->getParameterValue(1),
+              0.75, 1e-5);
+
+  {
+    hibiki::pb::commands::MidiFxCmd cmd;
+    cmd.set_action(hibiki::pb::commands::MidiFxCmd::ACTION_REMOVE);
+    cmd.mutable_target()->set_track_index(0);
+    cmd.mutable_target()->set_plugin_index(0);
+    sendMidiFx(cmd);
+  }
+  EXPECT_TRUE(state.tracks[0]->midi_effects.empty());
+}
+
 }  // namespace hibiki

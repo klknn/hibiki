@@ -90,6 +90,9 @@ bool dispatchIpcCommand(const uint8_t* data, size_t size, ProjectState& state,
       emitFullStateSync(state);
       break;
     }
+    case hibiki::pb::commands::Request::kMidiFx:
+      handleMidiFxCmd(request.midi_fx(), state, history);
+      break;
     case hibiki::pb::commands::Request::COMMAND_NOT_SET:
       break;
   }

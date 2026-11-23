@@ -193,6 +193,15 @@ struct FreezeState {
   @ProtoField(6) double duration_sec = 0.0;
 }
 
+struct MidiEffectState {
+  @ProtoField(1) uint index = 0;
+  @ProtoField(2) string path;
+  @ProtoField(3) string name;
+  @ProtoField(4) bool bypassed = false;
+  @ProtoField(5) ParamInfo[] params;
+  @ProtoField(6) ulong effect_id = 0;
+}
+
 struct Track {
   @ProtoField(1) uint track_index = 0;
   @ProtoField(2) string name;
@@ -223,6 +232,7 @@ struct Track {
   @ProtoField(27) float[] plugin_mix;
   @ProtoField(28) ulong track_id = 0;
   @ProtoField(29) FreezeState freeze_state;
+  @ProtoField(30) MidiEffectState[] midi_effects;
 }
 
 struct ChannelPatternData {

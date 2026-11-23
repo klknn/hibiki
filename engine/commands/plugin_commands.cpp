@@ -896,4 +896,107 @@ void handleDrumPadCmd(const pb::commands::DrumPadCmd& cmd,
   }
 }
 
+namespace {
+
+void snapshotTrackMidiEffects(const Track& track,
+                              pb::history::TrackPropState* prop) {
+  prop->set_update_midi_effects(true);
+  prop->clear_midi_effects();
+  for (size_t i = 0; i < track.midi_effects.size(); ++i) {
+    const auto& slot = track.midi_effects[i];
+    if (!slot.effect) continue;
+    auto* ms = prop->add_midi_effects();
+    ms->set_index(static_cast<uint32_t>(i));
+    ms->set_path(slot.effect->getPath());
+    ms->set_name(slot.effect->getName());
+    ms->set_bypassed(slot.bypassed);
+    ms->set_effect_id(slot.effect_id);
+    const int nparams = slot.effect->getParameterCount();
+    for (int p = 0; p < nparams; ++p) {
+      VstParamInfo info;
+      if (slot.effect->getParameterInfo(p, info)) {
+        auto* param = ms->add_params();
+        param->set_id(info.id);
+        param->set_name(info.name);
+        param->set_default_value(static_cast<float>(info.defaultValue));
+        param->set_current_value(
+            static_cast<float>(slot.effect->getParameterValue(info.id)));
+      }
+    }
+  }
+}
+
+}  // namespace
+
+void handleMidiFxCmd(const pb::commands::MidiFxCmd& cmd, ProjectState& state,
+                     HistoryManager& history) {
+  int tidx = cmd.target().track_index();
+  std::lock_guard<std::mutex> lock(state.tracks_mutex);
+  const bool existed_before = state.tracks.count(tidx) > 0;
+  auto* track = GetOrCreateTrack(state, tidx);
+
+  pb::history::UndoTransaction tx;
+  tx.set_timestamp_ms(currentTimestampMs());
+  auto* op = tx.add_ops()->mutable_set_track_prop();
+  op->set_track_index(static_cast<uint32_t>(tidx));
+  op->set_track_id(track->track_id);
+  op->set_track_existed_before(existed_before);
+  snapshotTrackMidiEffects(*track, op->mutable_old_state());
+
+  bool ok = false;
+  switch (cmd.action()) {
+    case pb::commands::MidiFxCmd::ACTION_ADD: {
+      tx.set_label("Add MIDI Effect");
+      auto fx = CreateBuiltinMidiEffect(cmd.path());
+      if (fx) {
+        Track::MidiEffectSlot slot;
+        slot.effect = std::move(fx);
+        slot.effect_id = state.allocEntityId();
+        slot.bypassed = false;
+        track->midi_effects.push_back(std::move(slot));
+        ok = true;
+      }
+      break;
+    }
+    case pb::commands::MidiFxCmd::ACTION_REMOVE: {
+      tx.set_label("Remove MIDI Effect");
+      const int idx = static_cast<int>(cmd.target().plugin_index());
+      if (idx >= 0 && idx < static_cast<int>(track->midi_effects.size())) {
+        track->midi_effects.erase(track->midi_effects.begin() + idx);
+        ok = true;
+      }
+      break;
+    }
+    case pb::commands::MidiFxCmd::ACTION_SET_BYPASS: {
+      tx.set_label("Toggle MIDI Effect Bypass");
+      const int idx = static_cast<int>(cmd.target().plugin_index());
+      if (idx >= 0 && idx < static_cast<int>(track->midi_effects.size())) {
+        track->midi_effects[idx].bypassed = cmd.flag();
+        ok = true;
+      }
+      break;
+    }
+    case pb::commands::MidiFxCmd::ACTION_SET_PARAM: {
+      tx.set_label("Set MIDI Effect Param");
+      const int idx = static_cast<int>(cmd.target().plugin_index());
+      if (idx >= 0 && idx < static_cast<int>(track->midi_effects.size()) &&
+          track->midi_effects[idx].effect) {
+        track->midi_effects[idx].effect->setParameterValue(cmd.param_id(),
+                                                           cmd.param_value());
+        ok = true;
+      }
+      break;
+    }
+    default:
+      break;
+  }
+
+  if (ok) {
+    snapshotTrackMidiEffects(*track, op->mutable_new_state());
+    history.pushTransaction(std::move(tx));
+    commitTrackDiff(state, tidx);
+  }
+  sendAck("MIDI_FX_CMD", ok);
+}
+
 }  // namespace hibiki

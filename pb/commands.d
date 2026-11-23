@@ -371,6 +371,23 @@ struct SequencerCmd {
   @ProtoField(15) pb.core.MidiEvent[] notes;
 }
 
+struct MidiFxCmd {
+  enum Action : int {
+    ACTION_UNSPECIFIED = 0,
+    ACTION_ADD = 1,
+    ACTION_REMOVE = 2,
+    ACTION_SET_BYPASS = 3,
+    ACTION_SET_PARAM = 4,
+  }
+
+  @ProtoField(1) Action action = Action.ACTION_UNSPECIFIED;
+  @ProtoField(2) pb.core.EntityRef target;
+  @ProtoField(3) string path;
+  @ProtoField(4) uint param_id = 0;
+  @ProtoField(5) float param_value = 0.0f;
+  @ProtoField(6) bool flag = false;
+}
+
 struct RequestFullSync {
   @ProtoField(1) ulong last_applied_revision = 0;
 }
@@ -395,4 +412,5 @@ struct Request {
   @ProtoField(56, true, "command") ProtoOptional!(DrumPadCmd) drum_pad;
   @ProtoField(57, true, "command") ProtoOptional!(SequencerCmd) sequencer;
   @ProtoField(58, true, "command") ProtoOptional!(RequestFullSync) request_full_sync;
+  @ProtoField(59, true, "command") ProtoOptional!(MidiFxCmd) midi_fx;
 }

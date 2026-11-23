@@ -398,6 +398,23 @@ message SequencerCmd {
   repeated hibiki.pb.core.MidiEvent notes = 15;
 }
 
+// Native pre-generator MIDI effect commands (v2.1 Phase 1).
+message MidiFxCmd {
+  enum Action {
+    ACTION_UNSPECIFIED = 0;
+    ACTION_ADD = 1;
+    ACTION_REMOVE = 2;
+    ACTION_SET_BYPASS = 3;
+    ACTION_SET_PARAM = 4;
+  }
+  Action action = 1;
+  hibiki.pb.core.EntityRef target = 2;  // track_index + plugin_index (slot)
+  string path = 3;                      // e.g. "midi://arp"
+  uint32 param_id = 4;
+  float param_value = 5;
+  bool flag = 6;  // bypassed state for ACTION_SET_BYPASS
+}
+
 // Request a full StateSync snapshot from the engine (e.g. on initial connect
 // or when the client detects a revision gap).
 message RequestFullSync {
@@ -429,5 +446,6 @@ message Request {
     DrumPadCmd drum_pad = 56;
     SequencerCmd sequencer = 57;
     RequestFullSync request_full_sync = 58;
+    MidiFxCmd midi_fx = 59;
   }
 }

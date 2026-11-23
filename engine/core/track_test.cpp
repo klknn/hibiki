@@ -111,4 +111,39 @@ TEST(TrackTest, GroupParentIndex_StaysStable) {
   EXPECT_EQ(child_track.group_parent_index, -1);
 }
 
+TEST(TrackTest, InsertInstrumentShiftsPluginMetadataKeys) {
+  g_ipc_enabled = false;
+  Track track(0);
+
+  // Load an effect at index 0 and attach bypass/mix/sidechain/modulation.
+  auto fx_res = track.LoadPlugin("builtin://compressor", 0, 44100.0);
+  ASSERT_EQ(fx_res.index, 0);
+  track.plugin_bypass[0] = true;
+  track.plugin_mix[0] = 0.35f;
+  track.plugin_sidechain[0] = {2};
+  track.modulations[0].slots[0].assigned = true;
+  track.modulations[0].slots[0].param_id = 7;
+  track.modulations[0].slots[0].plugin_idx = 0;
+
+  // Insert an instrument; it is placed at index 0, shifting the effect to 1.
+  auto inst_res = track.LoadPlugin("builtin://3xosc", 0, 44100.0);
+  ASSERT_EQ(inst_res.index, 0);
+  ASSERT_EQ(track.plugins.size(), 2u);
+  EXPECT_TRUE(track.plugins[0]->isInstrument());
+  EXPECT_FALSE(track.plugins[1]->isInstrument());
+
+  // Metadata for the shifted effect must move from key 0 -> key 1.
+  EXPECT_EQ(track.plugin_bypass.count(0), 0u);
+  EXPECT_TRUE(track.plugin_bypass.count(1) && track.plugin_bypass[1]);
+  EXPECT_FLOAT_EQ(track.GetPluginMix(0), 1.0f);
+  EXPECT_FLOAT_EQ(track.GetPluginMix(1), 0.35f);
+  EXPECT_EQ(track.plugin_sidechain.count(0), 0u);
+  ASSERT_EQ(track.plugin_sidechain.count(1), 1u);
+  EXPECT_EQ(track.plugin_sidechain[1].source_track_index, 2);
+  EXPECT_EQ(track.modulations.count(0), 0u);
+  ASSERT_EQ(track.modulations.count(1), 1u);
+  EXPECT_TRUE(track.modulations[1].slots[0].assigned);
+  EXPECT_EQ(track.modulations[1].slots[0].plugin_idx, 1);
+}
+
 }  // namespace hibiki

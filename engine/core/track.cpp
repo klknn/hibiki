@@ -87,9 +87,28 @@ Track::LoadResult Track::InsertLoadedPlugin(std::unique_ptr<IPlugin> plugin) {
     displaced = std::move(plugins[target_idx]);
     plugins[target_idx] = std::move(plugin);
   } else if (is_instrument) {
-    // New instrument, insert at 0
+    // New instrument, insert at 0 and shift existing plugin-index-keyed maps
     plugins.insert(plugins.begin(), std::move(plugin));
     target_idx = 0;
+
+    std::map<int, bool> new_bypass;
+    for (auto& [idx, val] : plugin_bypass) new_bypass[idx + 1] = val;
+    plugin_bypass = std::move(new_bypass);
+
+    std::map<int, float> new_mix;
+    for (auto& [idx, val] : plugin_mix) new_mix[idx + 1] = val;
+    plugin_mix = std::move(new_mix);
+
+    std::map<int, SidechainRoute> new_sc;
+    for (auto& [idx, val] : plugin_sidechain) new_sc[idx + 1] = val;
+    plugin_sidechain = std::move(new_sc);
+
+    std::map<int, PluginModulation> new_mods;
+    for (auto& [idx, val] : modulations) {
+      for (auto& slot : val.slots) slot.plugin_idx = idx + 1;
+      new_mods[idx + 1] = std::move(val);
+    }
+    modulations = std::move(new_mods);
   } else {
     // Effect, append
     target_idx = (int)plugins.size();
@@ -255,6 +274,17 @@ std::unique_ptr<IPlugin> Track::RemovePlugin(size_t pidx) {
       new_sc[idx - 1] = val;
   }
   plugin_sidechain = std::move(new_sc);
+
+  std::map<int, PluginModulation> new_mods;
+  for (auto& [idx, val] : modulations) {
+    if (idx < ipidx) {
+      new_mods[idx] = std::move(val);
+    } else if (idx > ipidx) {
+      for (auto& slot : val.slots) slot.plugin_idx = idx - 1;
+      new_mods[idx - 1] = std::move(val);
+    }
+  }
+  modulations = std::move(new_mods);
   return removed;
 }
 
@@ -295,6 +325,14 @@ void Track::ReorderPlugin(int from_index, int to_index) {
   std::map<int, SidechainRoute> new_sidechain;
   for (auto& [idx, val] : plugin_sidechain) new_sidechain[remap(idx)] = val;
   plugin_sidechain = std::move(new_sidechain);
+
+  std::map<int, PluginModulation> new_mods;
+  for (auto& [idx, val] : modulations) {
+    int mapped = remap(idx);
+    for (auto& slot : val.slots) slot.plugin_idx = mapped;
+    new_mods[mapped] = std::move(val);
+  }
+  modulations = std::move(new_mods);
 }
 
 std::unique_ptr<Clip> Track::PrepareTimelineClip(const std::string& path,

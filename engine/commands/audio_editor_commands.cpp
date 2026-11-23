@@ -1,4 +1,5 @@
 #include <filesystem>
+#include <mutex>
 
 #include "absl/log/log.h"
 #include "engine/commands/commands.hpp"
@@ -110,6 +111,7 @@ void handleAudioEditorCmd(const pb::commands::AudioEditorCmd& cmd,
       // Load the temp file as clip via the existing track pipeline
       int track_idx = cmd.track_index();
       int clip_idx = cmd.clip_index();
+      std::lock_guard<std::mutex> lock(state.tracks_mutex);
       auto it = state.tracks.find(track_idx);
       if (it != state.tracks.end() && it->second) {
         auto& track = it->second;

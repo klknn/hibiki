@@ -102,14 +102,7 @@ void handleProjectCmd(const pb::commands::ProjectCmd& cmd, ProjectState& state,
     }
     case pb::commands::ProjectCmd::ACTION_UNDO: {
       std::lock_guard<std::mutex> lock(state.tracks_mutex);
-      std::vector<uint8_t> current = CaptureProjectState(state);
-      std::vector<uint8_t> prev;
-      if (history.undo(current, prev)) {
-        if (auto status = ApplyProjectState(state, prev); !status.ok()) {
-          LOG(WARNING) << "Undo failed: " << status.message();
-          sendAck("UNDO", false);
-          break;
-        }
+      if (undoProjectTransaction(state, history)) {
         state.bumpRevision();
         SyncProjectToGui(state);
         sendAck("UNDO", true);
@@ -120,14 +113,7 @@ void handleProjectCmd(const pb::commands::ProjectCmd& cmd, ProjectState& state,
     }
     case pb::commands::ProjectCmd::ACTION_REDO: {
       std::lock_guard<std::mutex> lock(state.tracks_mutex);
-      std::vector<uint8_t> current = CaptureProjectState(state);
-      std::vector<uint8_t> next;
-      if (history.redo(current, next)) {
-        if (auto status = ApplyProjectState(state, next); !status.ok()) {
-          LOG(WARNING) << "Redo failed: " << status.message();
-          sendAck("REDO", false);
-          break;
-        }
+      if (redoProjectTransaction(state, history)) {
         state.bumpRevision();
         SyncProjectToGui(state);
         sendAck("REDO", true);
@@ -146,7 +132,18 @@ void handleProjectCmd(const pb::commands::ProjectCmd& cmd, ProjectState& state,
       double new_bpm = cmd.bpm();
       if (new_bpm > 0 && !std::isnan(old_bpm) && old_bpm > 0 &&
           old_bpm != new_bpm) {
-        history.pushState(CaptureProjectState(state));
+        pb::history::UndoTransaction tx;
+        tx.set_label("Set BPM");
+        tx.set_timestamp_ms(currentTimestampMs());
+        tx.set_coalesce_key("project:bpm");
+        auto* op = tx.add_ops()->mutable_set_track_prop();
+        op->set_track_existed_before(true);
+        op->set_old_value(static_cast<float>(old_bpm));
+        op->set_new_value(static_cast<float>(new_bpm));
+        op->mutable_old_state()->set_project_bpm(static_cast<float>(old_bpm));
+        op->mutable_new_state()->set_project_bpm(static_cast<float>(new_bpm));
+        history.pushTransaction(std::move(tx));
+
         state.bpm = new_bpm;
         double scale = old_bpm / new_bpm;
         for (auto& [tidx, track] : state.tracks) {

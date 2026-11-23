@@ -1479,4 +1479,230 @@ TEST_F(CommandsTest, StateSyncMonotonicRevisionDiffsAndRequestFullSync) {
   hibiki::g_ipc_enabled = false;
 }
 
+namespace {
+
+// Compare two Project snapshots for structural/document equality (ignoring
+// monotonic state_revision and next_entity_id watermarks).
+void ExpectProjectSnapshotsEqual(const hibiki::pb::core::Project& a,
+                                 const hibiki::pb::core::Project& b,
+                                 const std::string& context = "") {
+  hibiki::pb::core::Project norm_a = a;
+  hibiki::pb::core::Project norm_b = b;
+  norm_a.set_state_revision(0);
+  norm_b.set_state_revision(0);
+  norm_a.set_next_entity_id(0);
+  norm_b.set_next_entity_id(0);
+  std::string bytes_a, bytes_b;
+  ASSERT_TRUE(norm_a.SerializeToString(&bytes_a));
+  ASSERT_TRUE(norm_b.SerializeToString(&bytes_b));
+  EXPECT_EQ(bytes_a, bytes_b)
+      << "Project snapshot mismatch (" << context << ")\nExpected:\n"
+      << norm_b.DebugString() << "\nActual:\n"
+      << norm_a.DebugString();
+}
+
+}  // namespace
+
+TEST_F(CommandsTest, DeltaRoundTrip_SetPluginParamAndCoalesce) {
+  auto* t0 = hibiki::GetOrCreateTrack(state, 0);
+  ASSERT_GE(t0->LoadPlugin("builtin://3xosc", 0, state.sample_rate).index, 0);
+  t0->SetPluginId(0, state.allocEntityId());
+  IPlugin* orig_plugin_ptr = t0->plugins[0].get();
+  ASSERT_NE(orig_plugin_ptr, nullptr);
+
+  orig_plugin_ptr->setParameterValue(0, 0.20);
+  const auto state_before = hibiki::BuildProjectSnapshot(state);
+
+  // Simulate 50 rapid parameter drag commands on param 0 (0.20 -> 0.85)
+  for (int i = 1; i <= 50; ++i) {
+    float val = 0.20f + (0.65f * static_cast<float>(i) / 50.0f);
+    hibiki::pb::commands::PluginCmd cmd;
+    cmd.set_action(hibiki::pb::commands::PluginCmd::ACTION_SET_PARAM);
+    cmd.mutable_target()->set_track_index(0);
+    cmd.mutable_target()->set_plugin_index(0);
+    cmd.set_param_id(0);
+    cmd.set_param_value(val);
+    hibiki::handlePluginCmd(cmd, state, history);
+  }
+
+  EXPECT_EQ(history.undoCount(), 1u)
+      << "50 rapid ACTION_SET_PARAM commands must coalesce into 1 transaction";
+  const auto* node = history.getNode(history.currentNodeId());
+  ASSERT_NE(node, nullptr);
+  ASSERT_EQ(node->ops_size(), 1);
+  ASSERT_TRUE(node->ops(0).has_set_plugin_param());
+  EXPECT_NEAR(node->ops(0).set_plugin_param().old_value(), 0.20f, 1e-5f);
+  EXPECT_NEAR(node->ops(0).set_plugin_param().new_value(), 0.85f, 1e-5f);
+
+  const auto state_after = hibiki::BuildProjectSnapshot(state);
+
+  // Undo -> state_before in O(1) without destroying live IPlugin instance
+  {
+    hibiki::pb::commands::ProjectCmd undo_cmd;
+    undo_cmd.set_action(hibiki::pb::commands::ProjectCmd::ACTION_UNDO);
+    hibiki::handleProjectCmd(undo_cmd, state, history);
+  }
+  EXPECT_EQ(state.tracks[0]->plugins[0].get(), orig_plugin_ptr)
+      << "O(1) SetPluginParamDelta undo must not reload/recreate IPlugin";
+  EXPECT_NEAR(orig_plugin_ptr->getParameterValue(0), 0.20, 1e-5);
+  ExpectProjectSnapshotsEqual(hibiki::BuildProjectSnapshot(state), state_before,
+                              "SetPluginParamDelta undo");
+
+  // Redo -> state_after in O(1)
+  {
+    hibiki::pb::commands::ProjectCmd redo_cmd;
+    redo_cmd.set_action(hibiki::pb::commands::ProjectCmd::ACTION_REDO);
+    hibiki::handleProjectCmd(redo_cmd, state, history);
+  }
+  EXPECT_EQ(state.tracks[0]->plugins[0].get(), orig_plugin_ptr);
+  EXPECT_NEAR(orig_plugin_ptr->getParameterValue(0), 0.85, 1e-5);
+  ExpectProjectSnapshotsEqual(hibiki::BuildProjectSnapshot(state), state_after,
+                              "SetPluginParamDelta redo");
+}
+
+TEST_F(CommandsTest, DeltaRoundTrip_SetTrackPropAllVariants) {
+  auto* t1 = hibiki::GetOrCreateTrack(state, 1);
+  t1->name = "Synth Bus";
+  auto* t2 = hibiki::GetOrCreateTrack(state, 2);
+  t2->track_type = hibiki::Track::TrackType::GROUP;
+  auto* t3 = hibiki::GetOrCreateTrack(state, 3);
+  t3->track_type = hibiki::Track::TrackType::AUX;
+  ASSERT_GE(t1->LoadPlugin("builtin://eq", 0, state.sample_rate).index, 0);
+  t1->SetPluginId(0, state.allocEntityId());
+  Track* orig_t1_ptr = t1;
+
+  // Disable coalescing so each distinct property edit is its own undo node
+  history.setCoalesceWindowMs(0);
+
+  auto verifyUndoRedoRoundTrip = [&](const std::string& label,
+                                     auto&& mutateFn) {
+    const auto before = hibiki::BuildProjectSnapshot(state);
+    mutateFn();
+    const auto after = hibiki::BuildProjectSnapshot(state);
+
+    const auto* head = history.getNode(history.currentNodeId());
+    ASSERT_NE(head, nullptr) << label;
+    ASSERT_GT(head->ops_size(), 0) << label;
+    EXPECT_TRUE(head->ops(0).has_set_track_prop())
+        << label << " should record SetTrackPropDelta";
+
+    hibiki::pb::commands::ProjectCmd undo_cmd;
+    undo_cmd.set_action(hibiki::pb::commands::ProjectCmd::ACTION_UNDO);
+    hibiki::handleProjectCmd(undo_cmd, state, history);
+    EXPECT_EQ(state.tracks[1].get(), orig_t1_ptr)
+        << label << " O(1) undo must mutate Track in place";
+    ExpectProjectSnapshotsEqual(hibiki::BuildProjectSnapshot(state), before,
+                                label + " undo");
+
+    hibiki::pb::commands::ProjectCmd redo_cmd;
+    redo_cmd.set_action(hibiki::pb::commands::ProjectCmd::ACTION_REDO);
+    hibiki::handleProjectCmd(redo_cmd, state, history);
+    EXPECT_EQ(state.tracks[1].get(), orig_t1_ptr)
+        << label << " O(1) redo must mutate Track in place";
+    ExpectProjectSnapshotsEqual(hibiki::BuildProjectSnapshot(state), after,
+                                label + " redo");
+  };
+
+  verifyUndoRedoRoundTrip("SET_VOLUME", [&]() {
+    hibiki::pb::commands::TrackCmd cmd;
+    cmd.set_action(hibiki::pb::commands::TrackCmd::ACTION_SET_VOLUME);
+    cmd.mutable_target()->set_track_index(1);
+    cmd.set_value(0.82f);
+    hibiki::handleTrackCmd(cmd, state, history);
+  });
+
+  verifyUndoRedoRoundTrip("SET_PAN", [&]() {
+    hibiki::pb::commands::TrackCmd cmd;
+    cmd.set_action(hibiki::pb::commands::TrackCmd::ACTION_SET_PAN);
+    cmd.mutable_target()->set_track_index(1);
+    cmd.set_value(-0.45f);
+    hibiki::handleTrackCmd(cmd, state, history);
+  });
+
+  verifyUndoRedoRoundTrip("SET_MUTE", [&]() {
+    hibiki::pb::commands::TrackCmd cmd;
+    cmd.set_action(hibiki::pb::commands::TrackCmd::ACTION_SET_MUTE);
+    cmd.mutable_target()->set_track_index(1);
+    cmd.set_flag(true);
+    hibiki::handleTrackCmd(cmd, state, history);
+  });
+
+  verifyUndoRedoRoundTrip("SET_SOLO", [&]() {
+    hibiki::pb::commands::TrackCmd cmd;
+    cmd.set_action(hibiki::pb::commands::TrackCmd::ACTION_SET_SOLO);
+    cmd.mutable_target()->set_track_index(1);
+    cmd.set_flag(true);
+    hibiki::handleTrackCmd(cmd, state, history);
+  });
+
+  verifyUndoRedoRoundTrip("SET_EQ", [&]() {
+    hibiki::pb::commands::TrackCmd cmd;
+    cmd.set_action(hibiki::pb::commands::TrackCmd::ACTION_SET_EQ);
+    cmd.mutable_target()->set_track_index(1);
+    cmd.set_eq_low(0.75f);
+    cmd.set_eq_mid(0.35f);
+    cmd.set_eq_high(0.85f);
+    hibiki::handleTrackCmd(cmd, state, history);
+  });
+
+  verifyUndoRedoRoundTrip("SET_STEREO_SEP", [&]() {
+    hibiki::pb::commands::TrackCmd cmd;
+    cmd.set_action(hibiki::pb::commands::TrackCmd::ACTION_SET_STEREO_SEP);
+    cmd.mutable_target()->set_track_index(1);
+    cmd.set_value(0.6f);
+    hibiki::handleTrackCmd(cmd, state, history);
+  });
+
+  verifyUndoRedoRoundTrip("SET_OUTPUT_ROUTING", [&]() {
+    hibiki::pb::commands::TrackCmd cmd;
+    cmd.set_action(hibiki::pb::commands::TrackCmd::ACTION_SET_OUTPUT_ROUTING);
+    cmd.mutable_target()->set_track_index(1);
+    cmd.set_target_track_index(2);
+    hibiki::handleTrackCmd(cmd, state, history);
+  });
+
+  verifyUndoRedoRoundTrip("SET_AUX_SEND", [&]() {
+    hibiki::pb::commands::TrackCmd cmd;
+    cmd.set_action(hibiki::pb::commands::TrackCmd::ACTION_SET_AUX_SEND);
+    cmd.mutable_target()->set_track_index(1);
+    cmd.set_aux_track_index(3);
+    cmd.set_send_level(0.65f);
+    cmd.set_pre_fader(true);
+    hibiki::handleTrackCmd(cmd, state, history);
+  });
+
+  verifyUndoRedoRoundTrip("SET_GROUP_PARENT", [&]() {
+    hibiki::pb::commands::TrackCmd cmd;
+    cmd.set_action(hibiki::pb::commands::TrackCmd::ACTION_SET_GROUP_PARENT);
+    cmd.mutable_target()->set_track_index(1);
+    cmd.set_target_track_index(2);
+    hibiki::handleTrackCmd(cmd, state, history);
+  });
+
+  verifyUndoRedoRoundTrip("ARM_RECORD", [&]() {
+    hibiki::pb::commands::TrackCmd cmd;
+    cmd.set_action(hibiki::pb::commands::TrackCmd::ACTION_ARM_RECORD);
+    cmd.mutable_target()->set_track_index(1);
+    hibiki::handleTrackCmd(cmd, state, history);
+  });
+
+  verifyUndoRedoRoundTrip("SET_PLUGIN_BYPASS", [&]() {
+    hibiki::pb::commands::PluginCmd cmd;
+    cmd.set_action(hibiki::pb::commands::PluginCmd::ACTION_SET_BYPASS);
+    cmd.mutable_target()->set_track_index(1);
+    cmd.mutable_target()->set_plugin_index(0);
+    cmd.set_flag(false);  // flag=false -> bypassed=true
+    hibiki::handlePluginCmd(cmd, state, history);
+  });
+
+  verifyUndoRedoRoundTrip("SET_PLUGIN_MIX", [&]() {
+    hibiki::pb::commands::PluginCmd cmd;
+    cmd.set_action(hibiki::pb::commands::PluginCmd::ACTION_SET_MIX);
+    cmd.mutable_target()->set_track_index(1);
+    cmd.mutable_target()->set_plugin_index(0);
+    cmd.set_param_value(0.55f);
+    hibiki::handlePluginCmd(cmd, state, history);
+  });
+}
+
 }  // namespace hibiki

@@ -166,11 +166,34 @@ void handlePluginCmd(const pb::commands::PluginCmd& cmd, ProjectState& state,
       float value = cmd.param_value();
       std::lock_guard<std::mutex> lock(state.tracks_mutex);
       if (state.tracks.count(tidx)) {
-        auto& plugins = state.tracks[tidx]->plugins;
-        if (pidx >= 0 && pidx < (int)plugins.size()) {
+        auto& track = state.tracks[tidx];
+        auto& plugins = track->plugins;
+        if (pidx >= 0 && pidx < (int)plugins.size() && plugins[pidx]) {
+          float old_val =
+              static_cast<float>(plugins[pidx]->getParameterValue(param_id));
           plugins[pidx]->setParameterValue(param_id, value);
-          sendParamValueChange(tidx, pidx, param_id, value);
-          commitPluginParamDiff(state, tidx, pidx, param_id, value);
+          float new_val =
+              static_cast<float>(plugins[pidx]->getParameterValue(param_id));
+
+          pb::history::UndoTransaction tx;
+          tx.set_label(plugins[pidx]->getName() + " Param " +
+                       std::to_string(param_id));
+          tx.set_timestamp_ms(currentTimestampMs());
+          tx.set_coalesce_key("param:" + std::to_string(tidx) + ":" +
+                              std::to_string(pidx) + ":" +
+                              std::to_string(param_id));
+          auto* op = tx.add_ops()->mutable_set_plugin_param();
+          op->set_track_index(static_cast<uint32_t>(tidx));
+          op->set_track_id(track->track_id);
+          op->set_plugin_index(static_cast<uint32_t>(pidx));
+          op->set_plugin_id(track->GetPluginId(static_cast<size_t>(pidx)));
+          op->set_param_id(param_id);
+          op->set_old_value(old_val);
+          op->set_new_value(new_val);
+          history.pushTransaction(std::move(tx));
+
+          sendParamValueChange(tidx, pidx, param_id, new_val);
+          commitPluginParamDiff(state, tidx, pidx, param_id, new_val);
         }
       }
       break;
@@ -285,11 +308,29 @@ void handlePluginCmd(const pb::commands::PluginCmd& cmd, ProjectState& state,
       std::lock_guard<std::mutex> lock(state.tracks_mutex);
       if (state.tracks.count(tidx)) {
         auto& track = state.tracks[tidx];
+        auto sc_it = track->plugin_sidechain.find(pidx);
+        int old_sc = (sc_it != track->plugin_sidechain.end())
+                         ? sc_it->second.source_track_index
+                         : -1;
         if (sc_tidx < 0) {
           track->plugin_sidechain.erase(pidx);
         } else {
           track->plugin_sidechain[pidx] = {sc_tidx};
         }
+
+        pb::history::UndoTransaction tx;
+        tx.set_label("Set Plugin Sidechain");
+        tx.set_timestamp_ms(currentTimestampMs());
+        auto* op = tx.add_ops()->mutable_set_track_prop();
+        op->set_track_index(static_cast<uint32_t>(tidx));
+        op->set_track_id(track->track_id);
+        op->set_track_existed_before(true);
+        op->mutable_old_state()->set_plugin_index(static_cast<uint32_t>(pidx));
+        op->mutable_old_state()->set_plugin_sidechain_track_index(old_sc);
+        op->mutable_new_state()->set_plugin_index(static_cast<uint32_t>(pidx));
+        op->mutable_new_state()->set_plugin_sidechain_track_index(sc_tidx);
+        history.pushTransaction(std::move(tx));
+
         commitTrackDiff(state, tidx);
         sendAck("SET_SIDECHAIN", true);
       } else {
@@ -303,11 +344,27 @@ void handlePluginCmd(const pb::commands::PluginCmd& cmd, ProjectState& state,
       std::lock_guard<std::mutex> lock(state.tracks_mutex);
       if (state.tracks.count(tidx)) {
         auto& track = state.tracks[tidx];
+        bool old_bypassed =
+            track->plugin_bypass.count(pidx) > 0 && track->plugin_bypass[pidx];
         if (bypassed) {
           track->plugin_bypass[pidx] = true;
         } else {
           track->plugin_bypass.erase(pidx);
         }
+
+        pb::history::UndoTransaction tx;
+        tx.set_label("Set Plugin Bypass");
+        tx.set_timestamp_ms(currentTimestampMs());
+        auto* op = tx.add_ops()->mutable_set_track_prop();
+        op->set_track_index(static_cast<uint32_t>(tidx));
+        op->set_track_id(track->track_id);
+        op->set_track_existed_before(true);
+        op->mutable_old_state()->set_plugin_index(static_cast<uint32_t>(pidx));
+        op->mutable_old_state()->set_plugin_bypassed(old_bypassed);
+        op->mutable_new_state()->set_plugin_index(static_cast<uint32_t>(pidx));
+        op->mutable_new_state()->set_plugin_bypassed(bypassed);
+        history.pushTransaction(std::move(tx));
+
         LOG(INFO) << "Plugin " << pidx << " on track " << tidx
                   << (bypassed ? " bypassed" : " enabled");
         commitTrackDiff(state, tidx);
@@ -350,8 +407,29 @@ void handlePluginCmd(const pb::commands::PluginCmd& cmd, ProjectState& state,
       int pidx = cmd.target().plugin_index();
       float mix = std::max(0.0f, std::min(1.0f, cmd.param_value()));
       std::lock_guard<std::mutex> lock(state.tracks_mutex);
+      bool existed_before =
+          state.tracks.count(tidx) > 0 && state.tracks[tidx] != nullptr;
       auto track = GetOrCreateTrack(state, tidx);
+      float old_mix = track->GetPluginMix(pidx);
       track->plugin_mix[pidx] = mix;
+
+      pb::history::UndoTransaction tx;
+      tx.set_label("Set Plugin Mix");
+      tx.set_timestamp_ms(currentTimestampMs());
+      tx.set_coalesce_key("plugin_mix:" + std::to_string(tidx) + ":" +
+                          std::to_string(pidx));
+      auto* op = tx.add_ops()->mutable_set_track_prop();
+      op->set_track_index(static_cast<uint32_t>(tidx));
+      op->set_track_id(track->track_id);
+      op->set_track_existed_before(existed_before);
+      op->set_old_value(old_mix);
+      op->set_new_value(mix);
+      op->mutable_old_state()->set_plugin_index(static_cast<uint32_t>(pidx));
+      op->mutable_old_state()->set_plugin_mix(old_mix);
+      op->mutable_new_state()->set_plugin_index(static_cast<uint32_t>(pidx));
+      op->mutable_new_state()->set_plugin_mix(mix);
+      history.pushTransaction(std::move(tx));
+
       commitTrackDiff(state, tidx);
       sendAck("SET_PLUGIN_MIX", true);
       break;

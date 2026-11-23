@@ -36,6 +36,7 @@ cc_library(
         "//engine/plugin:plugin_scanner",
         "//pb:commands_cc_proto",
         "//pb:core_cc_proto",
+        "//pb:history_cc_proto",
         "//pb:notifications_cc_proto",
         "//pb:plugin_worker_cc_proto",
         "@abseil-cpp//absl/log",

@@ -598,9 +598,24 @@ void handleTrackCmd(const pb::commands::TrackCmd& cmd, ProjectState& state,
       bool needs_midi_open = false;
       {
         std::lock_guard<std::mutex> lock(state.tracks_mutex);
+        bool existed_before =
+            state.tracks.count(tidx) > 0 && state.tracks[tidx] != nullptr;
         auto track = GetOrCreateTrack(state, tidx);
-        should_arm = !track->record_armed;
+        bool old_armed = track->record_armed;
+        should_arm = !old_armed;
         track->record_armed = should_arm;
+
+        pb::history::UndoTransaction tx;
+        tx.set_label("Arm Track Record");
+        tx.set_timestamp_ms(currentTimestampMs());
+        auto* op = tx.add_ops()->mutable_set_track_prop();
+        op->set_track_index(static_cast<uint32_t>(tidx));
+        op->set_track_id(track->track_id);
+        op->set_track_existed_before(existed_before);
+        op->mutable_old_state()->set_record_armed(old_armed);
+        op->mutable_new_state()->set_record_armed(should_arm);
+        history.pushTransaction(std::move(tx));
+
         if (should_arm) {
           track->record_buffer.reserve(44100 * 16);
           track->midi_record_buffer.reserve(4096);
@@ -673,41 +688,132 @@ void handleTrackCmd(const pb::commands::TrackCmd& cmd, ProjectState& state,
     }
     case pb::commands::TrackCmd::ACTION_SET_VOLUME: {
       std::lock_guard<std::mutex> lock(state.tracks_mutex);
+      bool existed_before =
+          state.tracks.count(tidx) > 0 && state.tracks[tidx] != nullptr;
       auto track = GetOrCreateTrack(state, tidx);
-      track->volume = std::max(0.0f, std::min(2.0f, cmd.value()));
+      float old_vol = track->volume;
+      float new_vol = std::max(0.0f, std::min(2.0f, cmd.value()));
+      track->volume = new_vol;
+
+      pb::history::UndoTransaction tx;
+      tx.set_label("Set Track Volume");
+      tx.set_timestamp_ms(currentTimestampMs());
+      tx.set_coalesce_key("track_vol:" + std::to_string(tidx));
+      auto* op = tx.add_ops()->mutable_set_track_prop();
+      op->set_track_index(static_cast<uint32_t>(tidx));
+      op->set_track_id(track->track_id);
+      op->set_track_existed_before(existed_before);
+      op->set_old_value(old_vol);
+      op->set_new_value(new_vol);
+      op->mutable_old_state()->set_volume(old_vol);
+      op->mutable_new_state()->set_volume(new_vol);
+      history.pushTransaction(std::move(tx));
+
       commitTrackDiff(state, tidx);
       sendAck("SET_VOLUME", true);
       break;
     }
     case pb::commands::TrackCmd::ACTION_SET_PAN: {
       std::lock_guard<std::mutex> lock(state.tracks_mutex);
+      bool existed_before =
+          state.tracks.count(tidx) > 0 && state.tracks[tidx] != nullptr;
       auto track = GetOrCreateTrack(state, tidx);
-      track->pan = std::max(-1.0f, std::min(1.0f, cmd.value()));
+      float old_pan = track->pan;
+      float new_pan = std::max(-1.0f, std::min(1.0f, cmd.value()));
+      track->pan = new_pan;
+
+      pb::history::UndoTransaction tx;
+      tx.set_label("Set Track Pan");
+      tx.set_timestamp_ms(currentTimestampMs());
+      tx.set_coalesce_key("track_pan:" + std::to_string(tidx));
+      auto* op = tx.add_ops()->mutable_set_track_prop();
+      op->set_track_index(static_cast<uint32_t>(tidx));
+      op->set_track_id(track->track_id);
+      op->set_track_existed_before(existed_before);
+      op->set_old_value(old_pan);
+      op->set_new_value(new_pan);
+      op->mutable_old_state()->set_pan(old_pan);
+      op->mutable_new_state()->set_pan(new_pan);
+      history.pushTransaction(std::move(tx));
+
       commitTrackDiff(state, tidx);
       sendAck("SET_PAN", true);
       break;
     }
     case pb::commands::TrackCmd::ACTION_SET_MUTE: {
       std::lock_guard<std::mutex> lock(state.tracks_mutex);
+      bool existed_before =
+          state.tracks.count(tidx) > 0 && state.tracks[tidx] != nullptr;
       auto track = GetOrCreateTrack(state, tidx);
-      track->muted = cmd.flag();
+      bool old_muted = track->muted;
+      bool new_muted = cmd.flag();
+      track->muted = new_muted;
+
+      pb::history::UndoTransaction tx;
+      tx.set_label("Set Track Mute");
+      tx.set_timestamp_ms(currentTimestampMs());
+      auto* op = tx.add_ops()->mutable_set_track_prop();
+      op->set_track_index(static_cast<uint32_t>(tidx));
+      op->set_track_id(track->track_id);
+      op->set_track_existed_before(existed_before);
+      op->set_old_value(old_muted ? 1.0f : 0.0f);
+      op->set_new_value(new_muted ? 1.0f : 0.0f);
+      op->mutable_old_state()->set_muted(old_muted);
+      op->mutable_new_state()->set_muted(new_muted);
+      history.pushTransaction(std::move(tx));
+
       commitTrackDiff(state, tidx);
       sendAck("SET_MUTE", true);
       break;
     }
     case pb::commands::TrackCmd::ACTION_SET_SOLO: {
       std::lock_guard<std::mutex> lock(state.tracks_mutex);
+      bool existed_before =
+          state.tracks.count(tidx) > 0 && state.tracks[tidx] != nullptr;
       auto track = GetOrCreateTrack(state, tidx);
-      track->soloed = cmd.flag();
+      bool old_solo = track->soloed;
+      bool new_solo = cmd.flag();
+      track->soloed = new_solo;
+
+      pb::history::UndoTransaction tx;
+      tx.set_label("Set Track Solo");
+      tx.set_timestamp_ms(currentTimestampMs());
+      auto* op = tx.add_ops()->mutable_set_track_prop();
+      op->set_track_index(static_cast<uint32_t>(tidx));
+      op->set_track_id(track->track_id);
+      op->set_track_existed_before(existed_before);
+      op->set_old_value(old_solo ? 1.0f : 0.0f);
+      op->set_new_value(new_solo ? 1.0f : 0.0f);
+      op->mutable_old_state()->set_soloed(old_solo);
+      op->mutable_new_state()->set_soloed(new_solo);
+      history.pushTransaction(std::move(tx));
+
       commitTrackDiff(state, tidx);
       sendAck("SET_SOLO", true);
       break;
     }
     case pb::commands::TrackCmd::ACTION_SET_TRACK_TYPE: {
       std::lock_guard<std::mutex> lock(state.tracks_mutex);
+      bool existed_before =
+          state.tracks.count(tidx) > 0 && state.tracks[tidx] != nullptr;
       auto track = GetOrCreateTrack(state, tidx);
+      auto old_type = track->track_type;
       int type_val = cmd.record_mode();  // Reuse record_mode field for type int
       track->track_type = static_cast<Track::TrackType>(type_val);
+
+      pb::history::UndoTransaction tx;
+      tx.set_label("Set Track Type");
+      tx.set_timestamp_ms(currentTimestampMs());
+      auto* op = tx.add_ops()->mutable_set_track_prop();
+      op->set_track_index(static_cast<uint32_t>(tidx));
+      op->set_track_id(track->track_id);
+      op->set_track_existed_before(existed_before);
+      op->mutable_old_state()->set_track_type(
+          static_cast<pb::core::TrackType>(static_cast<int>(old_type)));
+      op->mutable_new_state()->set_track_type(static_cast<pb::core::TrackType>(
+          static_cast<int>(track->track_type)));
+      history.pushTransaction(std::move(tx));
+
       std::vector<std::tuple<int, float, bool>> sends;
       for (const auto& s : track->aux_sends)
         sends.emplace_back(s.aux_track_index, s.level, s.pre_fader);
@@ -729,8 +835,23 @@ void handleTrackCmd(const pb::commands::TrackCmd& cmd, ProjectState& state,
         sendAck("SET_OUTPUT_ROUTING", false);
         break;
       }
+      bool existed_before =
+          state.tracks.count(tidx) > 0 && state.tracks[tidx] != nullptr;
       auto track = GetOrCreateTrack(state, tidx);
+      int old_out = track->output_track_index;
       track->output_track_index = target_idx;
+
+      pb::history::UndoTransaction tx;
+      tx.set_label("Set Output Routing");
+      tx.set_timestamp_ms(currentTimestampMs());
+      auto* op = tx.add_ops()->mutable_set_track_prop();
+      op->set_track_index(static_cast<uint32_t>(tidx));
+      op->set_track_id(track->track_id);
+      op->set_track_existed_before(existed_before);
+      op->mutable_old_state()->set_output_track_index(old_out);
+      op->mutable_new_state()->set_output_track_index(target_idx);
+      history.pushTransaction(std::move(tx));
+
       std::vector<std::tuple<int, float, bool>> sends;
       for (const auto& s : track->aux_sends)
         sends.emplace_back(s.aux_track_index, s.level, s.pre_fader);
@@ -754,7 +875,10 @@ void handleTrackCmd(const pb::commands::TrackCmd& cmd, ProjectState& state,
         sendAck("SET_AUX_SEND", false);
         break;
       }
+      bool existed_before =
+          state.tracks.count(tidx) > 0 && state.tracks[tidx] != nullptr;
       auto track = GetOrCreateTrack(state, tidx);
+      auto old_sends = track->aux_sends;
       bool found = false;
       for (auto& send : track->aux_sends) {
         if (send.aux_track_index == aux_idx) {
@@ -772,6 +896,32 @@ void handleTrackCmd(const pb::commands::TrackCmd& cmd, ProjectState& state,
               track->aux_sends.begin(), track->aux_sends.end(),
               [](const Track::AuxSend& s) { return s.level <= 0.0f; }),
           track->aux_sends.end());
+
+      pb::history::UndoTransaction tx;
+      tx.set_label("Set Aux Send");
+      tx.set_timestamp_ms(currentTimestampMs());
+      tx.set_coalesce_key("track_aux:" + std::to_string(tidx) + ":" +
+                          std::to_string(aux_idx));
+      auto* op = tx.add_ops()->mutable_set_track_prop();
+      op->set_track_index(static_cast<uint32_t>(tidx));
+      op->set_track_id(track->track_id);
+      op->set_track_existed_before(existed_before);
+      op->mutable_old_state()->set_update_aux_sends(true);
+      for (const auto& s : old_sends) {
+        auto* as = op->mutable_old_state()->add_aux_sends();
+        as->set_aux_track_index(s.aux_track_index);
+        as->set_level(s.level);
+        as->set_pre_fader(s.pre_fader);
+      }
+      op->mutable_new_state()->set_update_aux_sends(true);
+      for (const auto& s : track->aux_sends) {
+        auto* as = op->mutable_new_state()->add_aux_sends();
+        as->set_aux_track_index(s.aux_track_index);
+        as->set_level(s.level);
+        as->set_pre_fader(s.pre_fader);
+      }
+      history.pushTransaction(std::move(tx));
+
       std::vector<std::tuple<int, float, bool>> sends;
       for (const auto& s : track->aux_sends)
         sends.emplace_back(s.aux_track_index, s.level, s.pre_fader);
@@ -793,8 +943,23 @@ void handleTrackCmd(const pb::commands::TrackCmd& cmd, ProjectState& state,
         sendAck("SET_GROUP_PARENT", false);
         break;
       }
+      bool existed_before =
+          state.tracks.count(tidx) > 0 && state.tracks[tidx] != nullptr;
       auto track = GetOrCreateTrack(state, tidx);
+      int old_parent = track->group_parent_index;
       track->group_parent_index = parent_idx;
+
+      pb::history::UndoTransaction tx;
+      tx.set_label("Set Group Parent");
+      tx.set_timestamp_ms(currentTimestampMs());
+      auto* op = tx.add_ops()->mutable_set_track_prop();
+      op->set_track_index(static_cast<uint32_t>(tidx));
+      op->set_track_id(track->track_id);
+      op->set_track_existed_before(existed_before);
+      op->mutable_old_state()->set_group_parent_index(old_parent);
+      op->mutable_new_state()->set_group_parent_index(parent_idx);
+      history.pushTransaction(std::move(tx));
+
       std::vector<std::tuple<int, float, bool>> sends;
       for (const auto& s : track->aux_sends)
         sends.emplace_back(s.aux_track_index, s.level, s.pre_fader);
@@ -809,18 +974,59 @@ void handleTrackCmd(const pb::commands::TrackCmd& cmd, ProjectState& state,
     }
     case pb::commands::TrackCmd::ACTION_SET_EQ: {
       std::lock_guard<std::mutex> lock(state.tracks_mutex);
+      bool existed_before =
+          state.tracks.count(tidx) > 0 && state.tracks[tidx] != nullptr;
       auto track = GetOrCreateTrack(state, tidx);
+      float old_low = track->eq_low;
+      float old_mid = track->eq_mid;
+      float old_high = track->eq_high;
       track->eq_low = std::max(0.0f, std::min(1.0f, cmd.eq_low()));
       track->eq_mid = std::max(0.0f, std::min(1.0f, cmd.eq_mid()));
       track->eq_high = std::max(0.0f, std::min(1.0f, cmd.eq_high()));
+
+      pb::history::UndoTransaction tx;
+      tx.set_label("Set Track EQ");
+      tx.set_timestamp_ms(currentTimestampMs());
+      tx.set_coalesce_key("track_eq:" + std::to_string(tidx));
+      auto* op = tx.add_ops()->mutable_set_track_prop();
+      op->set_track_index(static_cast<uint32_t>(tidx));
+      op->set_track_id(track->track_id);
+      op->set_track_existed_before(existed_before);
+      op->mutable_old_state()->set_eq_low(old_low);
+      op->mutable_old_state()->set_eq_mid(old_mid);
+      op->mutable_old_state()->set_eq_high(old_high);
+      op->mutable_new_state()->set_eq_low(track->eq_low);
+      op->mutable_new_state()->set_eq_mid(track->eq_mid);
+      op->mutable_new_state()->set_eq_high(track->eq_high);
+      history.pushTransaction(std::move(tx));
+
       commitTrackDiff(state, tidx);
       sendAck("SET_EQ", true);
       break;
     }
     case pb::commands::TrackCmd::ACTION_SET_STEREO_SEP: {
       std::lock_guard<std::mutex> lock(state.tracks_mutex);
+      bool existed_before =
+          state.tracks.count(tidx) > 0 && state.tracks[tidx] != nullptr;
       auto track = GetOrCreateTrack(state, tidx);
-      track->stereo_sep = std::max(-1.0f, std::min(1.0f, cmd.value()));
+      float old_sep = track->stereo_sep;
+      float new_sep = std::max(-1.0f, std::min(1.0f, cmd.value()));
+      track->stereo_sep = new_sep;
+
+      pb::history::UndoTransaction tx;
+      tx.set_label("Set Stereo Separation");
+      tx.set_timestamp_ms(currentTimestampMs());
+      tx.set_coalesce_key("track_sep:" + std::to_string(tidx));
+      auto* op = tx.add_ops()->mutable_set_track_prop();
+      op->set_track_index(static_cast<uint32_t>(tidx));
+      op->set_track_id(track->track_id);
+      op->set_track_existed_before(existed_before);
+      op->set_old_value(old_sep);
+      op->set_new_value(new_sep);
+      op->mutable_old_state()->set_stereo_sep(old_sep);
+      op->mutable_new_state()->set_stereo_sep(new_sep);
+      history.pushTransaction(std::move(tx));
+
       commitTrackDiff(state, tidx);
       sendAck("SET_STEREO_SEP", true);
       break;

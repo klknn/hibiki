@@ -1,11 +1,32 @@
 #pragma once
 
+#include "absl/status/status.h"
 #include "engine/core/history.hpp"
 #include "engine/core/project.hpp"
 #include "pb/commands.pb.h"
+#include "pb/history.pb.h"
 #include "pb/notifications.pb.h"
 
 namespace hibiki {
+
+// Monotonic timestamp in milliseconds for UndoTransaction coalescing.
+int64_t currentTimestampMs();
+
+// Phase 2 O(1) DeltaOp & UndoTransaction application helpers.
+// Callers must hold state.tracks_mutex.
+absl::Status applyDeltaOpUndo(ProjectState& state,
+                              const pb::history::DeltaOp& op);
+absl::Status applyDeltaOpRedo(ProjectState& state,
+                              const pb::history::DeltaOp& op);
+absl::Status applyTransactionUndo(ProjectState& state,
+                                  const pb::history::UndoTransaction& tx);
+absl::Status applyTransactionRedo(ProjectState& state,
+                                  const pb::history::UndoTransaction& tx);
+bool undoProjectTransaction(ProjectState& state, HistoryManager& history);
+bool redoProjectTransaction(ProjectState& state, HistoryManager& history,
+                            int branch_index = -1);
+bool switchToProjectHistoryNode(ProjectState& state, HistoryManager& history,
+                                uint64_t target_node_id);
 
 // Phase 1 SSOT revision commit & StateSync emission helpers.
 // Callers must hold state.tracks_mutex when inspecting tracks/sequencer state.

@@ -1238,6 +1238,7 @@ struct TransportModel {
             "Default", "Warm Analog", "Punchy Club", "Wide Stereo", "Init"
           ];
         }
+        ParamItemState[] prevParams = slot.params.dup;
         slot.params.length = 0;
         foreach (pm; pl.params) {
           ParamItemState item;
@@ -1245,6 +1246,12 @@ struct TransportModel {
           item.name = pm.name.idup;
           item.defaultValue = pm.default_value;
           item.currentValue = pm.default_value;
+          foreach (const ref prev; prevParams) {
+            if (prev.id == pm.id) {
+              item.currentValue = prev.currentValue;
+              break;
+            }
+          }
           slot.params ~= item;
         }
         if (pl.track_index >= 100) {
@@ -1576,6 +1583,7 @@ struct TransportModel {
       tracks.length = 0;
       channels.length = 0;
       patterns.length = 0;
+      timeMarkers.length = 0;
       activeMidi = ActiveMidiClip.init;
       playheadPosSec = 0.0;
       isPlaying = false;
@@ -1583,6 +1591,11 @@ struct TransportModel {
       selectedTrack = 0;
       selectedClipIndex = 0;
       selectedPluginIndex = 0;
+      selectedPatternIndex = 0;
+      selectedChannelIndex = 0;
+      selectedMixerInsert = 1;
+      selectedFxSlot = 0;
+      activePickerIndex = 0;
     }
     if (notif.log.hasValue && notif.log.value.message.length > 0) {
       statusMessage = notif.log.value.message.idup;
@@ -2045,4 +2058,55 @@ unittest {
   const auto autoTargets = model.collectAutomationTargets(2);
   assert(autoTargets.length >= 1 && autoTargets[0].pluginIndex == 1 && autoTargets[0]
       .paramId == 2, "Expected collectAutomationTargets to list track plugin parameters dynamically");
+
+  // Regression: re-receiving ParamList for an existing plugin must preserve live currentValue
+  {
+    TransportModel pmModel;
+    Notification nLoad;
+    ParamList pl1;
+    pl1.track_index = 1;
+    pl1.plugin_index = 0;
+    pl1.plugin_name = "EQ";
+    pl1.params = [ParamInfo(0, "Gain", 0.5f)];
+    nLoad.param_list.set(pl1);
+    pmModel.applyNotification(nLoad);
+
+    Notification nVal;
+    ParamValueChange pvcLive;
+    pvcLive.track_index = 1;
+    pvcLive.plugin_index = 0;
+    pvcLive.param_id = 0;
+    pvcLive.value = 0.85f;
+    nVal.param_value_change.set(pvcLive);
+    pmModel.applyNotification(nVal);
+    assert(pmModel.findPlugin(1, 0).params[0].currentValue > 0.84f);
+
+    // Simulate bypass toggle re-sending ParamList
+    pl1.bypassed = true;
+    nLoad.param_list.set(pl1);
+    pmModel.applyNotification(nLoad);
+    assert(!pmModel.findPlugin(1, 0).enabled);
+    assert(pmModel.findPlugin(1, 0).params[0].currentValue > 0.84f,
+        "Expected ParamList refresh to preserve existing live param currentValue");
+  }
+
+  // Regression: ClearProject must reset stale selection indices and timeMarkers
+  {
+    TransportModel clrModel;
+    clrModel.initDefaultTemplate();
+    clrModel.selectedPatternIndex = 3;
+    clrModel.selectedChannelIndex = 4;
+    clrModel.selectedMixerInsert = 5;
+    clrModel.selectedFxSlot = 2;
+    clrModel.activePickerIndex = 3;
+    Notification nClr;
+    nClr.clear_project.set(ClearProject.init);
+    clrModel.applyNotification(nClr);
+    assert(clrModel.selectedPatternIndex == 0);
+    assert(clrModel.selectedChannelIndex == 0);
+    assert(clrModel.selectedMixerInsert == 1);
+    assert(clrModel.selectedFxSlot == 0);
+    assert(clrModel.activePickerIndex == 0);
+    assert(clrModel.timeMarkers.length == 0);
+  }
 }

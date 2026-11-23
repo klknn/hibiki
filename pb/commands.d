@@ -340,6 +340,10 @@ struct SequencerCmd {
   @ProtoField(15) pb.core.MidiEvent[] notes;
 }
 
+struct RequestFullSync {
+  @ProtoField(1) ulong last_applied_revision = 0;
+}
+
 struct Request {
   @ProtoField(40, true, "command") ProtoOptional!(TransportCmd) transport;
   @ProtoField(41, true, "command") ProtoOptional!(TrackCmd) track;
@@ -359,4 +363,5 @@ struct Request {
   @ProtoField(55, true, "command") ProtoOptional!(AudioEditorCmd) audio_editor;
   @ProtoField(56, true, "command") ProtoOptional!(DrumPadCmd) drum_pad;
   @ProtoField(57, true, "command") ProtoOptional!(SequencerCmd) sequencer;
+  @ProtoField(58, true, "command") ProtoOptional!(RequestFullSync) request_full_sync;
 }

@@ -53,6 +53,7 @@ struct AutomationLane {
   @ProtoField(3) uint param_id = 0;
   @ProtoField(4) string param_name;
   @ProtoField(5) TimelineClip[] clips;
+  @ProtoField(6) ulong plugin_id = 0;
 }
 
 struct ParamInfo {
@@ -73,6 +74,7 @@ struct Plugin {
   @ProtoField(8) ProtoOptional!(int) sidechain_track_index;
   @ProtoField(9) ubyte[] state;
   @ProtoField(10) ProtoOptional!(DrumMachineState) drum_machine_state;
+  @ProtoField(11) ulong plugin_id = 0;
 }
 
 struct PadEffectState {
@@ -124,6 +126,8 @@ struct TimelineClip {
   @ProtoField(8) float duration_beats = 0.0f;
   @ProtoField(9) float loop_interval_beats = 0.0f;
   @ProtoField(10) ProtoOptional!(int) pattern_index;
+  @ProtoField(11) ulong clip_id = 0;
+  @ProtoField(12) ulong pattern_id = 0;
 }
 
 struct SessionSlot {
@@ -165,6 +169,7 @@ struct Track {
   @ProtoField(25) ProtoOptional!(float) eq_high;
   @ProtoField(26) ProtoOptional!(float) stereo_sep;
   @ProtoField(27) float[] plugin_mix;
+  @ProtoField(28) ulong track_id = 0;
 }
 
 struct ChannelPatternData {
@@ -175,6 +180,7 @@ struct ChannelPatternData {
   @ProtoField(5) float[] step_pans;
   @ProtoField(6) float[] step_shifts;
   @ProtoField(7) MidiEvent[] notes;
+  @ProtoField(8) ulong channel_id = 0;
 }
 
 struct SequencerPattern {
@@ -183,6 +189,7 @@ struct SequencerPattern {
   @ProtoField(3) uint color = 0;
   @ProtoField(4) int length_steps = 0;
   @ProtoField(5) ChannelPatternData[] channels;
+  @ProtoField(6) ulong pattern_id = 0;
 }
 
 struct SequencerChannel {
@@ -196,6 +203,7 @@ struct SequencerChannel {
   @ProtoField(8) float pan = 0.0f;
   @ProtoField(9) bool muted = false;
   @ProtoField(10) bool soloed = false;
+  @ProtoField(11) ulong channel_id = 0;
 }
 
 struct Project {
@@ -216,6 +224,8 @@ struct Project {
   @ProtoField(13) bool loop_enabled = false;
   @ProtoField(14) double loop_start_sec = 0.0;
   @ProtoField(15) double loop_end_sec = 0.0;
+  @ProtoField(16) ulong state_revision = 0;
+  @ProtoField(17) ulong next_entity_id = 0;
 }
 
 struct EntityRef {
@@ -224,4 +234,6 @@ struct EntityRef {
   @ProtoField(3, true, "target") ProtoOptional!(uint) timeline_clip;
   @ProtoField(4, true, "target") ProtoOptional!(uint) plugin_index;
   @ProtoField(5, true, "target") ProtoOptional!(uint) lane_index;
+  @ProtoField(6) ulong track_id = 0;
+  @ProtoField(7) ulong entity_id = 0;
 }

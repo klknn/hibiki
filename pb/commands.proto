@@ -360,6 +360,13 @@ message SequencerCmd {
   repeated hibiki.pb.core.MidiEvent notes = 15;
 }
 
+// Request a full StateSync snapshot from the engine (e.g. on initial connect
+// or when the client detects a revision gap).
+message RequestFullSync {
+  uint64 last_applied_revision =
+      1;  // Last revision applied by client (0 = none)
+}
+
 // ─── Request Envelope ───────────────────────────────────────────────
 
 // Contains the new domain-grouped commands.
@@ -383,5 +390,6 @@ message Request {
     AudioEditorCmd audio_editor = 55;
     DrumPadCmd drum_pad = 56;
     SequencerCmd sequencer = 57;
+    RequestFullSync request_full_sync = 58;
   }
 }

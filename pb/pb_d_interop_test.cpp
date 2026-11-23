@@ -174,3 +174,170 @@ TEST_F(PbDInteropTest, RealtimeNogcProcessAudioDecodedByCppProtobuf) {
     EXPECT_FLOAT_EQ(decodedSamples[i], samples[i]);
   }
 }
+
+TEST_F(PbDInteropTest, StateSyncDiffAndStableIdsWireCompatibility) {
+  hibiki::pb::notifications::Notification notif;
+  auto* ss = notif.mutable_state_sync();
+  ss->set_revision(42);
+  ss->set_is_full_snapshot(false);
+
+  auto* diff = ss->mutable_diff();
+  auto* meta = diff->mutable_project_meta();
+  meta->set_bpm(138.0f);
+  meta->set_playback_mode(hibiki::pb::core::PLAYBACK_MODE_SONG);
+  meta->set_swing_amount(0.25f);
+  meta->set_selected_pattern_index(2);
+  meta->set_selected_pattern_id(9002);
+  meta->set_metronome_enabled(true);
+  meta->set_master_volume(0.85f);
+  meta->set_loop_enabled(true);
+  meta->set_loop_start_sec(1.5);
+  meta->set_loop_end_sec(9.5);
+
+  auto* tdiff = diff->add_track_diffs();
+  tdiff->set_track_id(1001);
+  tdiff->set_track_index(1);
+  tdiff->set_removed(false);
+  auto* trk = tdiff->mutable_track();
+  trk->set_track_id(1001);
+  trk->set_track_index(1);
+  trk->set_name("Lead Bus");
+  auto* plug = trk->add_plugins();
+  plug->set_plugin_id(2001);
+  plug->set_plugin_index(0);
+  plug->set_name("Sylph");
+
+  auto* cdiff = diff->add_channel_diffs();
+  cdiff->set_channel_id(3001);
+  cdiff->set_channel_index(0);
+  auto* ch = cdiff->mutable_channel();
+  ch->set_channel_id(3001);
+  ch->set_channel_index(0);
+  ch->set_name("Kick");
+  ch->set_mixer_insert(1);
+
+  auto* pdiff = diff->add_pattern_diffs();
+  pdiff->set_pattern_id(4001);
+  pdiff->set_pattern_index(0);
+  auto* pat = pdiff->mutable_pattern();
+  pat->set_pattern_id(4001);
+  pat->set_pattern_index(0);
+  pat->set_name("Intro");
+  pat->set_length_steps(32);
+  auto* cpd = pat->add_channels();
+  cpd->set_channel_index(0);
+  cpd->set_channel_id(3001);
+  cpd->add_steps(true);
+
+  auto* cldiff = diff->add_clip_diffs();
+  cldiff->set_track_id(1001);
+  cldiff->set_track_index(1);
+  cldiff->set_clip_id(5001);
+  cldiff->set_clip_index(0);
+  auto* tc = cldiff->mutable_clip();
+  tc->set_clip_id(5001);
+  tc->set_clip_index(0);
+  tc->set_pattern_index(0);
+  tc->set_pattern_id(4001);
+  tc->set_start_time_sec(2.0f);
+
+  auto* ppdiff = diff->add_plugin_param_diffs();
+  ppdiff->set_track_id(1001);
+  ppdiff->set_track_index(1);
+  ppdiff->set_plugin_id(2001);
+  ppdiff->set_plugin_index(0);
+  ppdiff->set_param_id(9);
+  ppdiff->set_value(0.73f);
+
+  std::string notifBytes;
+  ASSERT_TRUE(notif.SerializeToString(&notifBytes));
+
+  std::vector<uint8_t> outBuf(8192, 0);
+  int nLen = d_roundtrip_notification(
+      reinterpret_cast<const uint8_t*>(notifBytes.data()),
+      static_cast<int>(notifBytes.size()), outBuf.data(),
+      static_cast<int>(outBuf.size()));
+  ASSERT_GT(nLen, 0);
+
+  hibiki::pb::notifications::Notification restored;
+  ASSERT_TRUE(restored.ParseFromArray(outBuf.data(), nLen));
+  ASSERT_TRUE(restored.has_state_sync());
+  const auto& rss = restored.state_sync();
+  EXPECT_EQ(rss.revision(), 42u);
+  EXPECT_FALSE(rss.is_full_snapshot());
+  ASSERT_TRUE(rss.has_diff());
+
+  const auto& rmeta = rss.diff().project_meta();
+  EXPECT_TRUE(rmeta.has_bpm());
+  EXPECT_FLOAT_EQ(rmeta.bpm(), 138.0f);
+  EXPECT_EQ(rmeta.playback_mode(), hibiki::pb::core::PLAYBACK_MODE_SONG);
+  EXPECT_EQ(rmeta.selected_pattern_id(), 9002u);
+  EXPECT_DOUBLE_EQ(rmeta.loop_end_sec(), 9.5);
+
+  ASSERT_EQ(rss.diff().track_diffs_size(), 1);
+  EXPECT_EQ(rss.diff().track_diffs(0).track_id(), 1001u);
+  EXPECT_EQ(rss.diff().track_diffs(0).track().plugins(0).plugin_id(), 2001u);
+
+  ASSERT_EQ(rss.diff().channel_diffs_size(), 1);
+  EXPECT_EQ(rss.diff().channel_diffs(0).channel_id(), 3001u);
+  EXPECT_EQ(rss.diff().channel_diffs(0).channel().channel_id(), 3001u);
+
+  ASSERT_EQ(rss.diff().pattern_diffs_size(), 1);
+  EXPECT_EQ(rss.diff().pattern_diffs(0).pattern().pattern_id(), 4001u);
+  EXPECT_EQ(rss.diff().pattern_diffs(0).pattern().channels(0).channel_id(),
+            3001u);
+
+  ASSERT_EQ(rss.diff().clip_diffs_size(), 1);
+  EXPECT_EQ(rss.diff().clip_diffs(0).clip_id(), 5001u);
+  EXPECT_EQ(rss.diff().clip_diffs(0).clip().pattern_id(), 4001u);
+
+  ASSERT_EQ(rss.diff().plugin_param_diffs_size(), 1);
+  EXPECT_EQ(rss.diff().plugin_param_diffs(0).plugin_id(), 2001u);
+  EXPECT_EQ(rss.diff().plugin_param_diffs(0).param_id(), 9u);
+  EXPECT_FLOAT_EQ(rss.diff().plugin_param_diffs(0).value(), 0.73f);
+}
+
+TEST_F(PbDInteropTest, StateSyncFullSnapshotAndRequestFullSyncRoundtrip) {
+  hibiki::pb::commands::Request req;
+  req.mutable_request_full_sync()->set_last_applied_revision(17);
+
+  std::string reqBytes;
+  ASSERT_TRUE(req.SerializeToString(&reqBytes));
+  std::vector<uint8_t> outBuf(4096, 0);
+  int rLen =
+      d_roundtrip_request(reinterpret_cast<const uint8_t*>(reqBytes.data()),
+                          static_cast<int>(reqBytes.size()), outBuf.data(),
+                          static_cast<int>(outBuf.size()));
+  ASSERT_GT(rLen, 0);
+
+  hibiki::pb::commands::Request restoredReq;
+  ASSERT_TRUE(restoredReq.ParseFromArray(outBuf.data(), rLen));
+  ASSERT_TRUE(restoredReq.has_request_full_sync());
+  EXPECT_EQ(restoredReq.request_full_sync().last_applied_revision(), 17u);
+
+  hibiki::pb::notifications::Notification notif;
+  auto* ss = notif.mutable_state_sync();
+  ss->set_revision(25);
+  ss->set_is_full_snapshot(true);
+  auto* snap = ss->mutable_full_snapshot();
+  snap->set_bpm(140.0f);
+  snap->set_state_revision(25);
+  snap->set_next_entity_id(100);
+
+  std::string notifBytes;
+  ASSERT_TRUE(notif.SerializeToString(&notifBytes));
+  int nLen = d_roundtrip_notification(
+      reinterpret_cast<const uint8_t*>(notifBytes.data()),
+      static_cast<int>(notifBytes.size()), outBuf.data(),
+      static_cast<int>(outBuf.size()));
+  ASSERT_GT(nLen, 0);
+
+  hibiki::pb::notifications::Notification restoredNotif;
+  ASSERT_TRUE(restoredNotif.ParseFromArray(outBuf.data(), nLen));
+  ASSERT_TRUE(restoredNotif.has_state_sync());
+  EXPECT_EQ(restoredNotif.state_sync().revision(), 25u);
+  EXPECT_TRUE(restoredNotif.state_sync().is_full_snapshot());
+  ASSERT_TRUE(restoredNotif.state_sync().has_full_snapshot());
+  EXPECT_EQ(restoredNotif.state_sync().full_snapshot().state_revision(), 25u);
+  EXPECT_EQ(restoredNotif.state_sync().full_snapshot().next_entity_id(), 100u);
+}

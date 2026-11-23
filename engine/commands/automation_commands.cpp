@@ -21,8 +21,14 @@ void handleAutomationCmd(const pb::commands::AutomationCmd& cmd,
       std::lock_guard<std::mutex> lock(state.tracks_mutex);
       history.pushState(CaptureProjectState(state));
       auto track = GetOrCreateTrack(state, tidx);
-      track->AddAutomationLane(pidx, param_id);
+      int lidx = track->AddAutomationLane(pidx, param_id);
+      if (lidx >= 0 &&
+          lidx < static_cast<int>(track->automation_lanes.size())) {
+        track->automation_lanes[lidx].plugin_id =
+            track->GetPluginId(static_cast<size_t>(pidx));
+      }
       sendAutomationLanesData(tidx, track->automation_lanes, track->plugins);
+      commitTrackDiff(state, tidx);
       sendAck("ADD_AUTOMATION_LANE", true);
       break;
     }
@@ -36,6 +42,7 @@ void handleAutomationCmd(const pb::commands::AutomationCmd& cmd,
         it->second->RemoveAutomationLane(lidx);
         sendAutomationLanesData(tidx, it->second->automation_lanes,
                                 it->second->plugins);
+        commitTrackDiff(state, tidx);
         sendAck("REMOVE_AUTOMATION_LANE", true);
       } else {
         sendAck("REMOVE_AUTOMATION_LANE", false);
@@ -69,6 +76,7 @@ void handleAutomationCmd(const pb::commands::AutomationCmd& cmd,
                       });
             sendAutomationLanesData(tidx, track->automation_lanes,
                                     track->plugins);
+            commitTrackDiff(state, tidx);
             sendAck("UPDATE_AUTOMATION_LANE", true);
           } else {
             sendAck("UPDATE_AUTOMATION_LANE", false);
@@ -90,6 +98,7 @@ void handleAutomationCmd(const pb::commands::AutomationCmd& cmd,
           history.pushState(CaptureProjectState(state));
           auto& lane = track->automation_lanes[lidx];
           auto tc = std::make_unique<TimelineClip>();
+          tc->clip_id = state.allocEntityId();
           tc->clip = std::make_unique<Clip>();
           tc->clip->type = Clip::Type::AUTOMATION;
           tc->start_time_sec = cmd.start_time_sec();
@@ -97,6 +106,7 @@ void handleAutomationCmd(const pb::commands::AutomationCmd& cmd,
           lane.clips.push_back(std::move(tc));
           sendAutomationLanesData(tidx, track->automation_lanes,
                                   track->plugins);
+          commitTrackDiff(state, tidx);
           sendAck("ADD_AUTOMATION_CLIP", true);
         } else {
           sendAck("ADD_AUTOMATION_CLIP", false);
@@ -119,6 +129,7 @@ void handleAutomationCmd(const pb::commands::AutomationCmd& cmd,
             lane.clips.erase(lane.clips.begin() + clip_idx);
             sendAutomationLanesData(tidx, track->automation_lanes,
                                     track->plugins);
+            commitTrackDiff(state, tidx);
             sendAck("REMOVE_AUTOMATION_CLIP", true);
           } else {
             sendAck("REMOVE_AUTOMATION_CLIP", false);
@@ -144,6 +155,7 @@ void handleAutomationCmd(const pb::commands::AutomationCmd& cmd,
             lane.clips[clip_idx]->start_time_sec = cmd.start_time_sec();
             sendAutomationLanesData(tidx, track->automation_lanes,
                                     track->plugins);
+            commitTrackDiff(state, tidx);
             sendAck("MOVE_AUTOMATION_CLIP", true);
           } else {
             sendAck("MOVE_AUTOMATION_CLIP", false);
@@ -172,6 +184,7 @@ void handleAutomationCmd(const pb::commands::AutomationCmd& cmd,
             }
             sendAutomationLanesData(tidx, track->automation_lanes,
                                     track->plugins);
+            commitTrackDiff(state, tidx);
             sendAck("RESIZE_AUTOMATION_CLIP", true);
           } else {
             sendAck("RESIZE_AUTOMATION_CLIP", false);
@@ -199,6 +212,7 @@ void handleAutomationCmd(const pb::commands::AutomationCmd& cmd,
             }
             sendAutomationLanesData(tidx, track->automation_lanes,
                                     track->plugins);
+            commitTrackDiff(state, tidx);
             sendAck("RENAME_AUTOMATION_CLIP", true);
           } else {
             sendAck("RENAME_AUTOMATION_CLIP", false);

@@ -154,6 +154,14 @@ void handleMidiCmd(const pb::commands::MidiCmd& cmd, ProjectState& state,
                 duration_for_gui, clip->waveform_summary, clip->is_loop,
                 tc->alias_source, li_sec_u, (float)tc->fade_in_sec,
                 (float)tc->fade_out_sec, tc->muted, tc->pattern_index, true);
+            pb::notifications::StateDiff diff;
+            auto* cd = diff.add_clip_diffs();
+            cd->set_track_id(track->track_id);
+            cd->set_track_index(static_cast<uint32_t>(tidx));
+            cd->set_clip_id(tc->clip_id);
+            cd->set_clip_index(static_cast<uint32_t>(cidx));
+            cd->set_removed(false);
+            *cd->mutable_clip() = BuildTimelineClipProto(cidx, *tc);
             // Propagate MIDI edits to alias clips
             for (int ai = 0; ai < (int)track->timeline_clips.size(); ++ai) {
               if (ai == cidx) continue;
@@ -179,12 +187,21 @@ void handleMidiCmd(const pb::commands::MidiCmd& cmd, ProjectState& state,
                                      ali_sec, (float)atc->fade_in_sec,
                                      (float)atc->fade_out_sec, atc->muted,
                                      atc->pattern_index, true);
+                auto* acd = diff.add_clip_diffs();
+                acd->set_track_id(track->track_id);
+                acd->set_track_index(static_cast<uint32_t>(tidx));
+                acd->set_clip_id(atc->clip_id);
+                acd->set_clip_index(static_cast<uint32_t>(ai));
+                acd->set_removed(false);
+                *acd->mutable_clip() = BuildTimelineClipProto(ai, *atc);
               }
             }
+            commitStateDiff(state, std::move(diff));
           }
         } else if (sidx >= 0 && state.tracks.count(tidx)) {
           std::string clipname = pathBasename(clip->path);
           sendClipInfo(tidx, sidx, clipname, clip->path);
+          commitTrackDiff(state, tidx);
         }
 
         sendAck("UPDATE_CLIP_MIDI", true);

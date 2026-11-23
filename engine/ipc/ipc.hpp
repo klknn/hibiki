@@ -43,8 +43,10 @@ void sendPlayheadInfo(float position_sec, float bpm, bool is_playing,
                       int cpu_percent = 0,
                       const std::vector<float>* oscilloscope = nullptr,
                       int playback_mode = 0, float swing_amount = 0.0f,
-                      int selected_pattern_index = 0);
+                      int selected_pattern_index = 0,
+                      uint64_t state_revision = 0);
 void sendSequencerSync(const hibiki::pb::notifications::SequencerSync& sync);
+void sendStateSync(const hibiki::pb::notifications::StateSync& sync);
 void sendBounceFinished(const std::string& path, bool success);
 void sendTrackInfo(int track_idx, const std::string& name);
 void sendTrackInfoFull(

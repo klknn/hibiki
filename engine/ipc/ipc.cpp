@@ -220,7 +220,8 @@ void sendPlayheadInfo(float position_sec, float bpm, bool is_playing,
                       bool loop_enabled, float loop_start, float loop_end,
                       bool is_recording, int cpu_percent,
                       const std::vector<float>* oscilloscope, int playback_mode,
-                      float swing_amount, int selected_pattern_index) {
+                      float swing_amount, int selected_pattern_index,
+                      uint64_t state_revision) {
   hibiki::pb::notifications::Notification notification;
   auto* phi = notification.mutable_playhead_info();
   phi->set_position_sec(position_sec);
@@ -243,12 +244,19 @@ void sendPlayheadInfo(float position_sec, float bpm, bool is_playing,
                          : hibiki::pb::core::PLAYBACK_MODE_PAT));
   phi->set_swing_amount(swing_amount);
   phi->set_selected_pattern_index(selected_pattern_index);
+  phi->set_state_revision(state_revision);
   sendProto(notification);
 }
 
 void sendSequencerSync(const hibiki::pb::notifications::SequencerSync& sync) {
   hibiki::pb::notifications::Notification notification;
   *notification.mutable_sequencer_sync() = sync;
+  sendProto(notification);
+}
+
+void sendStateSync(const hibiki::pb::notifications::StateSync& sync) {
+  hibiki::pb::notifications::Notification notification;
+  *notification.mutable_state_sync() = sync;
   sendProto(notification);
 }
 

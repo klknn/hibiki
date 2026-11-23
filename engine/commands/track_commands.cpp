@@ -91,6 +91,7 @@ void handleTrackCmd(const pb::commands::TrackCmd& cmd, ProjectState& state,
         if (last_slash != std::string::npos)
           name = mpath.substr(last_slash + 1);
         sendClipInfo(tidx, sidx, name, mpath);
+        commitTrackDiff(state, tidx);
       } else {
         sendLog("Failed to load clip: " + mpath);
       }
@@ -106,6 +107,7 @@ void handleTrackCmd(const pb::commands::TrackCmd& cmd, ProjectState& state,
         it->second->DeleteClip(sidx);
         sendAck("DELETE_CLIP", true);
         sendClipInfo(tidx, sidx, "", "");
+        commitTrackDiff(state, tidx);
       } else {
         sendAck("DELETE_CLIP", false);
       }
@@ -149,6 +151,7 @@ void handleTrackCmd(const pb::commands::TrackCmd& cmd, ProjectState& state,
                 li_sec, (float)tc->fade_in_sec, (float)tc->fade_out_sec,
                 tc->muted, tc->pattern_index,
                 tc->clip->type == Clip::Type::MIDI);
+            commitClipDiff(state, tidx, tcidx);
           }
         }
       } else {
@@ -157,6 +160,7 @@ void handleTrackCmd(const pb::commands::TrackCmd& cmd, ProjectState& state,
         if (track->clips.count(sidx)) {
           history.pushState(CaptureProjectState(state));
           track->SetClipLoop(sidx, cmd.flag());
+          commitTrackDiff(state, tidx);
         }
       }
       sendAck("SET_CLIP_LOOP", true);
@@ -175,6 +179,20 @@ void handleTrackCmd(const pb::commands::TrackCmd& cmd, ProjectState& state,
         auto* track = GetOrCreateTrack(state, tidx);
         track->InsertPreparedTimelineClip(std::move(clip), path, start,
                                           state.bpm.load(), pattern_idx);
+        if (!track->timeline_clips.empty()) {
+          int new_cidx = static_cast<int>(track->timeline_clips.size()) - 1;
+          auto& added = track->timeline_clips[new_cidx];
+          added->clip_id = state.allocEntityId();
+          if (pattern_idx >= 0) {
+            for (const auto& pat : state.sequencer_patterns) {
+              if (pat.pattern_index == pattern_idx) {
+                added->pattern_id = pat.pattern_id;
+                break;
+              }
+            }
+          }
+          commitClipDiff(state, tidx, new_cidx);
+        }
       }
       sendAck("ADD_TIMELINE_CLIP", true);
       break;
@@ -186,7 +204,12 @@ void handleTrackCmd(const pb::commands::TrackCmd& cmd, ProjectState& state,
       if (it != state.tracks.end() && it->second && cidx >= 0 &&
           cidx < static_cast<int>(it->second->timeline_clips.size())) {
         history.pushState(CaptureProjectState(state));
+        uint64_t removed_id = it->second->timeline_clips[cidx]
+                                  ? it->second->timeline_clips[cidx]->clip_id
+                                  : 0;
+        if (removed_id == 0) removed_id = state.allocEntityId();
         it->second->RemoveTimelineClip(cidx);
+        commitClipDiff(state, tidx, cidx, removed_id);
       }
       sendAck("REMOVE_TIMELINE_CLIP", true);
       break;
@@ -224,6 +247,7 @@ void handleTrackCmd(const pb::commands::TrackCmd& cmd, ProjectState& state,
               (float)tc->fade_in_sec, (float)tc->fade_out_sec, tc->muted,
               tc->pattern_index,
               tc->clip && tc->clip->type == Clip::Type::MIDI);
+          commitClipDiff(state, tidx, cidx);
         }
       }
       sendAck("RESIZE_TIMELINE_CLIP", true);
@@ -242,13 +266,37 @@ void handleTrackCmd(const pb::commands::TrackCmd& cmd, ProjectState& state,
           if (target_tidx == tidx || !state.tracks.count(target_tidx)) {
             // Same-track move: just update start time
             src_track->timeline_clips[cidx]->start_time_sec = new_start_sec;
+            commitClipDiff(state, tidx, cidx);
           } else {
             // Cross-track move: transfer clip to target track
             auto tc = std::move(src_track->timeline_clips[cidx]);
             src_track->timeline_clips.erase(src_track->timeline_clips.begin() +
                                             cidx);
             tc->start_time_sec = new_start_sec;
-            state.tracks[target_tidx]->timeline_clips.push_back(std::move(tc));
+            if (tc->clip_id == 0) tc->clip_id = state.allocEntityId();
+            const uint64_t moved_clip_id = tc->clip_id;
+            auto& dst_track = state.tracks[target_tidx];
+            dst_track->timeline_clips.push_back(std::move(tc));
+            int dst_cidx =
+                static_cast<int>(dst_track->timeline_clips.size()) - 1;
+
+            pb::notifications::StateDiff diff;
+            auto* rm_cd = diff.add_clip_diffs();
+            rm_cd->set_track_id(src_track->track_id);
+            rm_cd->set_track_index(static_cast<uint32_t>(tidx));
+            rm_cd->set_clip_id(moved_clip_id);
+            rm_cd->set_clip_index(static_cast<uint32_t>(cidx));
+            rm_cd->set_removed(true);
+
+            auto* add_cd = diff.add_clip_diffs();
+            add_cd->set_track_id(dst_track->track_id);
+            add_cd->set_track_index(static_cast<uint32_t>(target_tidx));
+            add_cd->set_clip_id(moved_clip_id);
+            add_cd->set_clip_index(static_cast<uint32_t>(dst_cidx));
+            add_cd->set_removed(false);
+            *add_cd->mutable_clip() = BuildTimelineClipProto(
+                dst_cidx, *dst_track->timeline_clips[dst_cidx]);
+            commitStateDiff(state, std::move(diff));
           }
         }
       }
@@ -269,6 +317,9 @@ void handleTrackCmd(const pb::commands::TrackCmd& cmd, ProjectState& state,
           history.pushState(CaptureProjectState(state));
           auto& src_tc = src_track->timeline_clips[src_cidx];
           auto new_tc = std::make_unique<TimelineClip>();
+          new_tc->clip_id = state.allocEntityId();
+          new_tc->pattern_index = src_tc->pattern_index;
+          new_tc->pattern_id = src_tc->pattern_id;
           new_tc->clip = std::make_unique<Clip>();
           // Copy clip data
           new_tc->clip->path = src_tc->clip->path;
@@ -316,6 +367,7 @@ void handleTrackCmd(const pb::commands::TrackCmd& cmd, ProjectState& state,
               added->alias_source, li_sec_c, (float)added->fade_in_sec,
               (float)added->fade_out_sec, added->muted, added->pattern_index,
               added->clip->type == Clip::Type::MIDI);
+          commitClipDiff(state, target_tidx, new_cidx);
         }
       }
       sendAck("COPY_TIMELINE_CLIP", true);
@@ -354,6 +406,7 @@ void handleTrackCmd(const pb::commands::TrackCmd& cmd, ProjectState& state,
               (float)tc->fade_in_sec, (float)tc->fade_out_sec, tc->muted,
               tc->pattern_index,
               tc->clip && tc->clip->type == Clip::Type::MIDI);
+          commitClipDiff(state, tidx, cidx);
         }
       }
       sendAck("SET_CLIP_FADE", true);
@@ -460,6 +513,7 @@ void handleTrackCmd(const pb::commands::TrackCmd& cmd, ProjectState& state,
 
         // Load bounced WAV
         auto new_tc = std::make_unique<TimelineClip>();
+        new_tc->clip_id = state.allocEntityId();
         auto clip_result = LoadClip(bounce_path, false, state.sample_rate);
         if (clip_result.ok()) {
           new_tc->clip = std::make_unique<Clip>(std::move(*clip_result));
@@ -484,6 +538,20 @@ void handleTrackCmd(const pb::commands::TrackCmd& cmd, ProjectState& state,
                                (float)added->duration_sec,
                                added->clip->waveform_summary, false, -1, 0.0f);
         }
+        pb::notifications::StateDiff diff;
+        auto* src_cd = diff.add_clip_diffs();
+        src_cd->set_track_id(state.tracks[tidx]->track_id);
+        src_cd->set_track_index(static_cast<uint32_t>(tidx));
+        src_cd->set_clip_id(tc->clip_id);
+        src_cd->set_clip_index(static_cast<uint32_t>(cidx));
+        src_cd->set_removed(false);
+        *src_cd->mutable_clip() = BuildTimelineClipProto(cidx, *tc);
+        auto* new_td = diff.add_track_diffs();
+        new_td->set_track_id(new_track->track_id);
+        new_td->set_track_index(static_cast<uint32_t>(new_tidx));
+        new_td->set_removed(false);
+        *new_td->mutable_track() = BuildTrackProto(new_tidx, *new_track);
+        commitStateDiff(state, std::move(diff));
       }
 
       sendAck("BOUNCE_IN_PLACE", true);
@@ -518,6 +586,7 @@ void handleTrackCmd(const pb::commands::TrackCmd& cmd, ProjectState& state,
               (float)tc->fade_in_sec, (float)tc->fade_out_sec, tc->muted,
               tc->pattern_index,
               tc->clip && tc->clip->type == Clip::Type::MIDI);
+          commitClipDiff(state, tidx, cidx);
         }
       }
       sendAck("SET_CLIP_MUTED", true);
@@ -541,6 +610,7 @@ void handleTrackCmd(const pb::commands::TrackCmd& cmd, ProjectState& state,
             needs_midi_open = true;
           }
         }
+        commitTrackDiff(state, tidx);
       }
       if (needs_midi_open) {
         auto midi = MidiInput::create();
@@ -565,6 +635,7 @@ void handleTrackCmd(const pb::commands::TrackCmd& cmd, ProjectState& state,
         track->input_channel_start = cmd.input_channel_start();
         track->input_stereo = cmd.input_stereo();
         old_dev = std::move(track->input_device);
+        commitTrackDiff(state, tidx);
       }
       sendAck("SET_INPUT_DEVICE", true);
       break;
@@ -585,6 +656,7 @@ void handleTrackCmd(const pb::commands::TrackCmd& cmd, ProjectState& state,
         track->midi_input_device_id = dev_id;
         old_midi = std::move(track->midi_input_device);
         track->midi_input_device = std::move(new_midi);
+        commitTrackDiff(state, tidx);
       }
       sendAck("SET_MIDI_INPUT", true);
       break;
@@ -595,6 +667,7 @@ void handleTrackCmd(const pb::commands::TrackCmd& cmd, ProjectState& state,
       track->record_mode = cmd.record_mode() == 1
                                ? Track::RecordMode::RECORD_MIDI
                                : Track::RecordMode::RECORD_AUDIO;
+      commitTrackDiff(state, tidx);
       sendAck("SET_RECORD_MODE", true);
       break;
     }
@@ -602,6 +675,7 @@ void handleTrackCmd(const pb::commands::TrackCmd& cmd, ProjectState& state,
       std::lock_guard<std::mutex> lock(state.tracks_mutex);
       auto track = GetOrCreateTrack(state, tidx);
       track->volume = std::max(0.0f, std::min(2.0f, cmd.value()));
+      commitTrackDiff(state, tidx);
       sendAck("SET_VOLUME", true);
       break;
     }
@@ -609,6 +683,7 @@ void handleTrackCmd(const pb::commands::TrackCmd& cmd, ProjectState& state,
       std::lock_guard<std::mutex> lock(state.tracks_mutex);
       auto track = GetOrCreateTrack(state, tidx);
       track->pan = std::max(-1.0f, std::min(1.0f, cmd.value()));
+      commitTrackDiff(state, tidx);
       sendAck("SET_PAN", true);
       break;
     }
@@ -616,6 +691,7 @@ void handleTrackCmd(const pb::commands::TrackCmd& cmd, ProjectState& state,
       std::lock_guard<std::mutex> lock(state.tracks_mutex);
       auto track = GetOrCreateTrack(state, tidx);
       track->muted = cmd.flag();
+      commitTrackDiff(state, tidx);
       sendAck("SET_MUTE", true);
       break;
     }
@@ -623,6 +699,7 @@ void handleTrackCmd(const pb::commands::TrackCmd& cmd, ProjectState& state,
       std::lock_guard<std::mutex> lock(state.tracks_mutex);
       auto track = GetOrCreateTrack(state, tidx);
       track->soloed = cmd.flag();
+      commitTrackDiff(state, tidx);
       sendAck("SET_SOLO", true);
       break;
     }
@@ -639,6 +716,7 @@ void handleTrackCmd(const pb::commands::TrackCmd& cmd, ProjectState& state,
                         track->group_parent_index, track->volume, track->pan,
                         true, track->muted, track->soloed, track->eq_low,
                         track->eq_mid, track->eq_high, track->stereo_sep);
+      commitTrackDiff(state, tidx);
       sendAck("SET_TRACK_TYPE", true);
       break;
     }
@@ -661,6 +739,7 @@ void handleTrackCmd(const pb::commands::TrackCmd& cmd, ProjectState& state,
                         track->group_parent_index, track->volume, track->pan,
                         true, track->muted, track->soloed, track->eq_low,
                         track->eq_mid, track->eq_high, track->stereo_sep);
+      commitTrackDiff(state, tidx);
       sendAck("SET_OUTPUT_ROUTING", true);
       break;
     }
@@ -701,6 +780,7 @@ void handleTrackCmd(const pb::commands::TrackCmd& cmd, ProjectState& state,
                         track->group_parent_index, track->volume, track->pan,
                         true, track->muted, track->soloed, track->eq_low,
                         track->eq_mid, track->eq_high, track->stereo_sep);
+      commitTrackDiff(state, tidx);
       sendAck("SET_AUX_SEND", true);
       break;
     }
@@ -723,6 +803,7 @@ void handleTrackCmd(const pb::commands::TrackCmd& cmd, ProjectState& state,
                         track->group_parent_index, track->volume, track->pan,
                         true, track->muted, track->soloed, track->eq_low,
                         track->eq_mid, track->eq_high, track->stereo_sep);
+      commitTrackDiff(state, tidx);
       sendAck("SET_GROUP_PARENT", true);
       break;
     }
@@ -732,6 +813,7 @@ void handleTrackCmd(const pb::commands::TrackCmd& cmd, ProjectState& state,
       track->eq_low = std::max(0.0f, std::min(1.0f, cmd.eq_low()));
       track->eq_mid = std::max(0.0f, std::min(1.0f, cmd.eq_mid()));
       track->eq_high = std::max(0.0f, std::min(1.0f, cmd.eq_high()));
+      commitTrackDiff(state, tidx);
       sendAck("SET_EQ", true);
       break;
     }
@@ -739,6 +821,7 @@ void handleTrackCmd(const pb::commands::TrackCmd& cmd, ProjectState& state,
       std::lock_guard<std::mutex> lock(state.tracks_mutex);
       auto track = GetOrCreateTrack(state, tidx);
       track->stereo_sep = std::max(-1.0f, std::min(1.0f, cmd.value()));
+      commitTrackDiff(state, tidx);
       sendAck("SET_STEREO_SEP", true);
       break;
     }

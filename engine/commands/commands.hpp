@@ -3,8 +3,26 @@
 #include "engine/core/history.hpp"
 #include "engine/core/project.hpp"
 #include "pb/commands.pb.h"
+#include "pb/notifications.pb.h"
 
 namespace hibiki {
+
+// Phase 1 SSOT revision commit & StateSync emission helpers.
+// Callers must hold state.tracks_mutex when inspecting tracks/sequencer state.
+void emitFullStateSync(const ProjectState& state);
+void commitFullStateSync(ProjectState& state);
+void commitStateDiff(ProjectState& state, pb::notifications::StateDiff&& diff);
+void commitProjectMetaDiff(ProjectState& state,
+                           const pb::notifications::ProjectMetaDiff& meta);
+void commitTrackDiff(ProjectState& state, int track_index,
+                     bool removed = false);
+void commitClipDiff(ProjectState& state, int track_index, int clip_index,
+                    uint64_t removed_clip_id = 0);
+void commitChannelDiff(ProjectState& state, int channel_index,
+                       bool include_generator_track = false);
+void commitPatternDiff(ProjectState& state, int pattern_index);
+void commitPluginParamDiff(ProjectState& state, int track_index,
+                           int plugin_index, uint32_t param_id, float value);
 
 // Extract the filename portion from a path (everything after the last / or \).
 inline std::string pathBasename(const std::string& path) {

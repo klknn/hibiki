@@ -77,6 +77,7 @@ void handleProjectCmd(const pb::commands::ProjectCmd& cmd, ProjectState& state,
       if (load_status.ok()) {
         state.project_dir =
             std::filesystem::path(cmd.path()).parent_path().string();
+        state.bumpRevision();
       } else {
         LOG(ERROR) << "Load failed: " << load_status.message();
       }
@@ -109,6 +110,7 @@ void handleProjectCmd(const pb::commands::ProjectCmd& cmd, ProjectState& state,
           sendAck("UNDO", false);
           break;
         }
+        state.bumpRevision();
         SyncProjectToGui(state);
         sendAck("UNDO", true);
       } else {
@@ -126,6 +128,7 @@ void handleProjectCmd(const pb::commands::ProjectCmd& cmd, ProjectState& state,
           sendAck("REDO", false);
           break;
         }
+        state.bumpRevision();
         SyncProjectToGui(state);
         sendAck("REDO", true);
       } else {
@@ -190,8 +193,29 @@ void handleProjectCmd(const pb::commands::ProjectCmd& cmd, ProjectState& state,
         state.record_start_sec.store(state.record_start_sec.load() * scale);
         state.loop_start_sec.store(state.loop_start_sec.load() * scale);
         state.loop_end_sec.store(state.loop_end_sec.load() * scale);
-      } else if (new_bpm > 0) {
+
+        pb::notifications::StateDiff diff;
+        auto* meta = diff.mutable_project_meta();
+        meta->set_bpm(static_cast<float>(state.bpm.load()));
+        meta->set_loop_start_sec(state.loop_start_sec.load());
+        meta->set_loop_end_sec(state.loop_end_sec.load());
+        for (const auto& [tidx, track] : state.tracks) {
+          if (!track || (track->timeline_clips.empty() &&
+                         track->automation_lanes.empty())) {
+            continue;
+          }
+          auto* td = diff.add_track_diffs();
+          td->set_track_id(track->track_id);
+          td->set_track_index(static_cast<uint32_t>(tidx));
+          td->set_removed(false);
+          *td->mutable_track() = BuildTrackProto(tidx, *track);
+        }
+        commitStateDiff(state, std::move(diff));
+      } else if (new_bpm > 0 && new_bpm != old_bpm) {
         state.bpm = new_bpm;
+        pb::notifications::ProjectMetaDiff meta;
+        meta.set_bpm(static_cast<float>(state.bpm.load()));
+        commitProjectMetaDiff(state, meta);
       }
       sendAck("SET_BPM", true);
       break;

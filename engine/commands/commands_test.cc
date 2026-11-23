@@ -2,6 +2,7 @@
 
 #include <gtest/gtest.h>
 
+#include "engine/commands/dispatcher.hpp"
 #include "engine/core/clip.hpp"
 #include "engine/core/track.hpp"
 #include "engine/ipc/ipc.hpp"
@@ -1206,10 +1207,23 @@ TEST_F(CommandsTest, PluginSetBypassEmitsAck) {
     hibiki::handlePluginCmd(cmd, state, history);
   }
   EXPECT_TRUE(t1->plugin_bypass.count(0) > 0);
-  ASSERT_EQ(captured.size(), 1u);
-  ASSERT_TRUE(captured[0].has_acknowledge());
-  EXPECT_EQ(captured[0].acknowledge().command_type(), "SET_PLUGIN_BYPASS");
-  EXPECT_TRUE(captured[0].acknowledge().success());
+  auto findAck = [&]() -> const hibiki::pb::notifications::Acknowledge* {
+    for (const auto& n : captured) {
+      if (n.has_acknowledge()) return &n.acknowledge();
+    }
+    return nullptr;
+  };
+  auto findStateSync = [&]() -> const hibiki::pb::notifications::StateSync* {
+    for (const auto& n : captured) {
+      if (n.has_state_sync()) return &n.state_sync();
+    }
+    return nullptr;
+  };
+  ASSERT_NE(findAck(), nullptr);
+  EXPECT_EQ(findAck()->command_type(), "SET_PLUGIN_BYPASS");
+  EXPECT_TRUE(findAck()->success());
+  ASSERT_NE(findStateSync(), nullptr);
+  EXPECT_FALSE(findStateSync()->is_full_snapshot());
 
   // 2. Re-enable plugin (flag=true -> not bypassed)
   captured.clear();
@@ -1222,12 +1236,12 @@ TEST_F(CommandsTest, PluginSetBypassEmitsAck) {
     hibiki::handlePluginCmd(cmd, state, history);
   }
   EXPECT_EQ(t1->plugin_bypass.count(0), 0u);
-  ASSERT_EQ(captured.size(), 1u);
-  ASSERT_TRUE(captured[0].has_acknowledge());
-  EXPECT_EQ(captured[0].acknowledge().command_type(), "SET_PLUGIN_BYPASS");
-  EXPECT_TRUE(captured[0].acknowledge().success());
+  ASSERT_NE(findAck(), nullptr);
+  EXPECT_EQ(findAck()->command_type(), "SET_PLUGIN_BYPASS");
+  EXPECT_TRUE(findAck()->success());
+  ASSERT_NE(findStateSync(), nullptr);
 
-  // 3. Non-existent track -> ack with success=false
+  // 3. Non-existent track -> ack with success=false and no StateSync
   captured.clear();
   {
     hibiki::pb::commands::PluginCmd cmd;
@@ -1241,6 +1255,7 @@ TEST_F(CommandsTest, PluginSetBypassEmitsAck) {
   ASSERT_TRUE(captured[0].has_acknowledge());
   EXPECT_EQ(captured[0].acknowledge().command_type(), "SET_PLUGIN_BYPASS");
   EXPECT_FALSE(captured[0].acknowledge().success());
+  EXPECT_EQ(findStateSync(), nullptr);
 
   hibiki::setNotificationHandler(nullptr);
   hibiki::g_ipc_enabled = false;
@@ -1329,6 +1344,139 @@ TEST_F(CommandsTest, NoHistoryPushOnInvalidCommandsAndSetBpmIsUndoable) {
   undo_cmd.set_action(hibiki::pb::commands::ProjectCmd::ACTION_UNDO);
   hibiki::handleProjectCmd(undo_cmd, state, history);
   EXPECT_DOUBLE_EQ(state.bpm, 120.0);
+}
+
+TEST_F(CommandsTest, StateSyncMonotonicRevisionDiffsAndRequestFullSync) {
+  std::vector<hibiki::pb::notifications::StateSync> syncs;
+  hibiki::g_ipc_enabled = true;
+  hibiki::setNotificationHandler([&](const uint8_t* buf, size_t size) {
+    hibiki::pb::notifications::Notification n;
+    if (n.ParseFromArray(buf, static_cast<int>(size)) && n.has_state_sync()) {
+      syncs.push_back(n.state_sync());
+    }
+  });
+
+  // 1. Track volume mutation -> rev 1, TrackDiff
+  {
+    hibiki::pb::commands::TrackCmd cmd;
+    cmd.set_action(hibiki::pb::commands::TrackCmd::ACTION_SET_VOLUME);
+    cmd.mutable_target()->set_track_index(1);
+    cmd.set_value(0.75f);
+    hibiki::handleTrackCmd(cmd, state, history);
+  }
+  ASSERT_EQ(syncs.size(), 1u);
+  EXPECT_EQ(syncs.back().revision(), 1u);
+  EXPECT_FALSE(syncs.back().is_full_snapshot());
+  ASSERT_EQ(syncs.back().diff().track_diffs_size(), 1);
+  EXPECT_GT(syncs.back().diff().track_diffs(0).track_id(), 0u);
+  EXPECT_FLOAT_EQ(syncs.back().diff().track_diffs(0).track().volume(), 0.75f);
+
+  // 2. Add sequencer channel -> rev 2, ChannelDiff + generator TrackDiff
+  {
+    hibiki::pb::commands::SequencerCmd cmd;
+    cmd.set_action(hibiki::pb::commands::SequencerCmd::ACTION_ADD_CHANNEL);
+    cmd.set_channel_index(0);
+    cmd.set_name("3xOsc");
+    cmd.set_uri("builtin://3xosc");
+    cmd.set_mixer_insert(1);
+    hibiki::handleSequencerCmd(cmd, state, history);
+  }
+  ASSERT_EQ(syncs.size(), 2u);
+  EXPECT_EQ(syncs.back().revision(), 2u);
+  ASSERT_EQ(syncs.back().diff().channel_diffs_size(), 1);
+  EXPECT_GT(syncs.back().diff().channel_diffs(0).channel_id(), 0u);
+  ASSERT_EQ(syncs.back().diff().track_diffs_size(), 1);
+  EXPECT_EQ(syncs.back().diff().track_diffs(0).track_index(), 100u);
+
+  // 3. Plugin param mutation -> rev 3, PluginParamDiff with stable plugin_id
+  {
+    hibiki::pb::commands::PluginCmd cmd;
+    cmd.set_action(hibiki::pb::commands::PluginCmd::ACTION_SET_PARAM);
+    cmd.mutable_target()->set_track_index(100);
+    cmd.mutable_target()->set_plugin_index(0);
+    cmd.set_param_id(0);
+    cmd.set_param_value(0.42f);
+    hibiki::handlePluginCmd(cmd, state, history);
+  }
+  ASSERT_EQ(syncs.size(), 3u);
+  EXPECT_EQ(syncs.back().revision(), 3u);
+  ASSERT_EQ(syncs.back().diff().plugin_param_diffs_size(), 1);
+  EXPECT_GT(syncs.back().diff().plugin_param_diffs(0).plugin_id(), 0u);
+  EXPECT_FLOAT_EQ(syncs.back().diff().plugin_param_diffs(0).value(), 0.42f);
+
+  // 4. Add & remove timeline clip -> rev 4 & rev 5, ClipDiff with same clip_id
+  {
+    hibiki::pb::commands::TrackCmd add_clip;
+    add_clip.set_action(
+        hibiki::pb::commands::TrackCmd::ACTION_ADD_TIMELINE_CLIP);
+    add_clip.mutable_target()->set_track_index(1);
+    add_clip.set_value(2.0f);
+    add_clip.mutable_clip_data()->set_duration_beats(4.0f);
+    hibiki::handleTrackCmd(add_clip, state, history);
+  }
+  ASSERT_EQ(syncs.size(), 4u);
+  EXPECT_EQ(syncs.back().revision(), 4u);
+  ASSERT_EQ(syncs.back().diff().clip_diffs_size(), 1);
+  const uint64_t clip_id = syncs.back().diff().clip_diffs(0).clip_id();
+  EXPECT_GT(clip_id, 0u);
+  EXPECT_FALSE(syncs.back().diff().clip_diffs(0).removed());
+
+  {
+    hibiki::pb::commands::TrackCmd rm_clip;
+    rm_clip.set_action(
+        hibiki::pb::commands::TrackCmd::ACTION_REMOVE_TIMELINE_CLIP);
+    rm_clip.mutable_target()->set_track_index(1);
+    rm_clip.mutable_target()->set_timeline_clip(0);
+    hibiki::handleTrackCmd(rm_clip, state, history);
+  }
+  ASSERT_EQ(syncs.size(), 5u);
+  EXPECT_EQ(syncs.back().revision(), 5u);
+  ASSERT_EQ(syncs.back().diff().clip_diffs_size(), 1);
+  EXPECT_EQ(syncs.back().diff().clip_diffs(0).clip_id(), clip_id);
+  EXPECT_TRUE(syncs.back().diff().clip_diffs(0).removed());
+
+  // 5. Undo -> rev 6, full snapshot restoring the removed clip
+  {
+    hibiki::pb::commands::ProjectCmd undo_cmd;
+    undo_cmd.set_action(hibiki::pb::commands::ProjectCmd::ACTION_UNDO);
+    hibiki::handleProjectCmd(undo_cmd, state, history);
+  }
+  ASSERT_EQ(syncs.size(), 6u);
+  EXPECT_EQ(syncs.back().revision(), 6u);
+  EXPECT_TRUE(syncs.back().is_full_snapshot());
+  EXPECT_EQ(syncs.back().full_snapshot().state_revision(), 6u);
+
+  // 6. RequestFullSync via dispatchIpcCommand -> full snapshot at rev 6
+  // without bumping revision
+  {
+    hibiki::pb::commands::Request req;
+    req.mutable_request_full_sync()->set_last_applied_revision(2);
+    std::string bytes;
+    ASSERT_TRUE(req.SerializeToString(&bytes));
+    ASSERT_TRUE(hibiki::dispatchIpcCommand(
+        reinterpret_cast<const uint8_t*>(bytes.data()), bytes.size(), state,
+        history));
+  }
+  ASSERT_EQ(syncs.size(), 7u);
+  EXPECT_EQ(syncs.back().revision(), 6u);
+  EXPECT_EQ(state.state_revision.load(), 6u);
+  EXPECT_TRUE(syncs.back().is_full_snapshot());
+  EXPECT_EQ(syncs.back().full_snapshot().channels_size(), 1);
+
+  // 7. Rejected command (self-routing cycle) must NOT bump revision or emit
+  // StateSync
+  {
+    hibiki::pb::commands::TrackCmd bad;
+    bad.set_action(hibiki::pb::commands::TrackCmd::ACTION_SET_OUTPUT_ROUTING);
+    bad.mutable_target()->set_track_index(1);
+    bad.set_target_track_index(1);
+    hibiki::handleTrackCmd(bad, state, history);
+  }
+  EXPECT_EQ(syncs.size(), 7u);
+  EXPECT_EQ(state.state_revision.load(), 6u);
+
+  hibiki::setNotificationHandler(nullptr);
+  hibiki::g_ipc_enabled = false;
 }
 
 }  // namespace hibiki

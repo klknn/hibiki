@@ -215,13 +215,13 @@ void sendNotificationTick(ProjectState& state) {
     cpu_pct = state.cpu_percent;
     osc_copy = state.oscilloscope;
   }
-  hibiki::sendPlayheadInfo((float)state.playhead_pos_sec, (float)state.bpm,
-                           state.is_timeline_playing, state.loop_enabled,
-                           (float)state.loop_start_sec,
-                           (float)state.loop_end_sec, state.is_recording,
-                           cpu_pct, &osc_copy,
-                           static_cast<int>(state.playback_mode.load()),
-                           state.swing_amount, state.selected_pattern_index);
+  hibiki::sendPlayheadInfo(
+      (float)state.playhead_pos_sec, (float)state.bpm,
+      state.is_timeline_playing, state.loop_enabled,
+      (float)state.loop_start_sec, (float)state.loop_end_sec,
+      state.is_recording, cpu_pct, &osc_copy,
+      static_cast<int>(state.playback_mode.load()), state.swing_amount,
+      state.selected_pattern_index, state.state_revision.load());
 
   hibiki::pb::notifications::Notification notification;
   auto* tl = notification.mutable_track_levels();

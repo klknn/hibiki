@@ -11,22 +11,33 @@ namespace {
 
 SequencerChannel* findOrCreateChannel(ProjectState& state, int ch_idx) {
   for (auto& ch : state.sequencer_channels) {
-    if (ch.channel_index == ch_idx) return &ch;
+    if (ch.channel_index == ch_idx) {
+      if (ch.channel_id == 0) ch.channel_id = state.allocEntityId();
+      return &ch;
+    }
   }
   SequencerChannel ch;
+  ch.channel_id = state.allocEntityId();
   ch.channel_index = ch_idx;
   state.sequencer_channels.push_back(ch);
   return &state.sequencer_channels.back();
 }
 
-SequencerPattern* findOrCreatePattern(ProjectState& state, int pat_idx) {
+SequencerPattern* findOrCreatePattern(ProjectState& state, int pat_idx,
+                                      bool* created = nullptr) {
   for (auto& pat : state.sequencer_patterns) {
-    if (pat.pattern_index == pat_idx) return &pat;
+    if (pat.pattern_index == pat_idx) {
+      if (pat.pattern_id == 0) pat.pattern_id = state.allocEntityId();
+      if (created) *created = false;
+      return &pat;
+    }
   }
   SequencerPattern pat;
+  pat.pattern_id = state.allocEntityId();
   pat.pattern_index = pat_idx;
   pat.name = "Pattern " + std::to_string(pat_idx + 1);
   state.sequencer_patterns.push_back(pat);
+  if (created) *created = true;
   return &state.sequencer_patterns.back();
 }
 
@@ -57,18 +68,40 @@ void handleSequencerCmd(const pb::commands::SequencerCmd& cmd,
           (cmd.playback_mode() == pb::core::PLAYBACK_MODE_SONG)
               ? SequencerPlaybackMode::SONG
               : SequencerPlaybackMode::PAT;
+      pb::notifications::ProjectMetaDiff meta;
+      meta.set_playback_mode(state.playback_mode == SequencerPlaybackMode::SONG
+                                 ? pb::core::PLAYBACK_MODE_SONG
+                                 : pb::core::PLAYBACK_MODE_PAT);
+      commitProjectMetaDiff(state, meta);
       sendAck("SEQ_SET_PLAYBACK_MODE", true);
       break;
     }
     case pb::commands::SequencerCmd::ACTION_SET_SWING: {
       state.swing_amount = std::clamp(cmd.value(), 0.0f, 1.0f);
+      pb::notifications::ProjectMetaDiff meta;
+      meta.set_swing_amount(state.swing_amount.load());
+      commitProjectMetaDiff(state, meta);
       sendAck("SEQ_SET_SWING", true);
       break;
     }
     case pb::commands::SequencerCmd::ACTION_SELECT_PATTERN: {
       std::lock_guard<std::mutex> lock(state.tracks_mutex);
       state.selected_pattern_index = std::max(0, pat_idx);
-      findOrCreatePattern(state, state.selected_pattern_index);
+      bool created = false;
+      SequencerPattern* pat =
+          findOrCreatePattern(state, state.selected_pattern_index, &created);
+      pb::notifications::StateDiff diff;
+      auto* meta = diff.mutable_project_meta();
+      meta->set_selected_pattern_index(state.selected_pattern_index.load());
+      meta->set_selected_pattern_id(pat->pattern_id);
+      if (created) {
+        auto* pd = diff.add_pattern_diffs();
+        pd->set_pattern_id(pat->pattern_id);
+        pd->set_pattern_index(static_cast<uint32_t>(pat->pattern_index));
+        pd->set_removed(false);
+        *pd->mutable_pattern() = BuildSequencerPatternProto(state, *pat);
+      }
+      commitStateDiff(state, std::move(diff));
       sendAck("SEQ_SELECT_PATTERN", true);
       break;
     }
@@ -81,6 +114,7 @@ void handleSequencerCmd(const pb::commands::SequencerCmd& cmd,
       if (cmd.length_steps() > 0) {
         pat->length_steps = std::clamp(cmd.length_steps(), 1, 64);
       }
+      commitPatternDiff(state, pat_idx);
       sendAck("SEQ_ADD_PATTERN", true);
       break;
     }
@@ -90,6 +124,7 @@ void handleSequencerCmd(const pb::commands::SequencerCmd& cmd,
       SequencerPattern* pat = findOrCreatePattern(state, pat_idx);
       const int len = std::clamp(cmd.length_steps(), 1, 64);
       pat->length_steps = len;
+      commitPatternDiff(state, pat_idx);
       sendAck("SEQ_SET_PATTERN_LENGTH", true);
       break;
     }
@@ -124,6 +159,8 @@ void handleSequencerCmd(const pb::commands::SequencerCmd& cmd,
           if (res.index >= 0 &&
               res.index < static_cast<int>(trk->plugins.size()) &&
               trk->plugins[res.index]) {
+            trk->SetPluginId(static_cast<size_t>(res.index),
+                             state.allocEntityId());
             auto& plugin = trk->plugins[res.index];
             std::vector<VstParamInfo> params;
             for (int i = 0; i < plugin->getParameterCount(); ++i) {
@@ -144,6 +181,7 @@ void handleSequencerCmd(const pb::commands::SequencerCmd& cmd,
             }
           }
         }
+        commitChannelDiff(state, ch_idx, /*include_generator_track=*/true);
       }
       sendAck("SEQ_ADD_CHANNEL", true);
       break;
@@ -154,6 +192,7 @@ void handleSequencerCmd(const pb::commands::SequencerCmd& cmd,
       SequencerChannel* ch = findOrCreateChannel(state, ch_idx);
       ch->mixer_insert = cmd.mixer_insert();
       syncChannelGeneratorTrack(state, *ch);
+      commitChannelDiff(state, ch_idx, /*include_generator_track=*/true);
       sendAck("SEQ_SET_CHANNEL_ROUTE", true);
       break;
     }
@@ -163,6 +202,7 @@ void handleSequencerCmd(const pb::commands::SequencerCmd& cmd,
       SequencerChannel* ch = findOrCreateChannel(state, ch_idx);
       ch->muted = cmd.enabled();
       syncChannelGeneratorTrack(state, *ch);
+      commitChannelDiff(state, ch_idx, /*include_generator_track=*/true);
       sendAck("SEQ_SET_CHANNEL_MUTE", true);
       break;
     }
@@ -172,6 +212,7 @@ void handleSequencerCmd(const pb::commands::SequencerCmd& cmd,
       SequencerChannel* ch = findOrCreateChannel(state, ch_idx);
       ch->soloed = cmd.enabled();
       syncChannelGeneratorTrack(state, *ch);
+      commitChannelDiff(state, ch_idx, /*include_generator_track=*/true);
       sendAck("SEQ_SET_CHANNEL_SOLO", true);
       break;
     }
@@ -181,6 +222,7 @@ void handleSequencerCmd(const pb::commands::SequencerCmd& cmd,
       SequencerChannel* ch = findOrCreateChannel(state, ch_idx);
       ch->volume = std::clamp(cmd.value(), 0.0f, 1.5f);
       syncChannelGeneratorTrack(state, *ch);
+      commitChannelDiff(state, ch_idx, /*include_generator_track=*/true);
       sendAck("SEQ_SET_CHANNEL_VOLUME", true);
       break;
     }
@@ -190,6 +232,7 @@ void handleSequencerCmd(const pb::commands::SequencerCmd& cmd,
       SequencerChannel* ch = findOrCreateChannel(state, ch_idx);
       ch->pan = std::clamp(cmd.value(), -1.0f, 1.0f);
       syncChannelGeneratorTrack(state, *ch);
+      commitChannelDiff(state, ch_idx, /*include_generator_track=*/true);
       sendAck("SEQ_SET_CHANNEL_PAN", true);
       break;
     }
@@ -206,6 +249,7 @@ void handleSequencerCmd(const pb::commands::SequencerCmd& cmd,
       if (sidx >= 0 && sidx < ChannelPatternStepData::kMaxSteps) {
         data.steps[sidx] = cmd.enabled();
       }
+      commitPatternDiff(state, pat_idx);
       sendAck("SEQ_SET_STEP", true);
       break;
     }
@@ -240,6 +284,7 @@ void handleSequencerCmd(const pb::commands::SequencerCmd& cmd,
             break;
         }
       }
+      commitPatternDiff(state, pat_idx);
       sendAck("SEQ_SET_STEP_GRAPH", true);
       break;
     }
@@ -249,6 +294,7 @@ void handleSequencerCmd(const pb::commands::SequencerCmd& cmd,
       SequencerPattern* pat = findOrCreatePattern(state, pat_idx);
       auto& data = pat->channels[ch_idx];
       data.notes.assign(cmd.notes().begin(), cmd.notes().end());
+      commitPatternDiff(state, pat_idx);
       sendAck("SEQ_SET_CHANNEL_NOTES", true);
       break;
     }

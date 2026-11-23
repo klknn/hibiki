@@ -862,16 +862,17 @@ absl::Status ApplyProjectState(ProjectState& state,
 
 void SyncProjectToGui(const ProjectState& state) {
   hibiki::sendClearProject();
-  hibiki::sendPlayheadInfo((float)state.playhead_pos_sec, (float)state.bpm,
-                           state.is_timeline_playing, state.loop_enabled,
-                           (float)state.loop_start_sec,
-                           (float)state.loop_end_sec, state.is_recording,
-                           state.cpu_percent, nullptr,
-                           static_cast<int>(state.playback_mode.load()),
-                           state.swing_amount, state.selected_pattern_index);
+  hibiki::sendPlayheadInfo(
+      (float)state.playhead_pos_sec, (float)state.bpm,
+      state.is_timeline_playing, state.loop_enabled,
+      (float)state.loop_start_sec, (float)state.loop_end_sec,
+      state.is_recording, state.cpu_percent, nullptr,
+      static_cast<int>(state.playback_mode.load()), state.swing_amount,
+      state.selected_pattern_index, state.state_revision.load());
 
   if (!state.sequencer_channels.empty() || !state.sequencer_patterns.empty()) {
     pb::notifications::SequencerSync sync;
+    sync.set_state_revision(state.state_revision.load());
     sync.set_playback_mode(state.playback_mode == SequencerPlaybackMode::SONG
                                ? pb::core::PLAYBACK_MODE_SONG
                                : pb::core::PLAYBACK_MODE_PAT);
@@ -1034,6 +1035,13 @@ void SyncProjectToGui(const ProjectState& state) {
                                       track->plugins);
     }
   }
+
+  // Emit authoritative Phase 1 full-snapshot StateSync at current revision.
+  pb::notifications::StateSync state_sync;
+  state_sync.set_revision(state.state_revision.load());
+  state_sync.set_is_full_snapshot(true);
+  *state_sync.mutable_full_snapshot() = BuildProjectSnapshot(state);
+  hibiki::sendStateSync(state_sync);
 }
 
 void CollectPatternBlockMidiEvents(const SequencerPattern& pat, int ch_idx,

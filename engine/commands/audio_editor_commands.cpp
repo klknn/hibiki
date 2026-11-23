@@ -131,7 +131,9 @@ void handleAudioEditorCmd(const pb::commands::AudioEditorCmd& cmd,
                                  state.bpm, tc->duration_beats,
                                  state.sample_rate);
           track->RemoveTimelineClip(clip_idx);
+          EnsureProjectEntityIds(state);
         }
+        commitTrackDiff(state, track_idx);
       }
       LOG(INFO) << "AudioEditor: applied to clip track=" << track_idx
                 << " clip=" << clip_idx << " path=" << temp_path.string();

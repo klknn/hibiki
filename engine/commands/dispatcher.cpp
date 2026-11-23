@@ -84,6 +84,12 @@ bool dispatchIpcCommand(const uint8_t* data, size_t size, ProjectState& state,
     case hibiki::pb::commands::Request::kSequencer:
       handleSequencerCmd(request.sequencer(), state, history);
       break;
+    case hibiki::pb::commands::Request::kRequestFullSync: {
+      std::lock_guard<std::mutex> lock(state.tracks_mutex);
+      EnsureProjectEntityIds(state);
+      emitFullStateSync(state);
+      break;
+    }
     case hibiki::pb::commands::Request::COMMAND_NOT_SET:
       break;
   }

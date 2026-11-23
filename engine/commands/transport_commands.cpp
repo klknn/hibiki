@@ -19,12 +19,17 @@ namespace hibiki {
 void handleTransportCmd(const pb::commands::TransportCmd& cmd,
                         ProjectState& state) {
   switch (cmd.action()) {
-    case pb::commands::TransportCmd::ACTION_PLAY:
+    case pb::commands::TransportCmd::ACTION_PLAY: {
       state.is_timeline_playing = true;
+      pb::notifications::ProjectMetaDiff meta;
+      meta.set_transport_state(pb::core::TRANSPORT_STATE_PLAYING);
+      commitProjectMetaDiff(state, meta);
       sendAck("PLAY", true);
       break;
+    }
     case pb::commands::TransportCmd::ACTION_STOP: {
       std::lock_guard<std::mutex> lock(state.tracks_mutex);
+      bool recorded_any = false;
       // Finalize recording if active
       if (state.is_recording) {
         state.is_recording = false;
@@ -96,11 +101,13 @@ void handleTransportCmd(const pb::commands::TransportCmd& cmd,
 
             double duration_sec = dur_beats / beats_per_sec;
             auto tc = std::make_unique<TimelineClip>();
+            tc->clip_id = state.allocEntityId();
             tc->start_time_sec = state.record_start_sec;
             tc->duration_beats = dur_beats;
             tc->duration_sec = duration_sec;
             tc->clip = std::move(clip);
             track->timeline_clips.push_back(std::move(tc));
+            recorded_any = true;
             int clip_idx = (int)track->timeline_clips.size() - 1;
 
             // Debug: log timing values for MIDI recording
@@ -264,10 +271,12 @@ void handleTransportCmd(const pb::commands::TransportCmd& cmd,
             }
 
             auto tc = std::make_unique<TimelineClip>();
+            tc->clip_id = state.allocEntityId();
             tc->start_time_sec = state.record_start_sec;
             tc->duration_sec = duration_sec;
             tc->clip = std::move(clip);
             track->timeline_clips.push_back(std::move(tc));
+            recorded_any = true;
             int clip_idx = (int)track->timeline_clips.size() - 1;
 
             sendTimelineClipInfo(
@@ -293,6 +302,13 @@ void handleTransportCmd(const pb::commands::TransportCmd& cmd,
       state.is_timeline_playing = false;
       for (auto& pair : state.tracks) {
         pair.second->Stop();
+      }
+      if (recorded_any) {
+        commitFullStateSync(state);
+      } else {
+        pb::notifications::ProjectMetaDiff meta;
+        meta.set_transport_state(pb::core::TRANSPORT_STATE_STOPPED);
+        commitProjectMetaDiff(state, meta);
       }
       sendAck("STOP", true);
       break;
@@ -324,6 +340,11 @@ void handleTransportCmd(const pb::commands::TransportCmd& cmd,
       }
       state.is_recording = true;
       state.is_timeline_playing = true;
+      {
+        pb::notifications::ProjectMetaDiff meta;
+        meta.set_transport_state(pb::core::TRANSPORT_STATE_RECORDING);
+        commitProjectMetaDiff(state, meta);
+      }
       sendAck("RECORD", true);
       break;
     }
@@ -331,19 +352,29 @@ void handleTransportCmd(const pb::commands::TransportCmd& cmd,
       state.playhead_pos_sec = cmd.seek_pos();
       sendAck("SEEK", true);
       break;
-    case pb::commands::TransportCmd::ACTION_SET_LOOP:
+    case pb::commands::TransportCmd::ACTION_SET_LOOP: {
       state.loop_enabled = cmd.loop_enabled();
       state.loop_start_sec = cmd.loop_start();
       state.loop_end_sec = cmd.loop_end();
       LOG(INFO) << "Loop " << (state.loop_enabled ? "enabled" : "disabled")
                 << " [" << state.loop_start_sec << "s, " << state.loop_end_sec
                 << "s]";
+      pb::notifications::ProjectMetaDiff meta;
+      meta.set_loop_enabled(state.loop_enabled.load());
+      meta.set_loop_start_sec(state.loop_start_sec.load());
+      meta.set_loop_end_sec(state.loop_end_sec.load());
+      commitProjectMetaDiff(state, meta);
       sendAck("SET_LOOP", true);
       break;
-    case pb::commands::TransportCmd::ACTION_SET_METRONOME:
+    }
+    case pb::commands::TransportCmd::ACTION_SET_METRONOME: {
       state.metronome_enabled = cmd.enabled();
+      pb::notifications::ProjectMetaDiff meta;
+      meta.set_metronome_enabled(state.metronome_enabled.load());
+      commitProjectMetaDiff(state, meta);
       sendAck("SET_METRONOME", true);
       break;
+    }
     case pb::commands::TransportCmd::ACTION_PANIC: {
       std::lock_guard<std::mutex> lock(state.tracks_mutex);
       for (auto& pair : state.tracks) {
@@ -355,14 +386,22 @@ void handleTransportCmd(const pb::commands::TransportCmd& cmd,
       sendAck("PANIC", true);
       break;
     }
-    case pb::commands::TransportCmd::ACTION_SET_MASTER_VOLUME:
+    case pb::commands::TransportCmd::ACTION_SET_MASTER_VOLUME: {
       state.master_volume = std::clamp(cmd.value(), 0.0f, 1.5f);
+      pb::notifications::ProjectMetaDiff meta;
+      meta.set_master_volume(state.master_volume.load());
+      commitProjectMetaDiff(state, meta);
       sendAck("SET_MASTER_VOLUME", true);
       break;
-    case pb::commands::TransportCmd::ACTION_SET_MASTER_PITCH:
+    }
+    case pb::commands::TransportCmd::ACTION_SET_MASTER_PITCH: {
       state.master_pitch = std::clamp(cmd.value(), -12.0f, 12.0f);
+      pb::notifications::ProjectMetaDiff meta;
+      meta.set_master_pitch(state.master_pitch.load());
+      commitProjectMetaDiff(state, meta);
       sendAck("SET_MASTER_PITCH", true);
       break;
+    }
     default:
       break;
   }

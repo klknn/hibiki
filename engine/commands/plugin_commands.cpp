@@ -71,6 +71,8 @@ void handlePluginCmd(const pb::commands::PluginCmd& cmd, ProjectState& state,
           displaced = std::move(result.displaced);
           int target_idx = result.index;
           if (target_idx != -1) {
+            track->SetPluginId(static_cast<size_t>(target_idx),
+                               state.allocEntityId());
             auto& plugin = track->plugins[target_idx];
             bool bp = track->plugin_bypass.count(target_idx) > 0;
             const auto params = collectParams(*plugin);
@@ -98,6 +100,7 @@ void handlePluginCmd(const pb::commands::PluginCmd& cmd, ProjectState& state,
                               collectParams(*p), pbp, track->GetPluginMix(i));
               }
             }
+            commitTrackDiff(state, tidx);
           } else {
             sendLog("Failed to load plugin: " + vpath);
           }
@@ -134,6 +137,7 @@ void handlePluginCmd(const pb::commands::PluginCmd& cmd, ProjectState& state,
               sendParamList(tidx, i, p->getName(), p->isInstrument(),
                             collectParams(*p), pbp, track->GetPluginMix(i));
             }
+            commitTrackDiff(state, tidx);
           }
         } else {
           sendAck("REMOVE_PLUGIN", false);
@@ -166,6 +170,7 @@ void handlePluginCmd(const pb::commands::PluginCmd& cmd, ProjectState& state,
         if (pidx >= 0 && pidx < (int)plugins.size()) {
           plugins[pidx]->setParameterValue(param_id, value);
           sendParamValueChange(tidx, pidx, param_id, value);
+          commitPluginParamDiff(state, tidx, pidx, param_id, value);
         }
       }
       break;
@@ -261,6 +266,7 @@ void handlePluginCmd(const pb::commands::PluginCmd& cmd, ProjectState& state,
             notification.SerializeToString(&data);
             sendNotification(reinterpret_cast<const uint8_t*>(data.data()),
                              data.size());
+            commitTrackDiff(state, tidx);
             sendAck("LOAD_SAMPLE", true);
           } else {
             sendAck("LOAD_SAMPLE", false);
@@ -284,6 +290,7 @@ void handlePluginCmd(const pb::commands::PluginCmd& cmd, ProjectState& state,
         } else {
           track->plugin_sidechain[pidx] = {sc_tidx};
         }
+        commitTrackDiff(state, tidx);
         sendAck("SET_SIDECHAIN", true);
       } else {
         sendAck("SET_SIDECHAIN", false);
@@ -303,6 +310,7 @@ void handlePluginCmd(const pb::commands::PluginCmd& cmd, ProjectState& state,
         }
         LOG(INFO) << "Plugin " << pidx << " on track " << tidx
                   << (bypassed ? " bypassed" : " enabled");
+        commitTrackDiff(state, tidx);
         sendAck("SET_PLUGIN_BYPASS", true);
       } else {
         sendAck("SET_PLUGIN_BYPASS", false);
@@ -329,6 +337,7 @@ void handlePluginCmd(const pb::commands::PluginCmd& cmd, ProjectState& state,
               sendParamList(tidx, i, p->getName(), p->isInstrument(),
                             collectParams(*p), pbp, track->GetPluginMix(i));
             }
+            commitTrackDiff(state, tidx);
           }
         }
       }
@@ -343,6 +352,7 @@ void handlePluginCmd(const pb::commands::PluginCmd& cmd, ProjectState& state,
       std::lock_guard<std::mutex> lock(state.tracks_mutex);
       auto track = GetOrCreateTrack(state, tidx);
       track->plugin_mix[pidx] = mix;
+      commitTrackDiff(state, tidx);
       sendAck("SET_PLUGIN_MIX", true);
       break;
     }
@@ -605,6 +615,9 @@ void handleDrumPadCmd(const pb::commands::DrumPadCmd& cmd,
     LOG(ERROR) << "Drum pad command failed: " << status.message();
     sendAck("DRUM_PAD_CMD", false);
   } else {
+    if (cmd.action() != pb::commands::DrumPadCmd::ACTION_SHOW_GUI) {
+      commitTrackDiff(state, tidx);
+    }
     sendAck("DRUM_PAD_CMD", true);
   }
 }

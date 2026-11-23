@@ -336,6 +336,16 @@ hibiki::pb::core::Track BuildTrackProto(int idx, const Track& track) {
   for (size_t pi = 0; pi < track.plugins.size(); ++pi) {
     ts.add_plugin_mix(track.GetPluginMix(static_cast<int>(pi)));
   }
+  if (track.freeze_state.is_frozen ||
+      !track.freeze_state.frozen_wav_path.empty()) {
+    auto* fs = ts.mutable_freeze_state();
+    fs->set_is_frozen(track.freeze_state.is_frozen);
+    fs->set_frozen_wav_path(track.freeze_state.frozen_wav_path);
+    fs->set_frozen_revision(track.freeze_state.frozen_revision);
+    fs->set_tail_sec(track.freeze_state.tail_sec);
+    fs->set_sample_rate(track.freeze_state.sample_rate);
+    fs->set_duration_sec(track.freeze_state.duration_sec);
+  }
 
   for (size_t pi = 0; pi < track.plugins.size(); ++pi) {
     const auto& plugin = track.plugins[pi];
@@ -1011,6 +1021,29 @@ void RestoreTrackFromProto(ProjectState& state,
     track->automation_lanes.push_back(
         BuildAutomationLaneFromProto(state, lane_data));
   }
+  if (track_data.has_freeze_state()) {
+    const auto& fs = track_data.freeze_state();
+    track->freeze_state.is_frozen = fs.is_frozen();
+    track->freeze_state.frozen_wav_path = fs.frozen_wav_path();
+    track->freeze_state.frozen_revision = fs.frozen_revision();
+    track->freeze_state.tail_sec = fs.tail_sec();
+    track->freeze_state.sample_rate =
+        fs.sample_rate() > 0 ? fs.sample_rate() : static_cast<int>(sr);
+    track->freeze_state.duration_sec = fs.duration_sec();
+    if (track->freeze_state.is_frozen &&
+        !track->freeze_state.frozen_wav_path.empty()) {
+      int ch = 2;
+      double dur = 0.0;
+      if (LoadWav(track->freeze_state.frozen_wav_path,
+                  track->freeze_state.frozen_audio_data, ch, dur)
+              .ok()) {
+        track->freeze_state.frozen_num_channels = ch;
+        if (track->freeze_state.duration_sec <= 0.0) {
+          track->freeze_state.duration_sec = dur;
+        }
+      }
+    }
+  }
 }
 
 // Helper: populate a ProjectState from a Project protobuf (no plugin loading)
@@ -1347,6 +1380,30 @@ static void LoadTracksFromProto(ProjectState& state,
         lane.clips.push_back(std::move(tc));
       }
       track->automation_lanes.push_back(std::move(lane));
+    }
+    if (track_data.has_freeze_state()) {
+      const auto& fs = track_data.freeze_state();
+      track->freeze_state.is_frozen = fs.is_frozen();
+      track->freeze_state.frozen_wav_path = fs.frozen_wav_path();
+      track->freeze_state.frozen_revision = fs.frozen_revision();
+      track->freeze_state.tail_sec = fs.tail_sec();
+      track->freeze_state.sample_rate =
+          fs.sample_rate() > 0 ? fs.sample_rate()
+                               : static_cast<int>(state.sample_rate);
+      track->freeze_state.duration_sec = fs.duration_sec();
+      if (track->freeze_state.is_frozen &&
+          !track->freeze_state.frozen_wav_path.empty()) {
+        int ch = 2;
+        double dur = 0.0;
+        if (LoadWav(track->freeze_state.frozen_wav_path,
+                    track->freeze_state.frozen_audio_data, ch, dur)
+                .ok()) {
+          track->freeze_state.frozen_num_channels = ch;
+          if (track->freeze_state.duration_sec <= 0.0) {
+            track->freeze_state.duration_sec = dur;
+          }
+        }
+      }
     }
   }
 
@@ -2113,7 +2170,17 @@ AudioGraph* RebuildAndPublishAudioGraph(ProjectState& state,
   for (auto& [tidx, track] : state.tracks) {
     if (!track) continue;
     int cur_node = -1;
-    if (track->track_type == Track::TrackType::NORMAL) {
+    if (track->freeze_state.is_frozen &&
+        track->track_type == Track::TrackType::NORMAL) {
+      cur_node = d_graph_builder_add_audio_stream(
+          b, tidx,
+          track->freeze_state.frozen_audio_data.empty()
+              ? nullptr
+              : track->freeze_state.frozen_audio_data.data(),
+          static_cast<int>(track->freeze_state.frozen_audio_data.size()),
+          track->freeze_state.frozen_num_channels, nullptr, track.get());
+      track_entry_node[tidx] = cur_node;
+    } else if (track->track_type == Track::TrackType::NORMAL) {
       int inst_lat = 0;
       if (!track->plugins.empty() && track->plugins[0] &&
           track->plugins[0]->isInstrument() && !track->plugin_bypass.count(0)) {
@@ -2131,20 +2198,23 @@ AudioGraph* RebuildAndPublishAudioGraph(ProjectState& state,
       track_entry_node[tidx] = cur_node;
     }
 
-    for (size_t pi = 0; pi < track->plugins.size(); ++pi) {
-      if (!track->plugins[pi]) continue;
-      if (pi == 0 && track->plugins[pi]->isInstrument()) continue;
-      const bool bp = track->plugin_bypass.count(static_cast<int>(pi)) > 0;
-      const float mix = track->GetPluginMix(static_cast<int>(pi));
-      const int lat = (!bp && mix > 0.0001f)
-                          ? std::max(0, track->plugins[pi]->getLatencySamples())
-                          : 0;
-      const int pnode =
-          d_graph_builder_add_plugin(b, tidx, static_cast<int>(pi), nullptr,
-                                     track->plugins[pi].get(), lat, mix, bp);
-      d_graph_builder_add_edge(b, cur_node, pnode, 1.0f, false);
-      plugin_node_map[{tidx, static_cast<int>(pi)}] = pnode;
-      cur_node = pnode;
+    if (!track->freeze_state.is_frozen) {
+      for (size_t pi = 0; pi < track->plugins.size(); ++pi) {
+        if (!track->plugins[pi]) continue;
+        if (pi == 0 && track->plugins[pi]->isInstrument()) continue;
+        const bool bp = track->plugin_bypass.count(static_cast<int>(pi)) > 0;
+        const float mix = track->GetPluginMix(static_cast<int>(pi));
+        const int lat =
+            (!bp && mix > 0.0001f)
+                ? std::max(0, track->plugins[pi]->getLatencySamples())
+                : 0;
+        const int pnode =
+            d_graph_builder_add_plugin(b, tidx, static_cast<int>(pi), nullptr,
+                                       track->plugins[pi].get(), lat, mix, bp);
+        d_graph_builder_add_edge(b, cur_node, pnode, 1.0f, false);
+        plugin_node_map[{tidx, static_cast<int>(pi)}] = pnode;
+        cur_node = pnode;
+      }
     }
 
     const int sc_tap = d_graph_builder_add_meter_tap(
@@ -2297,12 +2367,14 @@ void RenderProjectAudioBlock(ProjectState& state, HostProcessContext& context,
   for (const auto& p : state.tracks) {
     p.second->rt_sc_valid = false;
     int self_lat = 0;
-    for (size_t pi = 0; pi < p.second->plugins.size(); ++pi) {
-      if (!p.second->plugins[pi]) continue;
-      if (p.second->plugin_bypass.count(static_cast<int>(pi))) continue;
-      if (pi > 0 && p.second->GetPluginMix(static_cast<int>(pi)) <= 0.0001f)
-        continue;
-      self_lat += std::max(0, p.second->plugins[pi]->getLatencySamples());
+    if (!p.second->freeze_state.is_frozen) {
+      for (size_t pi = 0; pi < p.second->plugins.size(); ++pi) {
+        if (!p.second->plugins[pi]) continue;
+        if (p.second->plugin_bypass.count(static_cast<int>(pi))) continue;
+        if (pi > 0 && p.second->GetPluginMix(static_cast<int>(pi)) <= 0.0001f)
+          continue;
+        self_lat += std::max(0, p.second->plugins[pi]->getLatencySamples());
+      }
     }
     p.second->rt_self_latency_samples = self_lat;
     p.second->rt_arrival_latency_samples = 0;
@@ -2375,600 +2447,642 @@ void RenderProjectAudioBlock(ProjectState& state, HostProcessContext& context,
   }
 
   auto renderTrack = [&](Track* track, int track_idx, bool render_content) {
-    // 0. Apply Automation & Modulation (per-plugin + cross-track
-    // GlobalModulators) before instruments and effects render so slot-0 synths
-    // and insert FX both receive up-to-date values on the current block without
-    // cumulative drift.
-    if (cur_playing) {
-      double current_beats = cur_playhead * bps;
-      double end_beats = (cur_playhead + time_per_block) * bps;
-      std::map<int, std::vector<ParamAutomationEvent>> per_plugin_events;
-      for (const auto& lane : track->automation_lanes) {
-        if (!lane.clips.empty() && lane.plugin_idx >= 0 &&
-            lane.plugin_idx < static_cast<int>(track->plugins.size()) &&
-            track->plugins[lane.plugin_idx]) {
-          float start_val = GetAutomationValue(lane, current_beats, cur_bpm);
-          auto& evs = per_plugin_events[lane.plugin_idx];
-          evs.push_back({0, lane.param_id, start_val});
-
-          // Emit interior automation breakpoints falling inside this block for
-          // sample-accurate delivery.
-          for (const auto& tc : lane.clips) {
-            if (!tc || !tc->clip || tc->clip->type != Clip::AUTOMATION)
-              continue;
-            double clip_start_b = tc->start_time_sec * bps;
-            double clip_end_b = clip_start_b + tc->duration_beats;
-            if (clip_end_b <= current_beats || clip_start_b >= end_beats)
-              continue;
-            for (const auto& pt : tc->clip->automation_points) {
-              double pt_beats = clip_start_b + pt.time_beats();
-              if (pt_beats > current_beats && pt_beats < end_beats) {
-                int off = static_cast<int>(((pt_beats - current_beats) / bps) *
-                                           sample_rate);
-                off = std::clamp(off, 1, std::max(1, bs - 1));
-                evs.push_back({off, lane.param_id, pt.value()});
-              }
+    // Fast path for frozen tracks (Phase 6): bypass generator, clips,
+    // automation, modulation, and insert FX completely so plugin process()
+    // call count is 0, and play back the pre-rendered 32-bit float stem
+    // directly into bufferL/bufferR (post-insert / pre-fader).
+    if (track->freeze_state.is_frozen) {
+      std::fill_n(bufferL, bs, 0.0);
+      std::fill_n(bufferR, bs, 0.0);
+      if (cur_playing && !track->freeze_state.frozen_audio_data.empty()) {
+        const int ch = std::max(1, track->freeze_state.frozen_num_channels);
+        const int64_t total_frames =
+            static_cast<int64_t>(track->freeze_state.frozen_audio_data.size()) /
+            ch;
+        const int64_t start_frame =
+            static_cast<int64_t>(std::llround(cur_playhead * sample_rate));
+        const float* src = track->freeze_state.frozen_audio_data.data();
+        for (int i = 0; i < bs; ++i) {
+          const int64_t f = start_frame + i;
+          if (f >= 0 && f < total_frames) {
+            if (ch >= 2) {
+              bufferL[i] = static_cast<double>(src[f * ch]);
+              bufferR[i] = static_cast<double>(src[f * ch + 1]);
+            } else {
+              bufferL[i] = static_cast<double>(src[f]);
+              bufferR[i] = static_cast<double>(src[f]);
             }
           }
-
-          float end_val = GetAutomationValue(lane, end_beats, cur_bpm);
-          if (bs > 1 && std::abs(end_val - start_val) > 1e-6f) {
-            evs.push_back({bs - 1, lane.param_id, end_val});
-          }
-          track->setBaseParam(lane.plugin_idx, lane.param_id, end_val);
         }
       }
+    } else {
+      // 0. Apply Automation & Modulation (per-plugin + cross-track
+      // GlobalModulators) before instruments and effects render so slot-0
+      // synths and insert FX both receive up-to-date values on the current
+      // block without cumulative drift.
+      if (cur_playing) {
+        double current_beats = cur_playhead * bps;
+        double end_beats = (cur_playhead + time_per_block) * bps;
+        std::map<int, std::vector<ParamAutomationEvent>> per_plugin_events;
+        for (const auto& lane : track->automation_lanes) {
+          if (!lane.clips.empty() && lane.plugin_idx >= 0 &&
+              lane.plugin_idx < static_cast<int>(track->plugins.size()) &&
+              track->plugins[lane.plugin_idx]) {
+            float start_val = GetAutomationValue(lane, current_beats, cur_bpm);
+            auto& evs = per_plugin_events[lane.plugin_idx];
+            evs.push_back({0, lane.param_id, start_val});
 
-      // 0b. Evaluate Clip-Bound Automation lanes embedded inside TimelineClips
-      // (and SequencerPatterns referenced by pattern clips or active in PAT
-      // mode).
-      auto applyClipLaneOverWindow = [&](const ClipAutomationLane& cal,
-                                         double local_start_beats,
-                                         double local_end_beats) {
-        if (cal.points.empty()) return;
-        if (cal.target_track_index >= 0 && cal.target_track_index != track_idx)
-          return;
-        int pidx = cal.plugin_idx;
-        if (cal.plugin_id != 0) {
-          for (size_t pi = 0; pi < track->plugin_ids.size(); ++pi) {
-            if (track->plugin_ids[pi] == cal.plugin_id) {
-              pidx = static_cast<int>(pi);
-              break;
-            }
-          }
-        }
-        if (pidx < 0 || pidx >= static_cast<int>(track->plugins.size()) ||
-            !track->plugins[pidx])
-          return;
-        float start_val =
-            EvaluateAutomationPoints(cal.points, local_start_beats);
-        auto& evs = per_plugin_events[pidx];
-        evs.push_back({0, cal.param_id, start_val});
-        for (const auto& pt : cal.points) {
-          if (pt.time_beats() > local_start_beats &&
-              pt.time_beats() < local_end_beats) {
-            int off = static_cast<int>(
-                ((pt.time_beats() - local_start_beats) / bps) * sample_rate);
-            off = std::clamp(off, 1, std::max(1, bs - 1));
-            evs.push_back({off, cal.param_id, pt.value()});
-          }
-        }
-        float end_val = EvaluateAutomationPoints(cal.points, local_end_beats);
-        if (bs > 1 && std::abs(end_val - start_val) > 1e-6f) {
-          evs.push_back({bs - 1, cal.param_id, end_val});
-        }
-        track->setBaseParam(pidx, cal.param_id, end_val);
-      };
-
-      if (allow_timeline_clips) {
-        for (const auto& tc : track->timeline_clips) {
-          if (!tc || tc->muted) continue;
-          double clip_start_b = tc->start_time_sec * bps;
-          double clip_dur_b =
-              tc->duration_beats > 0.0
-                  ? tc->duration_beats
-                  : (tc->duration_sec > 0.0 ? tc->duration_sec * bps : 0.0);
-          if (clip_dur_b <= 0.0) continue;
-          double clip_end_b = clip_start_b + clip_dur_b;
-          if (end_beats <= clip_start_b || current_beats >= clip_end_b)
-            continue;
-
-          double local_start_b = std::max(0.0, current_beats - clip_start_b) +
-                                 tc->trim_start_beats;
-          double local_end_b = std::min(clip_dur_b, end_beats - clip_start_b) +
-                               tc->trim_start_beats;
-          if (tc->clip && tc->clip->is_loop && tc->loop_interval_beats > 0.0) {
-            local_start_b = tc->trim_start_beats +
-                            std::fmod(local_start_b - tc->trim_start_beats,
-                                      tc->loop_interval_beats);
-            local_end_b = local_start_b + (end_beats - current_beats);
-          }
-
-          for (const auto& cal : tc->clip_automation_lanes) {
-            applyClipLaneOverWindow(cal, local_start_b, local_end_b);
-          }
-
-          // If this TimelineClip is a SequencerPattern clip, also evaluate the
-          // pattern's own clip_automation_lanes!
-          if (tc->pattern_index >= 0) {
-            for (const auto& pat : state.sequencer_patterns) {
-              if (pat.pattern_index == tc->pattern_index) {
-                for (const auto& cal : pat.clip_automation_lanes) {
-                  applyClipLaneOverWindow(cal, local_start_b, local_end_b);
+            // Emit interior automation breakpoints falling inside this block
+            // for sample-accurate delivery.
+            for (const auto& tc : lane.clips) {
+              if (!tc || !tc->clip || tc->clip->type != Clip::AUTOMATION)
+                continue;
+              double clip_start_b = tc->start_time_sec * bps;
+              double clip_end_b = clip_start_b + tc->duration_beats;
+              if (clip_end_b <= current_beats || clip_start_b >= end_beats)
+                continue;
+              for (const auto& pt : tc->clip->automation_points) {
+                double pt_beats = clip_start_b + pt.time_beats();
+                if (pt_beats > current_beats && pt_beats < end_beats) {
+                  int off = static_cast<int>(
+                      ((pt_beats - current_beats) / bps) * sample_rate);
+                  off = std::clamp(off, 1, std::max(1, bs - 1));
+                  evs.push_back({off, lane.param_id, pt.value()});
                 }
-                break;
               }
             }
-          }
-        }
-      } else if (!state.sequencer_patterns.empty()) {
-        // PAT mode: evaluate selected pattern's clip_automation_lanes wrapped
-        // to the pattern length.
-        int sel = state.selected_pattern_index.load(std::memory_order_relaxed);
-        for (const auto& pat : state.sequencer_patterns) {
-          if (pat.pattern_index == sel) {
-            double pat_beats = std::max(1, pat.length_steps) * 0.25;
-            double local_start_b = std::fmod(current_beats, pat_beats);
-            double local_end_b = local_start_b + (end_beats - current_beats);
-            for (const auto& cal : pat.clip_automation_lanes) {
-              applyClipLaneOverWindow(cal, local_start_b, local_end_b);
+
+            float end_val = GetAutomationValue(lane, end_beats, cur_bpm);
+            if (bs > 1 && std::abs(end_val - start_val) > 1e-6f) {
+              evs.push_back({bs - 1, lane.param_id, end_val});
             }
-            break;
+            track->setBaseParam(lane.plugin_idx, lane.param_id, end_val);
           }
         }
-      }
 
-      for (auto& [pidx, evs] : per_plugin_events) {
-        std::stable_sort(
-            evs.begin(), evs.end(),
-            [](const ParamAutomationEvent& a, const ParamAutomationEvent& b) {
-              return a.sample_offset < b.sample_offset;
-            });
-        track->plugins[pidx]->queueParamEvents(evs);
-      }
-    }
-
-    {
-      std::map<std::pair<int, uint32_t>, double> mod_offsets;
-      for (auto& [pidx, pmod] : track->modulations) {
-        if (pidx < 0 || pidx >= static_cast<int>(track->plugins.size()) ||
-            !track->plugins[pidx])
-          continue;
-        for (int s = 0; s < Modulator::kMaxSlots; ++s) {
-          auto& mod = pmod.slots[s];
-          if (!mod.assigned || mod.depth == 0.0f) continue;
-          float offset = mod.tick(bs, sample_rate, cur_bpm);
-          mod_offsets[{pidx, mod.param_id}] += static_cast<double>(offset);
-        }
-      }
-      for (const auto& gmod : state.global_modulators) {
-        if (!gmod.enabled) continue;
-        for (const auto& dest : gmod.destinations) {
-          const bool track_match = (dest.track_id != 0 && track->track_id != 0)
-                                       ? (dest.track_id == track->track_id)
-                                       : (dest.track_index == track_idx);
-          if (!track_match) continue;
-          int pidx = dest.plugin_index;
-          if (dest.plugin_id != 0) {
-            for (size_t i = 0; i < track->plugin_ids.size(); ++i) {
-              if (track->plugin_ids[i] == dest.plugin_id) {
-                pidx = static_cast<int>(i);
+        // 0b. Evaluate Clip-Bound Automation lanes embedded inside
+        // TimelineClips (and SequencerPatterns referenced by pattern clips or
+        // active in PAT mode).
+        auto applyClipLaneOverWindow = [&](const ClipAutomationLane& cal,
+                                           double local_start_beats,
+                                           double local_end_beats) {
+          if (cal.points.empty()) return;
+          if (cal.target_track_index >= 0 &&
+              cal.target_track_index != track_idx)
+            return;
+          int pidx = cal.plugin_idx;
+          if (cal.plugin_id != 0) {
+            for (size_t pi = 0; pi < track->plugin_ids.size(); ++pi) {
+              if (track->plugin_ids[pi] == cal.plugin_id) {
+                pidx = static_cast<int>(pi);
                 break;
               }
             }
           }
           if (pidx < 0 || pidx >= static_cast<int>(track->plugins.size()) ||
               !track->plugins[pidx])
-            continue;
-          float offset = gmod.computeOffset(dest.depth, dest.bipolar);
-          mod_offsets[{pidx, dest.param_id}] += static_cast<double>(offset);
-        }
-      }
-      for (const auto& [key, total_offset] : mod_offsets) {
-        auto* plugin = track->plugins[key.first].get();
-        double base =
-            track->getOrCaptureBaseParam(key.first, key.second, plugin);
-        double modulated = std::clamp(base + total_offset, 0.0, 1.0);
-        plugin->setParameterValue(key.second, modulated);
-      }
-    }
-    if (track->track_type == Track::TrackType::GROUP ||
-        track->track_type == Track::TrackType::AUX) {
-      for (int i = 0; i < bs; ++i) {
-        bufferL[i] = track->rt_bus_in_l[i];
-        bufferR[i] = track->rt_bus_in_r[i];
-      }
-    } else {
-      std::fill_n(bufferL, bs, 0.0);
-      std::fill_n(bufferR, bs, 0.0);
-    }
-
-    if (render_content) {
-      // 1. Session clip playback
-      ws.clipMidiEvents.clear();
-      if (track->playing_slot >= 0 && track->clips.count(track->playing_slot) &&
-          track->clips[track->playing_slot]) {
-        auto& clip = track->clips[track->playing_slot];
-        if (clip->type == Clip::Type::AUDIO) {
-          int start_sample =
-              static_cast<int>(track->current_time_sec * sample_rate);
-          d_render_session_audio_clip_block(
-              clip->audio_data.data(),
-              static_cast<int>(clip->audio_data.size()), clip->num_channels,
-              clip->is_loop, start_sample, bufferL, bufferR, bs);
-        } else if (clip->type == Clip::Type::MIDI) {
-          double current_beats = track->current_time_sec * bps;
-          double block_end_beats =
-              (track->current_time_sec + time_per_block) * bps;
-          double loop_beats =
-              clip->duration_beats > 0 ? clip->duration_beats : 4.0;
-          if (clip->is_loop && loop_beats > 0) {
-            current_beats = std::fmod(current_beats, loop_beats);
-            block_end_beats = current_beats + time_per_block * bps;
+            return;
+          float start_val =
+              EvaluateAutomationPoints(cal.points, local_start_beats);
+          auto& evs = per_plugin_events[pidx];
+          evs.push_back({0, cal.param_id, start_val});
+          for (const auto& pt : cal.points) {
+            if (pt.time_beats() > local_start_beats &&
+                pt.time_beats() < local_end_beats) {
+              int off = static_cast<int>(
+                  ((pt.time_beats() - local_start_beats) / bps) * sample_rate);
+              off = std::clamp(off, 1, std::max(1, bs - 1));
+              evs.push_back({off, cal.param_id, pt.value()});
+            }
           }
-          for (const auto& me : clip->midi_events) {
-            if (me.beats >= current_beats && me.beats < block_end_beats) {
-              MidiNoteEvent e;
-              double event_sec = me.beats / bps - track->current_time_sec;
-              if (clip->is_loop && loop_beats > 0) {
-                event_sec = (me.beats - current_beats) / bps;
+          float end_val = EvaluateAutomationPoints(cal.points, local_end_beats);
+          if (bs > 1 && std::abs(end_val - start_val) > 1e-6f) {
+            evs.push_back({bs - 1, cal.param_id, end_val});
+          }
+          track->setBaseParam(pidx, cal.param_id, end_val);
+        };
+
+        if (allow_timeline_clips) {
+          for (const auto& tc : track->timeline_clips) {
+            if (!tc || tc->muted) continue;
+            double clip_start_b = tc->start_time_sec * bps;
+            double clip_dur_b =
+                tc->duration_beats > 0.0
+                    ? tc->duration_beats
+                    : (tc->duration_sec > 0.0 ? tc->duration_sec * bps : 0.0);
+            if (clip_dur_b <= 0.0) continue;
+            double clip_end_b = clip_start_b + clip_dur_b;
+            if (end_beats <= clip_start_b || current_beats >= clip_end_b)
+              continue;
+
+            double local_start_b = std::max(0.0, current_beats - clip_start_b) +
+                                   tc->trim_start_beats;
+            double local_end_b =
+                std::min(clip_dur_b, end_beats - clip_start_b) +
+                tc->trim_start_beats;
+            if (tc->clip && tc->clip->is_loop &&
+                tc->loop_interval_beats > 0.0) {
+              local_start_b = tc->trim_start_beats +
+                              std::fmod(local_start_b - tc->trim_start_beats,
+                                        tc->loop_interval_beats);
+              local_end_b = local_start_b + (end_beats - current_beats);
+            }
+
+            for (const auto& cal : tc->clip_automation_lanes) {
+              applyClipLaneOverWindow(cal, local_start_b, local_end_b);
+            }
+
+            // If this TimelineClip is a SequencerPattern clip, also evaluate
+            // the pattern's own clip_automation_lanes!
+            if (tc->pattern_index >= 0) {
+              for (const auto& pat : state.sequencer_patterns) {
+                if (pat.pattern_index == tc->pattern_index) {
+                  for (const auto& cal : pat.clip_automation_lanes) {
+                    applyClipLaneOverWindow(cal, local_start_b, local_end_b);
+                  }
+                  break;
+                }
               }
-              e.sampleOffset =
-                  std::max(0, static_cast<int>(event_sec * sample_rate));
-              if (e.sampleOffset >= bs) e.sampleOffset = bs - 1;
-              e.channel = me.channel;
-              e.pitch = me.note;
-              e.isNoteOn = isNoteOn(me);
-              e.velocity = e.isNoteOn ? me.velocity / 127.0f : 0.0f;
-              ws.clipMidiEvents.push_back(e);
+            }
+          }
+        } else if (!state.sequencer_patterns.empty()) {
+          // PAT mode: evaluate selected pattern's clip_automation_lanes wrapped
+          // to the pattern length.
+          int sel =
+              state.selected_pattern_index.load(std::memory_order_relaxed);
+          for (const auto& pat : state.sequencer_patterns) {
+            if (pat.pattern_index == sel) {
+              double pat_beats = std::max(1, pat.length_steps) * 0.25;
+              double local_start_b = std::fmod(current_beats, pat_beats);
+              double local_end_b = local_start_b + (end_beats - current_beats);
+              for (const auto& cal : pat.clip_automation_lanes) {
+                applyClipLaneOverWindow(cal, local_start_b, local_end_b);
+              }
+              break;
             }
           }
         }
-        track->current_time_sec += time_per_block;
+
+        for (auto& [pidx, evs] : per_plugin_events) {
+          std::stable_sort(
+              evs.begin(), evs.end(),
+              [](const ParamAutomationEvent& a, const ParamAutomationEvent& b) {
+                return a.sample_offset < b.sample_offset;
+              });
+          track->plugins[pidx]->queueParamEvents(evs);
+        }
       }
 
-      // 1b. Collect timeline MIDI & Sequencer events
-      ws.timelineMidiEvents.clear();
-      if (cur_playing) {
-        if (allow_timeline_clips) {
-          for (const auto& tc : track->timeline_clips) {
-            if (tc->muted || tc->pattern_index >= 0 || !tc->clip ||
-                tc->clip->type != Clip::Type::MIDI)
-              continue;
-            double clip_duration = (tc->duration_beats > 0)
-                                       ? tc->duration_beats * 60.0 / cur_bpm
-                                       : tc->duration_sec;
-            if (cur_playhead + time_per_block > tc->start_time_sec &&
-                cur_playhead < tc->start_time_sec + clip_duration) {
-              double clip_local_time = cur_playhead - tc->start_time_sec;
-              double content_dur_beats = tc->clip->duration_beats;
-              double loop_length_beats =
-                  (tc->loop_interval_beats > 0)
-                      ? tc->loop_interval_beats
-                      : (content_dur_beats - tc->trim_start_beats);
-              double window_start_beats =
-                  clip_local_time * bps + tc->trim_start_beats;
-              double window_end_beats =
-                  (clip_local_time + time_per_block) * bps +
-                  tc->trim_start_beats;
-              if (tc->clip->is_loop && loop_length_beats > 0) {
-                window_start_beats =
-                    tc->trim_start_beats +
-                    std::fmod(window_start_beats - tc->trim_start_beats,
-                              loop_length_beats);
-                window_end_beats = window_start_beats + time_per_block * bps;
+      {
+        std::map<std::pair<int, uint32_t>, double> mod_offsets;
+        for (auto& [pidx, pmod] : track->modulations) {
+          if (pidx < 0 || pidx >= static_cast<int>(track->plugins.size()) ||
+              !track->plugins[pidx])
+            continue;
+          for (int s = 0; s < Modulator::kMaxSlots; ++s) {
+            auto& mod = pmod.slots[s];
+            if (!mod.assigned || mod.depth == 0.0f) continue;
+            float offset = mod.tick(bs, sample_rate, cur_bpm);
+            mod_offsets[{pidx, mod.param_id}] += static_cast<double>(offset);
+          }
+        }
+        for (const auto& gmod : state.global_modulators) {
+          if (!gmod.enabled) continue;
+          for (const auto& dest : gmod.destinations) {
+            const bool track_match =
+                (dest.track_id != 0 && track->track_id != 0)
+                    ? (dest.track_id == track->track_id)
+                    : (dest.track_index == track_idx);
+            if (!track_match) continue;
+            int pidx = dest.plugin_index;
+            if (dest.plugin_id != 0) {
+              for (size_t i = 0; i < track->plugin_ids.size(); ++i) {
+                if (track->plugin_ids[i] == dest.plugin_id) {
+                  pidx = static_cast<int>(i);
+                  break;
+                }
               }
-              for (const auto& me : tc->clip->midi_events) {
-                double me_beats = me.beats;
-                if (me_beats < tc->trim_start_beats ||
-                    me_beats >= content_dur_beats)
-                  continue;
-                double loop_end_beats =
-                    tc->trim_start_beats + loop_length_beats;
-                if (tc->clip->is_loop && loop_length_beats > 0 &&
-                    window_end_beats > loop_end_beats) {
-                  bool in_range =
-                      (me_beats >= window_start_beats &&
-                       me_beats < window_end_beats) ||
-                      (me_beats >= tc->trim_start_beats &&
-                       me_beats < tc->trim_start_beats +
-                                      std::fmod(window_end_beats -
-                                                    tc->trim_start_beats,
-                                                loop_length_beats));
-                  if (!in_range) continue;
-                } else {
-                  if (me_beats < window_start_beats ||
-                      me_beats >= window_end_beats)
-                    continue;
-                }
+            }
+            if (pidx < 0 || pidx >= static_cast<int>(track->plugins.size()) ||
+                !track->plugins[pidx])
+              continue;
+            float offset = gmod.computeOffset(dest.depth, dest.bipolar);
+            mod_offsets[{pidx, dest.param_id}] += static_cast<double>(offset);
+          }
+        }
+        for (const auto& [key, total_offset] : mod_offsets) {
+          auto* plugin = track->plugins[key.first].get();
+          double base =
+              track->getOrCaptureBaseParam(key.first, key.second, plugin);
+          double modulated = std::clamp(base + total_offset, 0.0, 1.0);
+          plugin->setParameterValue(key.second, modulated);
+        }
+      }
+      if (track->track_type == Track::TrackType::GROUP ||
+          track->track_type == Track::TrackType::AUX) {
+        for (int i = 0; i < bs; ++i) {
+          bufferL[i] = track->rt_bus_in_l[i];
+          bufferR[i] = track->rt_bus_in_r[i];
+        }
+      } else {
+        std::fill_n(bufferL, bs, 0.0);
+        std::fill_n(bufferR, bs, 0.0);
+      }
+
+      if (render_content) {
+        // 1. Session clip playback
+        ws.clipMidiEvents.clear();
+        if (track->playing_slot >= 0 &&
+            track->clips.count(track->playing_slot) &&
+            track->clips[track->playing_slot]) {
+          auto& clip = track->clips[track->playing_slot];
+          if (clip->type == Clip::Type::AUDIO) {
+            int start_sample =
+                static_cast<int>(track->current_time_sec * sample_rate);
+            d_render_session_audio_clip_block(
+                clip->audio_data.data(),
+                static_cast<int>(clip->audio_data.size()), clip->num_channels,
+                clip->is_loop, start_sample, bufferL, bufferR, bs);
+          } else if (clip->type == Clip::Type::MIDI) {
+            double current_beats = track->current_time_sec * bps;
+            double block_end_beats =
+                (track->current_time_sec + time_per_block) * bps;
+            double loop_beats =
+                clip->duration_beats > 0 ? clip->duration_beats : 4.0;
+            if (clip->is_loop && loop_beats > 0) {
+              current_beats = std::fmod(current_beats, loop_beats);
+              block_end_beats = current_beats + time_per_block * bps;
+            }
+            for (const auto& me : clip->midi_events) {
+              if (me.beats >= current_beats && me.beats < block_end_beats) {
                 MidiNoteEvent e;
-                double event_local_sec = me.beats / bps - clip_local_time;
-                if (tc->clip->is_loop && loop_length_beats > 0) {
-                  double rel_beat = me.beats - tc->trim_start_beats;
-                  double loop_length_sec = loop_length_beats / bps;
-                  double local_in_content =
-                      std::fmod(clip_local_time, loop_length_sec);
-                  event_local_sec = rel_beat / bps - local_in_content;
-                  if (event_local_sec < 0) event_local_sec += loop_length_sec;
+                double event_sec = me.beats / bps - track->current_time_sec;
+                if (clip->is_loop && loop_beats > 0) {
+                  event_sec = (me.beats - current_beats) / bps;
                 }
-                e.sampleOffset = std::max(
-                    0, static_cast<int>(event_local_sec * sample_rate));
+                e.sampleOffset =
+                    std::max(0, static_cast<int>(event_sec * sample_rate));
                 if (e.sampleOffset >= bs) e.sampleOffset = bs - 1;
                 e.channel = me.channel;
                 e.pitch = me.note;
                 e.isNoteOn = isNoteOn(me);
                 e.velocity = e.isNoteOn ? me.velocity / 127.0f : 0.0f;
-                ws.timelineMidiEvents.push_back(e);
+                ws.clipMidiEvents.push_back(e);
               }
             }
           }
-        }  // end if (allow_timeline_clips)
+          track->current_time_sec += time_per_block;
+        }
 
-        // 1b-seq. Channel Rack PAT / SONG pattern playback (generator >= 100)
-        if (track_idx >= 100 && !state.sequencer_patterns.empty()) {
-          const int ch_idx = track_idx - 100;
-          const auto mode = state.playback_mode.load(std::memory_order_relaxed);
-          const float swing =
-              state.swing_amount.load(std::memory_order_relaxed);
-          const int sel_pat =
-              state.selected_pattern_index.load(std::memory_order_relaxed);
-          if (mode == SequencerPlaybackMode::PAT) {
-            for (const auto& pat : state.sequencer_patterns) {
-              if (pat.pattern_index != sel_pat) continue;
-              const double pat_loop_beats =
-                  (pat.length_steps > 0 ? pat.length_steps : 16) * 0.25;
-              CollectPatternBlockMidiEvents(
-                  pat, ch_idx, swing, pat_loop_beats, cur_playhead * bps,
-                  time_per_block * bps, cur_bpm, sample_rate, bs, true,
-                  ws.timelineMidiEvents);
-            }
-          } else {
-            CollectSongPatternClipBlockEvents(state, ch_idx, cur_playhead,
-                                              time_per_block, sample_rate, bs,
-                                              ws.timelineMidiEvents);
-          }
-        }
-        std::stable_sort(ws.timelineMidiEvents.begin(),
-                         ws.timelineMidiEvents.end(),
-                         [](const MidiNoteEvent& a, const MidiNoteEvent& b) {
-                           if (a.sampleOffset != b.sampleOffset) {
-                             return a.sampleOffset < b.sampleOffset;
-                           }
-                           return !a.isNoteOn && b.isNoteOn;
-                         });
-      }
-
-      // 1c. Merge MIDI & run instrument plugin
-      if (!track->plugins.empty() && track->plugins[0]->isInstrument()) {
-        ws.allEvents.clear();
-        ws.allEvents.insert(ws.allEvents.end(), ws.clipMidiEvents.begin(),
-                            ws.clipMidiEvents.end());
-        ws.allEvents.insert(ws.allEvents.end(), ws.timelineMidiEvents.begin(),
-                            ws.timelineMidiEvents.end());
-        if (opts.capture_live_inputs) {
-          if (track->midi_input_device) {
-            auto hwEvents = track->midi_input_device->read();
-            ws.allEvents.insert(ws.allEvents.end(), hwEvents.begin(),
-                                hwEvents.end());
-          }
-          {
-            std::lock_guard<std::mutex> mlock(track->virtual_midi_mutex);
-            ws.allEvents.insert(ws.allEvents.end(),
-                                track->virtual_midi_queue.begin(),
-                                track->virtual_midi_queue.end());
-            track->virtual_midi_queue.clear();
-          }
-          if (track->panic_requested_.exchange(false)) {
-            for (int note = 0; note < 128; ++note) {
-              MidiNoteEvent e;
-              e.sampleOffset = 0;
-              e.channel = 0;
-              e.pitch = note;
-              e.isNoteOn = false;
-              e.velocity = 0.0f;
-              ws.allEvents.push_back(e);
-            }
-          }
-          if (cur_recording && track->record_armed &&
-              track->record_mode == Track::RecordMode::RECORD_MIDI) {
-            for (const auto& ev : ws.allEvents) {
-              Track::TimestampedMidiEvent tev;
-              tev.time_sec = cur_playhead + ev.sampleOffset / sample_rate;
-              tev.event = ev;
-              track->midi_record_buffer.push_back(tev);
-            }
-          }
-        }
-        if (master_pitch_shift != 0 &&
-            dynamic_cast<BuiltinDrumMachine*>(track->plugins[0].get()) ==
-                nullptr) {
-          for (auto& ev : ws.allEvents) {
-            ev.pitch = std::clamp(ev.pitch + master_pitch_shift, 0, 127);
-          }
-        }
-        if (!track->plugin_bypass.count(0)) {
-          track->plugins[0]->process(nullptr, outChannels, bs, context,
-                                     ws.allEvents);
-          for (int i = 0; i < bs; ++i) {
-            bufferL[i] += plugBufL[i];
-            bufferR[i] += plugBufR[i];
-          }
-          std::fill_n(plugBufL, bs, 0.0f);
-          std::fill_n(plugBufR, bs, 0.0f);
-        }
-      }
-    }  // end if (render_content)
-
-    // 2. Timeline audio clip playback (Playlist Audio clips on NORMAL or GROUP
-    // tracks)
-    if (cur_playing && allow_timeline_clips) {
-      for (const auto& tc : track->timeline_clips) {
-        if (!tc->clip || tc->muted || tc->pattern_index >= 0) continue;
-        if (tc->clip->type == Clip::Type::MIDI) continue;
-        double clip_duration = (tc->duration_beats > 0)
-                                   ? tc->duration_beats * 60.0 / cur_bpm
-                                   : tc->duration_sec;
-        if (cur_playhead + time_per_block > tc->start_time_sec &&
-            cur_playhead < tc->start_time_sec + clip_duration) {
-          double clip_local_time = cur_playhead - tc->start_time_sec;
-          int content_samples = static_cast<int>(tc->clip->audio_data.size());
-          if (tc->clip->num_channels == 2) content_samples /= 2;
-          int trim_samples =
-              (bps > 0)
-                  ? static_cast<int>(tc->trim_start_beats / bps * sample_rate)
-                  : 0;
-          int start_sample =
-              trim_samples + static_cast<int>(clip_local_time * sample_rate);
-          int loop_len;
-          if (tc->loop_interval_beats > 0 && bps > 0) {
-            loop_len =
-                static_cast<int>(tc->loop_interval_beats / bps * sample_rate);
-          } else {
-            loop_len = content_samples - trim_samples;
-          }
-          const bool is_warped = (tc->warp_mode != WarpModeCode::OFF) ||
-                                 (std::abs(tc->pitch_semitones) > 1e-4f) ||
-                                 !tc->warp_markers.empty();
-          if (is_warped && content_samples > 0) {
-            if (!tc->time_stretcher) {
-              tc->time_stretcher = std::make_unique<TimeStretcherHandle>();
-            }
-            const double start_beat =
-                tc->trim_start_beats + clip_local_time * bps;
-            const double orig_bpm =
-                (tc->original_bpm > 1.0) ? tc->original_bpm : cur_bpm;
-            std::vector<double> wL(static_cast<size_t>(bs), 0.0);
-            std::vector<double> wR(static_cast<size_t>(bs), 0.0);
-            tc->time_stretcher->renderBlock(
-                tc->clip->audio_data.data(), content_samples,
-                tc->clip->num_channels, tc->clip->is_loop, start_beat, cur_bpm,
-                sample_rate, tc->warp_mode, orig_bpm, tc->pitch_semitones,
-                tc->warp_markers.empty() ? nullptr : tc->warp_markers.data(),
-                tc->warp_markers.size(), wL.data(), wR.data(), bs);
-            for (int i = 0; i < bs; ++i) {
-              double t = clip_local_time + static_cast<double>(i) / sample_rate;
-              if (t < 0.0 || t >= clip_duration) continue;
-              double gain = 1.0;
-              if (tc->fade_in_sec > 0.0 && t < tc->fade_in_sec) {
-                gain *= t / tc->fade_in_sec;
+        // 1b. Collect timeline MIDI & Sequencer events
+        ws.timelineMidiEvents.clear();
+        if (cur_playing) {
+          if (allow_timeline_clips) {
+            for (const auto& tc : track->timeline_clips) {
+              if (tc->muted || tc->pattern_index >= 0 || !tc->clip ||
+                  tc->clip->type != Clip::Type::MIDI)
+                continue;
+              double clip_duration = (tc->duration_beats > 0)
+                                         ? tc->duration_beats * 60.0 / cur_bpm
+                                         : tc->duration_sec;
+              if (cur_playhead + time_per_block > tc->start_time_sec &&
+                  cur_playhead < tc->start_time_sec + clip_duration) {
+                double clip_local_time = cur_playhead - tc->start_time_sec;
+                double content_dur_beats = tc->clip->duration_beats;
+                double loop_length_beats =
+                    (tc->loop_interval_beats > 0)
+                        ? tc->loop_interval_beats
+                        : (content_dur_beats - tc->trim_start_beats);
+                double window_start_beats =
+                    clip_local_time * bps + tc->trim_start_beats;
+                double window_end_beats =
+                    (clip_local_time + time_per_block) * bps +
+                    tc->trim_start_beats;
+                if (tc->clip->is_loop && loop_length_beats > 0) {
+                  window_start_beats =
+                      tc->trim_start_beats +
+                      std::fmod(window_start_beats - tc->trim_start_beats,
+                                loop_length_beats);
+                  window_end_beats = window_start_beats + time_per_block * bps;
+                }
+                for (const auto& me : tc->clip->midi_events) {
+                  double me_beats = me.beats;
+                  if (me_beats < tc->trim_start_beats ||
+                      me_beats >= content_dur_beats)
+                    continue;
+                  double loop_end_beats =
+                      tc->trim_start_beats + loop_length_beats;
+                  if (tc->clip->is_loop && loop_length_beats > 0 &&
+                      window_end_beats > loop_end_beats) {
+                    bool in_range =
+                        (me_beats >= window_start_beats &&
+                         me_beats < window_end_beats) ||
+                        (me_beats >= tc->trim_start_beats &&
+                         me_beats < tc->trim_start_beats +
+                                        std::fmod(window_end_beats -
+                                                      tc->trim_start_beats,
+                                                  loop_length_beats));
+                    if (!in_range) continue;
+                  } else {
+                    if (me_beats < window_start_beats ||
+                        me_beats >= window_end_beats)
+                      continue;
+                  }
+                  MidiNoteEvent e;
+                  double event_local_sec = me.beats / bps - clip_local_time;
+                  if (tc->clip->is_loop && loop_length_beats > 0) {
+                    double rel_beat = me.beats - tc->trim_start_beats;
+                    double loop_length_sec = loop_length_beats / bps;
+                    double local_in_content =
+                        std::fmod(clip_local_time, loop_length_sec);
+                    event_local_sec = rel_beat / bps - local_in_content;
+                    if (event_local_sec < 0) event_local_sec += loop_length_sec;
+                  }
+                  e.sampleOffset = std::max(
+                      0, static_cast<int>(event_local_sec * sample_rate));
+                  if (e.sampleOffset >= bs) e.sampleOffset = bs - 1;
+                  e.channel = me.channel;
+                  e.pitch = me.note;
+                  e.isNoteOn = isNoteOn(me);
+                  e.velocity = e.isNoteOn ? me.velocity / 127.0f : 0.0f;
+                  ws.timelineMidiEvents.push_back(e);
+                }
               }
-              if (tc->fade_out_sec > 0.0 &&
-                  t > clip_duration - tc->fade_out_sec) {
-                gain *= (clip_duration - t) / tc->fade_out_sec;
-              }
-              bufferL[i] += wL[i] * gain;
-              bufferR[i] += wR[i] * gain;
             }
-          } else {
-            d_render_audio_clip_block(
-                tc->clip->audio_data.data(),
-                static_cast<int>(tc->clip->audio_data.size()),
-                tc->clip->num_channels, tc->clip->is_loop, trim_samples,
-                start_sample, loop_len, clip_local_time, clip_duration,
-                tc->fade_in_sec, tc->fade_out_sec, sample_rate, bufferL,
-                bufferR, bs);
-          }
-        }
-      }
-    }
+          }  // end if (allow_timeline_clips)
 
-    if (render_content) {
-      // 2a. Recording audio input capture
-      if (opts.capture_live_inputs && cur_recording && track->record_armed &&
-          track->input_device && track->input_device->is_ready()) {
-        ws.input_block.clear();
-        int input_ch = track->input_device->get_channels();
-        if (track->input_device->read(ws.input_block, bs)) {
-          int ch_start = track->input_channel_start;
-          bool stereo = track->input_stereo;
-          for (int i = 0; i < bs; ++i) {
-            if (stereo) {
-              int idx_l = i * input_ch + ch_start;
-              int idx_r = i * input_ch + ch_start + 1;
-              float l = (idx_l < static_cast<int>(ws.input_block.size()))
-                            ? ws.input_block[idx_l]
-                            : 0.0f;
-              float r = (idx_r < static_cast<int>(ws.input_block.size()))
-                            ? ws.input_block[idx_r]
-                            : 0.0f;
-              track->record_buffer.push_back(l);
-              track->record_buffer.push_back(r);
-              bufferL[i] += l;
-              bufferR[i] += r;
+          // 1b-seq. Channel Rack PAT / SONG pattern playback (generator >= 100)
+          if (track_idx >= 100 && !state.sequencer_patterns.empty()) {
+            const int ch_idx = track_idx - 100;
+            const auto mode =
+                state.playback_mode.load(std::memory_order_relaxed);
+            const float swing =
+                state.swing_amount.load(std::memory_order_relaxed);
+            const int sel_pat =
+                state.selected_pattern_index.load(std::memory_order_relaxed);
+            if (mode == SequencerPlaybackMode::PAT) {
+              for (const auto& pat : state.sequencer_patterns) {
+                if (pat.pattern_index != sel_pat) continue;
+                const double pat_loop_beats =
+                    (pat.length_steps > 0 ? pat.length_steps : 16) * 0.25;
+                CollectPatternBlockMidiEvents(
+                    pat, ch_idx, swing, pat_loop_beats, cur_playhead * bps,
+                    time_per_block * bps, cur_bpm, sample_rate, bs, true,
+                    ws.timelineMidiEvents);
+              }
             } else {
-              int idx = i * input_ch + ch_start;
-              float s = (idx < static_cast<int>(ws.input_block.size()))
-                            ? ws.input_block[idx]
-                            : 0.0f;
-              track->record_buffer.push_back(s);
-              bufferL[i] += s;
-              bufferR[i] += s;
+              CollectSongPatternClipBlockEvents(state, ch_idx, cur_playhead,
+                                                time_per_block, sample_rate, bs,
+                                                ws.timelineMidiEvents);
+            }
+          }
+          std::stable_sort(ws.timelineMidiEvents.begin(),
+                           ws.timelineMidiEvents.end(),
+                           [](const MidiNoteEvent& a, const MidiNoteEvent& b) {
+                             if (a.sampleOffset != b.sampleOffset) {
+                               return a.sampleOffset < b.sampleOffset;
+                             }
+                             return !a.isNoteOn && b.isNoteOn;
+                           });
+        }
+
+        // 1c. Merge MIDI & run instrument plugin
+        if (!track->plugins.empty() && track->plugins[0]->isInstrument()) {
+          ws.allEvents.clear();
+          ws.allEvents.insert(ws.allEvents.end(), ws.clipMidiEvents.begin(),
+                              ws.clipMidiEvents.end());
+          ws.allEvents.insert(ws.allEvents.end(), ws.timelineMidiEvents.begin(),
+                              ws.timelineMidiEvents.end());
+          if (opts.capture_live_inputs) {
+            if (track->midi_input_device) {
+              auto hwEvents = track->midi_input_device->read();
+              ws.allEvents.insert(ws.allEvents.end(), hwEvents.begin(),
+                                  hwEvents.end());
+            }
+            {
+              std::lock_guard<std::mutex> mlock(track->virtual_midi_mutex);
+              ws.allEvents.insert(ws.allEvents.end(),
+                                  track->virtual_midi_queue.begin(),
+                                  track->virtual_midi_queue.end());
+              track->virtual_midi_queue.clear();
+            }
+            if (track->panic_requested_.exchange(false)) {
+              for (int note = 0; note < 128; ++note) {
+                MidiNoteEvent e;
+                e.sampleOffset = 0;
+                e.channel = 0;
+                e.pitch = note;
+                e.isNoteOn = false;
+                e.velocity = 0.0f;
+                ws.allEvents.push_back(e);
+              }
+            }
+            if (cur_recording && track->record_armed &&
+                track->record_mode == Track::RecordMode::RECORD_MIDI) {
+              for (const auto& ev : ws.allEvents) {
+                Track::TimestampedMidiEvent tev;
+                tev.time_sec = cur_playhead + ev.sampleOffset / sample_rate;
+                tev.event = ev;
+                track->midi_record_buffer.push_back(tev);
+              }
+            }
+          }
+          if (master_pitch_shift != 0 &&
+              dynamic_cast<BuiltinDrumMachine*>(track->plugins[0].get()) ==
+                  nullptr) {
+            for (auto& ev : ws.allEvents) {
+              ev.pitch = std::clamp(ev.pitch + master_pitch_shift, 0, 127);
+            }
+          }
+          if (!track->plugin_bypass.count(0)) {
+            track->plugins[0]->process(nullptr, outChannels, bs, context,
+                                       ws.allEvents);
+            for (int i = 0; i < bs; ++i) {
+              bufferL[i] += plugBufL[i];
+              bufferR[i] += plugBufR[i];
+            }
+            std::fill_n(plugBufL, bs, 0.0f);
+            std::fill_n(plugBufR, bs, 0.0f);
+          }
+        }
+      }  // end if (render_content)
+
+      // 2. Timeline audio clip playback (Playlist Audio clips on NORMAL or
+      // GROUP tracks)
+      if (cur_playing && allow_timeline_clips) {
+        for (const auto& tc : track->timeline_clips) {
+          if (!tc->clip || tc->muted || tc->pattern_index >= 0) continue;
+          if (tc->clip->type == Clip::Type::MIDI) continue;
+          double clip_duration = (tc->duration_beats > 0)
+                                     ? tc->duration_beats * 60.0 / cur_bpm
+                                     : tc->duration_sec;
+          if (cur_playhead + time_per_block > tc->start_time_sec &&
+              cur_playhead < tc->start_time_sec + clip_duration) {
+            double clip_local_time = cur_playhead - tc->start_time_sec;
+            int content_samples = static_cast<int>(tc->clip->audio_data.size());
+            if (tc->clip->num_channels == 2) content_samples /= 2;
+            int trim_samples =
+                (bps > 0)
+                    ? static_cast<int>(tc->trim_start_beats / bps * sample_rate)
+                    : 0;
+            int start_sample =
+                trim_samples + static_cast<int>(clip_local_time * sample_rate);
+            int loop_len;
+            if (tc->loop_interval_beats > 0 && bps > 0) {
+              loop_len =
+                  static_cast<int>(tc->loop_interval_beats / bps * sample_rate);
+            } else {
+              loop_len = content_samples - trim_samples;
+            }
+            const bool is_warped = (tc->warp_mode != WarpModeCode::OFF) ||
+                                   (std::abs(tc->pitch_semitones) > 1e-4f) ||
+                                   !tc->warp_markers.empty();
+            if (is_warped && content_samples > 0) {
+              if (!tc->time_stretcher) {
+                tc->time_stretcher = std::make_unique<TimeStretcherHandle>();
+              }
+              const double start_beat =
+                  tc->trim_start_beats + clip_local_time * bps;
+              const double orig_bpm =
+                  (tc->original_bpm > 1.0) ? tc->original_bpm : cur_bpm;
+              std::vector<double> wL(static_cast<size_t>(bs), 0.0);
+              std::vector<double> wR(static_cast<size_t>(bs), 0.0);
+              tc->time_stretcher->renderBlock(
+                  tc->clip->audio_data.data(), content_samples,
+                  tc->clip->num_channels, tc->clip->is_loop, start_beat,
+                  cur_bpm, sample_rate, tc->warp_mode, orig_bpm,
+                  tc->pitch_semitones,
+                  tc->warp_markers.empty() ? nullptr : tc->warp_markers.data(),
+                  tc->warp_markers.size(), wL.data(), wR.data(), bs);
+              for (int i = 0; i < bs; ++i) {
+                double t =
+                    clip_local_time + static_cast<double>(i) / sample_rate;
+                if (t < 0.0 || t >= clip_duration) continue;
+                double gain = 1.0;
+                if (tc->fade_in_sec > 0.0 && t < tc->fade_in_sec) {
+                  gain *= t / tc->fade_in_sec;
+                }
+                if (tc->fade_out_sec > 0.0 &&
+                    t > clip_duration - tc->fade_out_sec) {
+                  gain *= (clip_duration - t) / tc->fade_out_sec;
+                }
+                bufferL[i] += wL[i] * gain;
+                bufferR[i] += wR[i] * gain;
+              }
+            } else {
+              d_render_audio_clip_block(
+                  tc->clip->audio_data.data(),
+                  static_cast<int>(tc->clip->audio_data.size()),
+                  tc->clip->num_channels, tc->clip->is_loop, trim_samples,
+                  start_sample, loop_len, clip_local_time, clip_duration,
+                  tc->fade_in_sec, tc->fade_out_sec, sample_rate, bufferL,
+                  bufferR, bs);
             }
           }
         }
       }
-    }  // end if (render_content)
 
-    // (Automation & Modulation already applied in Step 0 before instrument/FX)
+      if (render_content) {
+        // 2a. Recording audio input capture
+        if (opts.capture_live_inputs && cur_recording && track->record_armed &&
+            track->input_device && track->input_device->is_ready()) {
+          ws.input_block.clear();
+          int input_ch = track->input_device->get_channels();
+          if (track->input_device->read(ws.input_block, bs)) {
+            int ch_start = track->input_channel_start;
+            bool stereo = track->input_stereo;
+            for (int i = 0; i < bs; ++i) {
+              if (stereo) {
+                int idx_l = i * input_ch + ch_start;
+                int idx_r = i * input_ch + ch_start + 1;
+                float l = (idx_l < static_cast<int>(ws.input_block.size()))
+                              ? ws.input_block[idx_l]
+                              : 0.0f;
+                float r = (idx_r < static_cast<int>(ws.input_block.size()))
+                              ? ws.input_block[idx_r]
+                              : 0.0f;
+                track->record_buffer.push_back(l);
+                track->record_buffer.push_back(r);
+                bufferL[i] += l;
+                bufferR[i] += r;
+              } else {
+                int idx = i * input_ch + ch_start;
+                float s = (idx < static_cast<int>(ws.input_block.size()))
+                              ? ws.input_block[idx]
+                              : 0.0f;
+                track->record_buffer.push_back(s);
+                bufferL[i] += s;
+                bufferR[i] += s;
+              }
+            }
+          }
+        }
+      }  // end if (render_content)
 
-    // 4. Process effects (skip instrument at slot 0) with per-slot wet/dry mix
-    for (size_t i = 0; i < track->plugins.size(); ++i) {
-      if (i == 0 && track->plugins[i]->isInstrument()) continue;
-      if (track->plugin_bypass.count(static_cast<int>(i))) continue;
-      const float mix = track->GetPluginMix(static_cast<int>(i));
-      if (mix <= 0.0001f) continue;
-      if (mix < 0.9999f) {
-        std::copy(bufferL, bufferL + bs, dryBufL);
-        std::copy(bufferR, bufferR + bs, dryBufR);
-      }
-      float** sc_ptr = nullptr;
-      float* sc_ch[2] = {nullptr, nullptr};
-      auto sc_it = track->plugin_sidechain.find(static_cast<int>(i));
-      if (sc_it != track->plugin_sidechain.end() &&
-          sc_it->second.source_track_index >= 0) {
-        auto src_it = state.tracks.find(sc_it->second.source_track_index);
-        if (src_it != state.tracks.end() && src_it->second->rt_sc_valid) {
-          const int src_out_lat = src_it->second->rt_arrival_latency_samples +
-                                  src_it->second->rt_self_latency_samples;
-          int cur_plug_arrival = track->rt_arrival_latency_samples;
-          for (size_t prev_p = 0; prev_p < i; ++prev_p) {
-            if (!track->plugins[prev_p]) continue;
-            if (track->plugin_bypass.count(static_cast<int>(prev_p))) continue;
-            if (prev_p > 0 &&
-                track->GetPluginMix(static_cast<int>(prev_p)) <= 0.0001f)
-              continue;
-            cur_plug_arrival +=
-                std::max(0, track->plugins[prev_p]->getLatencySamples());
+      // (Automation & Modulation already applied in Step 0 before
+      // instrument/FX)
+
+      // 4. Process effects (skip instrument at slot 0) with per-slot wet/dry
+      // mix
+      for (size_t i = 0; i < track->plugins.size(); ++i) {
+        if (i == 0 && track->plugins[i]->isInstrument()) continue;
+        if (track->plugin_bypass.count(static_cast<int>(i))) continue;
+        const float mix = track->GetPluginMix(static_cast<int>(i));
+        if (mix <= 0.0001f) continue;
+        if (mix < 0.9999f) {
+          std::copy(bufferL, bufferL + bs, dryBufL);
+          std::copy(bufferR, bufferR + bs, dryBufR);
+        }
+        float** sc_ptr = nullptr;
+        float* sc_ch[2] = {nullptr, nullptr};
+        auto sc_it = track->plugin_sidechain.find(static_cast<int>(i));
+        if (sc_it != track->plugin_sidechain.end() &&
+            sc_it->second.source_track_index >= 0) {
+          auto src_it = state.tracks.find(sc_it->second.source_track_index);
+          if (src_it != state.tracks.end() && src_it->second->rt_sc_valid) {
+            const int src_out_lat = src_it->second->rt_arrival_latency_samples +
+                                    src_it->second->rt_self_latency_samples;
+            int cur_plug_arrival = track->rt_arrival_latency_samples;
+            for (size_t prev_p = 0; prev_p < i; ++prev_p) {
+              if (!track->plugins[prev_p]) continue;
+              if (track->plugin_bypass.count(static_cast<int>(prev_p)))
+                continue;
+              if (prev_p > 0 &&
+                  track->GetPluginMix(static_cast<int>(prev_p)) <= 0.0001f)
+                continue;
+              cur_plug_arrival +=
+                  std::max(0, track->plugins[prev_p]->getLatencySamples());
+            }
+            const int sc_delta = std::max(0, cur_plug_arrival - src_out_lat);
+            const int sc_key = -(sc_it->second.source_track_index +
+                                 1000 * (static_cast<int>(i) + 1));
+            auto& sc_pdc = track->rt_pdc_delays[sc_key];
+            sc_pdc.configure(sc_delta, bs);
+            if (sc_delta > 0) {
+              d_float_to_double_stereo(src_it->second->rt_sc_l.data(),
+                                       src_it->second->rt_sc_r.data(), pdcBufL,
+                                       pdcBufR, bs);
+              sc_pdc.process(pdcBufL, pdcBufR, pdcBufL, pdcBufR, bs);
+              d_double_to_float_stereo(pdcBufL, pdcBufR, scPdcBufL, scPdcBufR,
+                                       bs);
+              sc_ch[0] = scPdcBufL;
+              sc_ch[1] = scPdcBufR;
+            } else {
+              sc_ch[0] = src_it->second->rt_sc_l.data();
+              sc_ch[1] = src_it->second->rt_sc_r.data();
+            }
+            sc_ptr = sc_ch;
           }
-          const int sc_delta = std::max(0, cur_plug_arrival - src_out_lat);
-          const int sc_key = -(sc_it->second.source_track_index +
-                               1000 * (static_cast<int>(i) + 1));
-          auto& sc_pdc = track->rt_pdc_delays[sc_key];
-          sc_pdc.configure(sc_delta, bs);
-          if (sc_delta > 0) {
-            d_float_to_double_stereo(src_it->second->rt_sc_l.data(),
-                                     src_it->second->rt_sc_r.data(), pdcBufL,
-                                     pdcBufR, bs);
-            sc_pdc.process(pdcBufL, pdcBufR, pdcBufL, pdcBufR, bs);
-            d_double_to_float_stereo(pdcBufL, pdcBufR, scPdcBufL, scPdcBufR,
-                                     bs);
-            sc_ch[0] = scPdcBufL;
-            sc_ch[1] = scPdcBufR;
-          } else {
-            sc_ch[0] = src_it->second->rt_sc_l.data();
-            sc_ch[1] = src_it->second->rt_sc_r.data();
-          }
-          sc_ptr = sc_ch;
+        }
+        d_double_to_float_stereo(bufferL, bufferR, plugBufL, plugBufR, bs);
+        track->plugins[i]->process(outChannels, outChannels, bs, context, {},
+                                   sc_ptr);
+        d_float_to_double_stereo(plugBufL, plugBufR, bufferL, bufferR, bs);
+        if (mix < 0.9999f) {
+          d_blend_dry_wet(dryBufL, dryBufR, bufferL, bufferR, bs, mix);
         }
       }
-      d_double_to_float_stereo(bufferL, bufferR, plugBufL, plugBufR, bs);
-      track->plugins[i]->process(outChannels, outChannels, bs, context, {},
-                                 sc_ptr);
-      d_float_to_double_stereo(plugBufL, plugBufR, bufferL, bufferR, bs);
-      if (mix < 0.9999f) {
-        d_blend_dry_wet(dryBufL, dryBufR, bufferL, bufferR, bs, mix);
-      }
-    }
+    }  // end if (!track->freeze_state.is_frozen)
 
     // 4a. Strip 3-band EQ & Stereo Separation
     d_apply_track_eq_and_stereo_sep(

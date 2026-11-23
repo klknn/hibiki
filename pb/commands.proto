@@ -74,6 +74,10 @@ message TrackCmd {
     ACTION_SET_STEREO_SEP = 27;  // Set stereo separation [-1, 1]
     ACTION_SET_CLIP_WARP =
         28;  // Set timeline clip warp mode, bpm, pitch, markers
+    ACTION_FREEZE_TRACK = 29;    // Reversible track freeze (Phase 6)
+    ACTION_UNFREEZE_TRACK = 30;  // Reversible track unfreeze (Phase 6)
+    ACTION_BOUNCE_TRACK_IN_PLACE =
+        31;  // Undoable track bounce in place (Phase 6)
   }
   Action action = 1;
   hibiki.pb.core.EntityRef target = 2;
@@ -87,7 +91,7 @@ message TrackCmd {
   int32 record_mode = 10;           // 0 = audio, 1 = MIDI
   int32 target_track_index = 11;  // For cross-track clip moves / output routing
   float fade_out_sec = 12;        // Fade-out duration (fade-in uses value)
-  float bounce_tail_sec = 13;     // Decay tail for bounce-in-place
+  float bounce_tail_sec = 13;     // Decay tail for bounce-in-place / freeze
   int32 aux_track_index = 14;     // Target aux track for send
   float send_level = 15;          // Aux send level [0.0, 1.0]
   bool pre_fader = 16;            // Pre-fader send flag
@@ -99,6 +103,7 @@ message TrackCmd {
   double original_bpm = 22;
   float pitch_semitones = 23;
   repeated hibiki.pb.core.WarpMarker warp_markers = 24;
+  string cache_dir = 25;  // Optional cache/output directory override
 }
 
 message PluginCmd {
@@ -196,13 +201,17 @@ message ProjectCmd {
     ACTION_LIST_HISTORY = 10;  // Request Undo Tree node list (HistoryTreeInfo)
     ACTION_SWITCH_HISTORY_NODE =
         11;  // Jump to target_node_id in the Undo Tree via LCA path
+    ACTION_EXPORT_STEMS =
+        12;  // Batch multi-stem export (Master + active inserts, Phase 6)
   }
   Action action = 1;
   string path = 2;
   float bpm = 3;
   uint64 target_node_id = 4;  // Target node for ACTION_SWITCH_HISTORY_NODE
   optional int32 branch_index =
-      5;  // Optional child branch index for ACTION_REDO
+      5;                    // Optional child branch index for ACTION_REDO
+  bool export_float32 = 6;  // true = 32-bit IEEE float WAV, false = 16-bit PCM
+  float tail_sec = 7;       // Optional tail duration for stem export
 }
 
 // ─── Settings ───────────────────────────────────────────────────────

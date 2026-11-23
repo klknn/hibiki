@@ -201,4 +201,40 @@ extern (C++,"hibiki") {
     }
   }
 
+  /// Encodes a 44-byte 32-bit IEEE float WAV header (format tag = 3) in @nogc D.
+  void d_encode_wav_float32_header(int total_samples, int channels,
+      int sample_rate, ubyte* out_header44) @nogc nothrow pure {
+    void putLE16(size_t off, ushort v) {
+      out_header44[off] = cast(ubyte)(v & 0xFF);
+      out_header44[off + 1] = cast(ubyte)((v >> 8) & 0xFF);
+    }
+
+    void putLE32(size_t off, uint v) {
+      out_header44[off] = cast(ubyte)(v & 0xFF);
+      out_header44[off + 1] = cast(ubyte)((v >> 8) & 0xFF);
+      out_header44[off + 2] = cast(ubyte)((v >> 16) & 0xFF);
+      out_header44[off + 3] = cast(ubyte)((v >> 24) & 0xFF);
+    }
+
+    int bits_per_sample = 32;
+    uint byte_rate = cast(uint)(sample_rate * channels * bits_per_sample / 8);
+    ushort block_align = cast(ushort)(channels * bits_per_sample / 8);
+    uint data_size = cast(uint)(total_samples * bits_per_sample / 8);
+    uint chunk_size = 36 + data_size;
+
+    out_header44[0 .. 4] = cast(const(ubyte)[])"RIFF";
+    putLE32(4, chunk_size);
+    out_header44[8 .. 12] = cast(const(ubyte)[])"WAVE";
+    out_header44[12 .. 16] = cast(const(ubyte)[])"fmt ";
+    putLE32(16, 16);
+    putLE16(20, 3); // IEEE float
+    putLE16(22, cast(ushort)channels);
+    putLE32(24, cast(uint)sample_rate);
+    putLE32(28, byte_rate);
+    putLE16(32, block_align);
+    putLE16(34, cast(ushort)bits_per_sample);
+    out_header44[36 .. 40] = cast(const(ubyte)[])"data";
+    putLE32(40, data_size);
+  }
+
 } // extern (C++, "hibiki")

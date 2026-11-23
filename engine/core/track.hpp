@@ -251,6 +251,23 @@ class Track {
   std::vector<AuxSend> aux_sends;
   int group_parent_index = -1;  // -1 = no group parent
 
+  // Phase 6: Reversible Track Freeze state (post-insert / pre-fader)
+  struct FreezeState {
+    bool is_frozen = false;
+    std::string frozen_wav_path;
+    uint64_t frozen_revision = 0;
+    float tail_sec = 0.0f;
+    int sample_rate = 44100;
+    double duration_sec = 0.0;
+    // Loaded 32-bit float interleaved stereo stem for zero-latency RT playback.
+    std::vector<float> frozen_audio_data;
+    int frozen_num_channels = 2;
+    // Snapshot of plugin bypass flags prior to freeze so Unfreeze restores
+    // exact pre-freeze plugin bypass states.
+    std::map<int, bool> pre_freeze_plugin_bypass;
+  };
+  FreezeState freeze_state;
+
   int playing_slot = -1;
   double current_time_sec = 0.0;
   int current_midi_idx = 0;

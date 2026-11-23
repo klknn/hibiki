@@ -193,6 +193,16 @@ message AuxSend {
   bool pre_fader = 3;         // true = pre-fader send
 }
 
+// Track freeze state for reversible CPU-relief freezing (Phase 6).
+message FreezeState {
+  bool is_frozen = 1;
+  string frozen_wav_path = 2;
+  uint64 frozen_revision = 3;
+  float tail_sec = 4;
+  int32 sample_rate = 5;
+  double duration_sec = 6;
+}
+
 // A mixer/instrument track containing everything.
 message Track {
   uint32 track_index = 1;
@@ -224,7 +234,8 @@ message Track {
   optional float eq_high = 25;
   optional float stereo_sep = 26;
   repeated float plugin_mix = 27;
-  uint64 track_id = 28;  // Stable monotonically allocated track ID
+  uint64 track_id = 28;           // Stable monotonically allocated track ID
+  FreezeState freeze_state = 29;  // Reversible track freeze state (Phase 6)
 }
 
 // Transport state enum. Prefer enum over bool `is_playing`

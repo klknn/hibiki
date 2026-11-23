@@ -66,6 +66,9 @@ struct TrackCmd {
     ACTION_SET_EQ = 26,
     ACTION_SET_STEREO_SEP = 27,
     ACTION_SET_CLIP_WARP = 28,
+    ACTION_FREEZE_TRACK = 29,
+    ACTION_UNFREEZE_TRACK = 30,
+    ACTION_BOUNCE_TRACK_IN_PLACE = 31,
   }
 
   @ProtoField(1) Action action = Action.ACTION_UNSPECIFIED;
@@ -91,6 +94,7 @@ struct TrackCmd {
   @ProtoField(22) double original_bpm = 0.0;
   @ProtoField(23) float pitch_semitones = 0.0f;
   @ProtoField(24) pb.core.WarpMarker[] warp_markers;
+  @ProtoField(25) string cache_dir;
 }
 
 struct PluginCmd {
@@ -186,6 +190,7 @@ struct ProjectCmd {
     ACTION_CLEAR_HISTORY = 9,
     ACTION_LIST_HISTORY = 10,
     ACTION_SWITCH_HISTORY_NODE = 11,
+    ACTION_EXPORT_STEMS = 12,
   }
 
   @ProtoField(1) Action action = Action.ACTION_UNSPECIFIED;
@@ -193,6 +198,8 @@ struct ProjectCmd {
   @ProtoField(3) float bpm = 0.0f;
   @ProtoField(4) ulong target_node_id = 0;
   @ProtoField(5) ProtoOptional!(int) branch_index;
+  @ProtoField(6) bool export_float32 = false;
+  @ProtoField(7) float tail_sec = 0.0f;
 }
 
 struct SetPluginHostMode {

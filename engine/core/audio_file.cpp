@@ -22,6 +22,8 @@ extern void d_decode_wav_samples(const uint8_t* data_ptr, size_t avail_bytes,
 extern void d_encode_wav_pcm16(const float* interleaved, int total_samples,
                                int channels, int sample_rate,
                                uint8_t* out_header44, int16_t* out_pcm16);
+extern void d_encode_wav_float32_header(int total_samples, int channels,
+                                        int sample_rate, uint8_t* out_header44);
 
 absl::Status LoadWav(const std::string& path, std::vector<float>& out_data,
                      int& out_channels, double& out_duration_sec) {
@@ -137,6 +139,31 @@ absl::Status SaveWav(const std::string& path,
   if (!pcm16.empty()) {
     out.write(reinterpret_cast<const char*>(pcm16.data()),
               static_cast<std::streamsize>(pcm16.size() * sizeof(int16_t)));
+  }
+  return absl::OkStatus();
+}
+
+absl::Status SaveWavFloat32(const std::string& path,
+                            const std::vector<float>& interleaved_data,
+                            int channels, int sample_rate) {
+  if (channels <= 0 || sample_rate <= 0)
+    return absl::InvalidArgumentError(absl::StrCat(
+        "Invalid params: channels=", channels, " rate=", sample_rate));
+
+  std::ofstream out(path, std::ios::binary);
+  if (!out)
+    return absl::PermissionDeniedError(
+        absl::StrCat("Cannot open file for writing: ", path));
+
+  int total_samples = static_cast<int>(interleaved_data.size());
+  uint8_t header[44] = {};
+  d_encode_wav_float32_header(total_samples, channels, sample_rate, header);
+
+  out.write(reinterpret_cast<const char*>(header), 44);
+  if (!interleaved_data.empty()) {
+    out.write(
+        reinterpret_cast<const char*>(interleaved_data.data()),
+        static_cast<std::streamsize>(interleaved_data.size() * sizeof(float)));
   }
   return absl::OkStatus();
 }

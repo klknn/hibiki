@@ -281,6 +281,40 @@ cc_library(
     ],
 )
 
+cc_library(
+    name = "freeze",
+    srcs = ["freeze.cpp"],
+    hdrs = ["freeze.hpp"],
+    deps = [
+        ":audio_file",
+        ":project",
+        ":status",
+        ":track",
+        "@abseil-cpp//absl/log",
+        "@abseil-cpp//absl/status",
+        "@abseil-cpp//absl/status:statusor",
+        "@abseil-cpp//absl/strings",
+    ],
+)
+
+cc_test(
+    name = "freeze_test",
+    size = "small",
+    srcs = ["freeze_test.cpp"],
+    linkstatic = True,
+    deps = [
+        ":audio_file",
+        ":clip",
+        ":freeze",
+        ":midi",
+        ":project",
+        ":track",
+        "//engine/plugin:iplugin",
+        "//engine/vst3:vst3_host_stub",
+        "@googletest//:gtest_main",
+    ],
+)
+
 cc_test(
     name = "audio_file_test",
     srcs = ["audio_file_test.cpp"],

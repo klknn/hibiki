@@ -183,6 +183,15 @@ struct AuxSend {
   @ProtoField(3) bool pre_fader = false;
 }
 
+struct FreezeState {
+  @ProtoField(1) bool is_frozen = false;
+  @ProtoField(2) string frozen_wav_path;
+  @ProtoField(3) ulong frozen_revision = 0;
+  @ProtoField(4) float tail_sec = 0.0f;
+  @ProtoField(5) int sample_rate = 0;
+  @ProtoField(6) double duration_sec = 0.0;
+}
+
 struct Track {
   @ProtoField(1) uint track_index = 0;
   @ProtoField(2) string name;
@@ -212,6 +221,7 @@ struct Track {
   @ProtoField(26) ProtoOptional!(float) stereo_sep;
   @ProtoField(27) float[] plugin_mix;
   @ProtoField(28) ulong track_id = 0;
+  @ProtoField(29) FreezeState freeze_state;
 }
 
 struct ChannelPatternData {

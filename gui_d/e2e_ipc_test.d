@@ -5,8 +5,9 @@ import core.thread : Thread, msecs;
 import gui_d.ipc_client;
 import gui_d.transport_model;
 import pb.commands : PluginHostMode, TransportCmd;
-import pb.core : PbAutoPoint = AutomationPoint, PbPlaybackMode = PlaybackMode, TrackType;
-import pb.notifications : Notification;
+import pb.core : PbAutoPoint = AutomationPoint, PbPlaybackMode = PlaybackMode,
+  PbProject = Project, TrackType;
+import pb.notifications : Notification, ProjectMetaDiff, StateDiff, StateSync;
 import std.file : exists, getSize, mkdirRecurse, remove, rmdirRecurse, tempDir;
 import std.path : buildPath, dirName;
 import std.process : environment;
@@ -62,6 +63,9 @@ unittest {
 
   TransportModel model;
   model.initDefaultTemplate();
+  bool hasLatestSnapshot = false;
+  PbProject latestSnapshot;
+  ulong latestSnapshotRev = 0;
 
   void drainNotifications(int waitMs = 15) {
     if (waitMs > 0)
@@ -72,7 +76,74 @@ unittest {
       rxQueue.length = 0;
     }
     foreach (n; batch) {
+      if (n.state_sync.hasValue && n.state_sync.value.is_full_snapshot &&
+          n.state_sync.value.full_snapshot.hasValue) {
+        hasLatestSnapshot = true;
+        latestSnapshot = n.state_sync.value.full_snapshot.value;
+        latestSnapshotRev = n.state_sync.value.revision;
+      } else if (n.full_sync.hasValue) {
+        hasLatestSnapshot = true;
+        latestSnapshot = n.full_sync.value;
+        latestSnapshotRev = n.full_sync.value.state_revision;
+      }
       model.applyNotification(n);
+      ulong reqRev = 0;
+      if (model.consumeFullSyncRequest(reqRev)) {
+        client.sendRequest(makeRequestFullSyncRequest(reqRev));
+      }
+    }
+  }
+
+  void assertModelMatchesSnapshot(ref const(TransportModel) m, ref const(PbProject) p) {
+    import core.math : fabs;
+
+    if (p.bpm > 0.0f) {
+      assert(fabs(m.bpm - cast(double)p.bpm) < 0.05,
+          "BPM parity mismatch between TransportModel and engine Project snapshot");
+    }
+    assert(fabs(cast(double)m.swingAmount - cast(double)p.swing_amount) < 0.01,
+        "Swing parity mismatch between TransportModel and engine Project snapshot");
+    assert(m.selectedPatternIndex == p.selected_pattern_index,
+        "Selected pattern index parity mismatch");
+    assert(m.channels.length == p.channels.length, "Channel count parity mismatch between TransportModel and engine Project snapshot");
+    foreach (i, const ref pc; p.channels) {
+      const ref mc = m.channels[i];
+      assert(mc.index == cast(int)pc.channel_index, "Channel index parity mismatch");
+      assert(mc.name == pc.name, "Channel name parity mismatch");
+      assert(mc.uri == pc.uri, "Channel URI parity mismatch");
+      assert(mc.mixerInsert == pc.mixer_insert, "Channel mixerInsert parity mismatch");
+      assert(mc.muted == pc.muted && mc.soloed == pc.soloed, "Channel mute/solo parity mismatch");
+      assert(mc.channelId == pc.channel_id, "Channel stable ID parity mismatch");
+    }
+    assert(m.patterns.length == p.patterns.length, "Pattern count parity mismatch between TransportModel and engine Project snapshot");
+    foreach (i, const ref pp; p.patterns) {
+      const ref mp = m.patterns[i];
+      assert(mp.index == cast(int)pp.pattern_index, "Pattern index parity mismatch");
+      assert(mp.lengthSteps == pp.length_steps, "Pattern lengthSteps parity mismatch");
+      assert(mp.patternId == pp.pattern_id, "Pattern stable ID parity mismatch");
+    }
+    foreach (const ref pt; p.tracks) {
+      if (pt.track_index >= 100)
+        continue;
+      bool foundTrack = false;
+      foreach (const ref mt; m.tracks) {
+        if (mt.index == cast(int)pt.track_index) {
+          foundTrack = true;
+          assert(mt.trackId == pt.track_id, "Track stable ID parity mismatch");
+          assert(mt.muted == pt.muted && mt.soloed == pt.soloed, "Track mute/solo parity mismatch");
+          if (pt.volume.hasValue) {
+            assert(fabs(cast(double)mt.volume - cast(
+                double)pt.volume.value) < 0.01, "Track volume parity mismatch");
+          }
+          if (pt.pan.hasValue) {
+            assert(fabs(cast(double)mt.pan - cast(double)pt.pan.value) < 0.01,
+                "Track pan parity mismatch");
+          }
+          assert(mt.plugins.length == pt.plugins.length, "Track plugin count parity mismatch");
+          break;
+        }
+      }
+      assert(foundTrack, "Expected every engine mixer track to exist in TransportModel");
     }
   }
 
@@ -335,7 +406,57 @@ unittest {
     }, 5000), "Expected ACTION_LOAD round-trip to restore channels, patterns, and Track 4 automation clips");
   assert(model.channels[0].mixerInsert == 0, "Expected mixerInsert=0 preserved after Save/Load");
 
-  // 7. Verify EngineProcessClient.onError surfaces process spawn failure
+  // 7. Phase 1 SSOT: Revisioned state parity & revision-gap auto-resync via RequestFullSync
+  {
+    hasLatestSnapshot = false;
+    client.sendRequest(makeRequestFullSyncRequest(0));
+    assert(waitUntil(() => hasLatestSnapshot && model.lastAppliedRevision > 0, 4000),
+        "Expected RequestFullSync to deliver full StateSync snapshot with revision > 0");
+    assertModelMatchesSnapshot(model, latestSnapshot);
+
+    const ulong revBefore = model.lastAppliedRevision;
+    // Perform a sequence of channel, pattern, mixer, and plugin mutations
+    client.sendRequest(makeSetBpmRequest(134.0f));
+    client.sendRequest(makeTrackMuteRequest(2, true));
+    client.sendRequest(makeTrackVolumeRequest(2, 0.55f));
+    client.sendRequest(makeSequencerSwingRequest(0.22f));
+    client.sendRequest(makeSequencerMuteChannelRequest(1, true));
+    client.sendRequest(makeSequencerStepRequest(0, 0, 2, true));
+    assert(waitUntil(() => model.lastAppliedRevision > revBefore &&
+        model.bpm > 133.5 && model.bpm < 134.5, 4000), "Expected mutations to advance lastAppliedRevision and update TransportModel");
+
+    // Request authoritative full snapshot and assert strict GUI <-> Engine parity
+    hasLatestSnapshot = false;
+    client.sendRequest(makeRequestFullSyncRequest(model.lastAppliedRevision));
+    assert(waitUntil(() => hasLatestSnapshot, 4000),
+        "Expected full snapshot after mutations for parity verification");
+    assertModelMatchesSnapshot(model, latestSnapshot);
+
+    // Simulate a dropped diff (revision gap) and verify auto-resync restores parity
+    const ulong preGapRev = model.lastAppliedRevision;
+    StateSync gapSync;
+    gapSync.revision = preGapRev + 5;
+    gapSync.is_full_snapshot = false;
+    StateDiff gapDiff;
+    ProjectMetaDiff gapMeta;
+    gapMeta.bpm.set(199.0f);
+    gapDiff.project_meta.set(gapMeta);
+    gapSync.diff.set(gapDiff);
+    Notification nGap;
+    nGap.state_sync.set(gapSync);
+    model.applyNotification(nGap);
+    ulong gapReqRev = 0;
+    assert(model.consumeFullSyncRequest(gapReqRev) && gapReqRev == preGapRev,
+        "Expected revision gap to trigger auto-resync request");
+    assert(model.bpm < 150.0, "Gapped diff must not have been applied");
+
+    hasLatestSnapshot = false;
+    client.sendRequest(makeRequestFullSyncRequest(gapReqRev));
+    assert(waitUntil(() => hasLatestSnapshot, 4000), "Expected engine to answer revision-gap RequestFullSync with full snapshot");
+    assertModelMatchesSnapshot(model, latestSnapshot);
+  }
+
+  // 8. Verify EngineProcessClient.onError surfaces process spawn failure
   string capturedErr;
   auto errClient = new EngineProcessClient((Notification n) {}, (string err) {
     capturedErr = err;

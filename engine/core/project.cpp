@@ -61,10 +61,60 @@ double beatsToSec(double beats, double bpm) {
 }
 
 Track* GetOrCreateTrack(ProjectState& state, int track_index) {
-  if (state.tracks.find(track_index) == state.tracks.end()) {
-    state.tracks[track_index] = std::make_unique<Track>(track_index);
+  auto it = state.tracks.find(track_index);
+  if (it == state.tracks.end()) {
+    auto track = std::make_unique<Track>(track_index);
+    track->track_id = state.allocEntityId();
+    Track* ptr = track.get();
+    state.tracks[track_index] = std::move(track);
+    return ptr;
   }
-  return state.tracks[track_index].get();
+  if (it->second && it->second->track_id == 0) {
+    it->second->track_id = state.allocEntityId();
+  }
+  return it->second.get();
+}
+
+void EnsureProjectEntityIds(ProjectState& state) {
+  for (auto& ch : state.sequencer_channels) {
+    if (ch.channel_id == 0) ch.channel_id = state.allocEntityId();
+  }
+  for (auto& pat : state.sequencer_patterns) {
+    if (pat.pattern_id == 0) pat.pattern_id = state.allocEntityId();
+  }
+  for (auto& [idx, track] : state.tracks) {
+    if (!track) continue;
+    if (track->track_id == 0) track->track_id = state.allocEntityId();
+    if (track->plugin_ids.size() < track->plugins.size()) {
+      track->plugin_ids.resize(track->plugins.size(), 0);
+    }
+    for (size_t pi = 0; pi < track->plugins.size(); ++pi) {
+      if (track->plugin_ids[pi] == 0) {
+        track->plugin_ids[pi] = state.allocEntityId();
+      }
+    }
+    for (auto& tc : track->timeline_clips) {
+      if (!tc) continue;
+      if (tc->clip_id == 0) tc->clip_id = state.allocEntityId();
+      if (tc->pattern_index >= 0 && tc->pattern_id == 0) {
+        for (const auto& pat : state.sequencer_patterns) {
+          if (pat.pattern_index == tc->pattern_index) {
+            tc->pattern_id = pat.pattern_id;
+            break;
+          }
+        }
+      }
+    }
+    for (auto& lane : track->automation_lanes) {
+      if (lane.plugin_id == 0 && lane.plugin_idx >= 0 &&
+          lane.plugin_idx < static_cast<int>(track->plugin_ids.size())) {
+        lane.plugin_id = track->plugin_ids[lane.plugin_idx];
+      }
+      for (auto& tc : lane.clips) {
+        if (tc && tc->clip_id == 0) tc->clip_id = state.allocEntityId();
+      }
+    }
+  }
 }
 
 static void SerializeClipMidiEvents(const Clip& clip,
@@ -108,125 +158,240 @@ static void SerializeClipMidiEvents(const Clip& clip,
   }
 }
 
+hibiki::pb::core::TimelineClip BuildTimelineClipProto(int clip_idx,
+                                                      const TimelineClip& tc) {
+  hibiki::pb::core::TimelineClip tcs;
+  tcs.set_clip_index(static_cast<uint32_t>(clip_idx));
+  tcs.set_clip_id(tc.clip_id);
+  tcs.set_start_time_sec(static_cast<float>(tc.start_time_sec));
+  tcs.set_alias_source(tc.alias_source);
+  tcs.set_fade_in_sec(static_cast<float>(tc.fade_in_sec));
+  tcs.set_fade_out_sec(static_cast<float>(tc.fade_out_sec));
+  tcs.set_muted(tc.muted);
+  tcs.set_duration_beats(static_cast<float>(tc.duration_beats));
+  tcs.set_loop_interval_beats(static_cast<float>(tc.loop_interval_beats));
+  if (tc.pattern_index >= 0) tcs.set_pattern_index(tc.pattern_index);
+  if (tc.pattern_id != 0) tcs.set_pattern_id(tc.pattern_id);
+
+  if (tc.clip) {
+    auto* clip = tcs.mutable_clip();
+    SerializeClipMidiEvents(*tc.clip, clip);
+    clip->set_duration_sec(static_cast<float>(tc.duration_sec));
+    clip->set_trim_start_beats(static_cast<float>(tc.trim_start_beats));
+  }
+  return tcs;
+}
+
+hibiki::pb::core::Track BuildTrackProto(int idx, const Track& track) {
+  hibiki::pb::core::Track ts;
+  ts.set_track_index(static_cast<uint32_t>(idx));
+  ts.set_track_id(track.track_id);
+  ts.set_name(track.name);
+  ts.set_record_armed(track.record_armed);
+  ts.set_input_device_id(track.input_device_id);
+  ts.set_input_channel_start(track.input_channel_start);
+  ts.set_input_stereo(track.input_stereo);
+  ts.set_midi_input_device_id(track.midi_input_device_id);
+  ts.set_track_type(
+      static_cast<pb::core::TrackType>(static_cast<int>(track.track_type)));
+  ts.set_output_track_index(track.output_track_index);
+  for (const auto& send : track.aux_sends) {
+    auto* as = ts.add_aux_sends();
+    as->set_aux_track_index(send.aux_track_index);
+    as->set_level(send.level);
+    as->set_pre_fader(send.pre_fader);
+  }
+  ts.set_group_parent_index(track.group_parent_index);
+  ts.set_volume(track.volume);
+  ts.set_pan(track.pan);
+  ts.set_muted(track.muted);
+  ts.set_soloed(track.soloed);
+  ts.set_eq_low(track.eq_low);
+  ts.set_eq_mid(track.eq_mid);
+  ts.set_eq_high(track.eq_high);
+  ts.set_stereo_sep(track.stereo_sep);
+  for (const auto& [bp_idx, is_bp] : track.plugin_bypass) {
+    if (is_bp) ts.add_bypassed_plugins(bp_idx);
+  }
+  for (size_t pi = 0; pi < track.plugins.size(); ++pi) {
+    ts.add_plugin_mix(track.GetPluginMix(static_cast<int>(pi)));
+  }
+
+  for (size_t pi = 0; pi < track.plugins.size(); ++pi) {
+    const auto& plugin = track.plugins[pi];
+    if (!plugin) continue;
+    auto* ps = ts.add_plugins();
+    ps->set_path(plugin->getPath());
+    ps->set_plugin_index(plugin->getPluginIndex());
+    ps->set_sub_plugin_index(plugin->getPluginIndex());
+    ps->set_plugin_id(track.GetPluginId(pi));
+    ps->set_name(plugin->getName());
+    ps->set_is_instrument(plugin->isInstrument());
+
+    // Save binary plugin state
+    std::vector<uint8_t> stateBytes;
+    if (plugin->getState(stateBytes)) {
+      ps->set_state(reinterpret_cast<const char*>(stateBytes.data()),
+                    stateBytes.size());
+    }
+
+    int num_params = plugin->getParameterCount();
+    for (int p = 0; p < num_params; ++p) {
+      VstParamInfo info;
+      if (plugin->getParameterInfo(p, info)) {
+        double val = plugin->getParameterValue(info.id);
+        auto* param = ps->add_params();
+        param->set_id(info.id);
+        param->set_name(info.name);
+        param->set_default_value(static_cast<float>(info.defaultValue));
+        param->set_current_value(static_cast<float>(val));
+      }
+    }
+
+    // Save sidechain routes (keyed by chain slot index `pi`)
+    auto sc_it = track.plugin_sidechain.find(static_cast<int>(pi));
+    if (sc_it != track.plugin_sidechain.end() &&
+        sc_it->second.source_track_index >= 0) {
+      ps->set_sidechain_track_index(sc_it->second.source_track_index);
+    }
+
+    if (auto* dm = dynamic_cast<BuiltinDrumMachine*>(plugin.get())) {
+      dm->serializeState(ps->mutable_drum_machine_state());
+    }
+  }
+
+  for (const auto& [slot, clip] : track.clips) {
+    if (!clip) continue;
+    auto* ss = ts.add_session_slots();
+    ss->set_slot_index(slot);
+    SerializeClipMidiEvents(*clip, ss->mutable_clip());
+  }
+
+  for (size_t tc_idx = 0; tc_idx < track.timeline_clips.size(); ++tc_idx) {
+    const auto& tc = track.timeline_clips[tc_idx];
+    if (!tc || !tc->clip) continue;
+    *ts.add_timeline_clips() =
+        BuildTimelineClipProto(static_cast<int>(tc_idx), *tc);
+  }
+
+  for (size_t lane_idx = 0; lane_idx < track.automation_lanes.size();
+       ++lane_idx) {
+    const auto& lane = track.automation_lanes[lane_idx];
+    auto* als = ts.add_automation_lanes();
+    als->set_lane_id(static_cast<uint32_t>(lane_idx));
+    als->set_plugin_index(lane.plugin_idx);
+    als->set_plugin_id(lane.plugin_id);
+    als->set_param_id(lane.param_id);
+    if (lane.plugin_idx >= 0 &&
+        lane.plugin_idx < static_cast<int>(track.plugins.size()) &&
+        track.plugins[lane.plugin_idx]) {
+      auto& plug = track.plugins[lane.plugin_idx];
+      int nparams = plug->getParameterCount();
+      for (int p = 0; p < nparams; ++p) {
+        VstParamInfo info;
+        if (plug->getParameterInfo(p, info) && info.id == lane.param_id) {
+          als->set_param_name(info.name);
+          break;
+        }
+      }
+    }
+    for (size_t cidx = 0; cidx < lane.clips.size(); ++cidx) {
+      const auto& tc = lane.clips[cidx];
+      if (!tc || !tc->clip) continue;
+      auto* tcs = als->add_clips();
+      tcs->set_clip_index(static_cast<uint32_t>(cidx));
+      tcs->set_clip_id(tc->clip_id);
+      auto* clip = tcs->mutable_clip();
+      clip->set_type(hibiki::pb::core::CLIP_TYPE_AUTOMATION);
+      clip->set_name(tc->clip->name);
+      clip->set_duration_beats(tc->duration_beats);
+      tcs->set_start_time_sec(tc->start_time_sec);
+      for (const auto& pt : tc->clip->automation_points) {
+        *clip->add_automation_points() = pt;
+      }
+    }
+  }
+  return ts;
+}
+
+hibiki::pb::core::SequencerChannel BuildSequencerChannelProto(
+    const SequencerChannel& ch) {
+  hibiki::pb::core::SequencerChannel sc;
+  sc.set_channel_index(static_cast<uint32_t>(ch.channel_index));
+  sc.set_channel_id(ch.channel_id);
+  sc.set_name(ch.name);
+  sc.set_uri(ch.uri);
+  sc.set_category(ch.category);
+  sc.set_color(ch.color);
+  sc.set_mixer_insert(ch.mixer_insert);
+  sc.set_volume(ch.volume);
+  sc.set_pan(ch.pan);
+  sc.set_muted(ch.muted);
+  sc.set_soloed(ch.soloed);
+  return sc;
+}
+
+hibiki::pb::core::SequencerPattern BuildSequencerPatternProto(
+    const ProjectState& state, const SequencerPattern& pat) {
+  hibiki::pb::core::SequencerPattern sp;
+  sp.set_pattern_index(static_cast<uint32_t>(pat.pattern_index));
+  sp.set_pattern_id(pat.pattern_id);
+  sp.set_name(pat.name);
+  sp.set_color(pat.color);
+  sp.set_length_steps(pat.length_steps);
+  const int emit_steps = std::clamp(pat.length_steps, 16, 64);
+  for (const auto& [ch_idx, data] : pat.channels) {
+    auto* cp = sp.add_channels();
+    cp->set_channel_index(static_cast<uint32_t>(ch_idx));
+    for (const auto& ch : state.sequencer_channels) {
+      if (ch.channel_index == ch_idx) {
+        cp->set_channel_id(ch.channel_id);
+        break;
+      }
+    }
+    const int ns = std::min(static_cast<int>(data.steps.size()), emit_steps);
+    for (int s = 0; s < ns; ++s) cp->add_steps(data.steps[s]);
+    for (int s = 0; s < std::min(static_cast<int>(data.step_velocities.size()),
+                                 emit_steps);
+         ++s) {
+      cp->add_step_velocities(data.step_velocities[s]);
+    }
+    for (int s = 0;
+         s < std::min(static_cast<int>(data.step_pitches.size()), emit_steps);
+         ++s) {
+      cp->add_step_pitches(data.step_pitches[s]);
+    }
+    for (int s = 0;
+         s < std::min(static_cast<int>(data.step_pans.size()), emit_steps);
+         ++s) {
+      cp->add_step_pans(data.step_pans[s]);
+    }
+    for (int s = 0;
+         s < std::min(static_cast<int>(data.step_shifts.size()), emit_steps);
+         ++s) {
+      cp->add_step_shifts(data.step_shifts[s]);
+    }
+    for (const auto& ev : data.notes) *cp->add_notes() = ev;
+  }
+  return sp;
+}
+
 // Helper: populate a Project protobuf from a ProjectState
-static hibiki::pb::core::Project BuildProjectProto(const ProjectState& state) {
+hibiki::pb::core::Project BuildProjectSnapshot(const ProjectState& state) {
   hibiki::pb::core::Project project;
   project.set_bpm(state.bpm);
   project.set_playhead_sec(state.playhead_pos_sec);
+  project.set_transport_state(state.is_recording.load()
+                                  ? pb::core::TRANSPORT_STATE_RECORDING
+                                  : (state.is_timeline_playing.load()
+                                         ? pb::core::TRANSPORT_STATE_PLAYING
+                                         : pb::core::TRANSPORT_STATE_STOPPED));
+  project.set_state_revision(state.state_revision.load());
+  project.set_next_entity_id(state.next_entity_id.load());
 
   for (const auto& [idx, track] : state.tracks) {
-    auto* ts = project.add_tracks();
-    ts->set_track_index(idx);
-    ts->set_name(track->name);
-    ts->set_record_armed(track->record_armed);
-    ts->set_input_device_id(track->input_device_id);
-    ts->set_input_channel_start(track->input_channel_start);
-    ts->set_input_stereo(track->input_stereo);
-    ts->set_track_type(
-        static_cast<pb::core::TrackType>(static_cast<int>(track->track_type)));
-    ts->set_output_track_index(track->output_track_index);
-    for (const auto& send : track->aux_sends) {
-      auto* as = ts->add_aux_sends();
-      as->set_aux_track_index(send.aux_track_index);
-      as->set_level(send.level);
-      as->set_pre_fader(send.pre_fader);
-    }
-    ts->set_group_parent_index(track->group_parent_index);
-    ts->set_volume(track->volume);
-    ts->set_pan(track->pan);
-    ts->set_muted(track->muted);
-    ts->set_soloed(track->soloed);
-    ts->set_eq_low(track->eq_low);
-    ts->set_eq_mid(track->eq_mid);
-    ts->set_eq_high(track->eq_high);
-    ts->set_stereo_sep(track->stereo_sep);
-    for (const auto& [bp_idx, is_bp] : track->plugin_bypass) {
-      if (is_bp) ts->add_bypassed_plugins(bp_idx);
-    }
-    for (size_t pi = 0; pi < track->plugins.size(); ++pi) {
-      ts->add_plugin_mix(track->GetPluginMix(static_cast<int>(pi)));
-    }
-
-    for (size_t pi = 0; pi < track->plugins.size(); ++pi) {
-      const auto& plugin = track->plugins[pi];
-      if (!plugin) continue;
-      auto* ps = ts->add_plugins();
-      ps->set_path(plugin->getPath());
-      ps->set_plugin_index(plugin->getPluginIndex());
-
-      // Save binary plugin state
-      std::vector<uint8_t> stateBytes;
-      if (plugin->getState(stateBytes)) {
-        ps->set_state(reinterpret_cast<const char*>(stateBytes.data()),
-                      stateBytes.size());
-      }
-
-      int num_params = plugin->getParameterCount();
-      for (int p = 0; p < num_params; ++p) {
-        VstParamInfo info;
-        if (plugin->getParameterInfo(p, info)) {
-          double val = plugin->getParameterValue(info.id);
-          if (val != info.defaultValue) {
-            auto* param = ps->add_params();
-            param->set_id(info.id);
-            param->set_current_value(val);
-          }
-        }
-      }
-
-      // Save sidechain routes (keyed by chain slot index `pi`)
-      auto sc_it = track->plugin_sidechain.find(static_cast<int>(pi));
-      if (sc_it != track->plugin_sidechain.end() &&
-          sc_it->second.source_track_index >= 0) {
-        ps->set_sidechain_track_index(sc_it->second.source_track_index);
-      }
-
-      if (auto* dm = dynamic_cast<BuiltinDrumMachine*>(plugin.get())) {
-        dm->serializeState(ps->mutable_drum_machine_state());
-      }
-    }
-
-    for (const auto& [slot, clip] : track->clips) {
-      if (!clip) continue;
-      auto* ss = ts->add_session_slots();
-      ss->set_slot_index(slot);
-      SerializeClipMidiEvents(*clip, ss->mutable_clip());
-    }
-
-    for (const auto& tc : track->timeline_clips) {
-      if (!tc->clip) continue;
-      auto* tcs = ts->add_timeline_clips();
-      tcs->set_start_time_sec(tc->start_time_sec);
-      tcs->set_alias_source(tc->alias_source);
-      tcs->set_fade_in_sec(tc->fade_in_sec);
-      tcs->set_fade_out_sec(tc->fade_out_sec);
-      tcs->set_muted(tc->muted);
-      tcs->set_duration_beats(tc->duration_beats);
-      tcs->set_loop_interval_beats(tc->loop_interval_beats);
-      if (tc->pattern_index >= 0) tcs->set_pattern_index(tc->pattern_index);
-
-      auto* clip = tcs->mutable_clip();
-      SerializeClipMidiEvents(*tc->clip, clip);
-      clip->set_duration_sec(tc->duration_sec);
-      clip->set_trim_start_beats(tc->trim_start_beats);
-    }
-
-    for (const auto& lane : track->automation_lanes) {
-      auto* als = ts->add_automation_lanes();
-      als->set_plugin_index(lane.plugin_idx);
-      als->set_param_id(lane.param_id);
-      for (const auto& tc : lane.clips) {
-        if (!tc || !tc->clip) continue;
-        auto* tcs = als->add_clips();
-        auto* clip = tcs->mutable_clip();
-        clip->set_type(hibiki::pb::core::CLIP_TYPE_AUTOMATION);
-        clip->set_duration_beats(tc->duration_beats);
-        tcs->set_start_time_sec(tc->start_time_sec);
-        for (const auto& pt : tc->clip->automation_points) {
-          *clip->add_automation_points() = pt;
-        }
-      }
-    }
+    if (!track) continue;
+    *project.add_tracks() = BuildTrackProto(idx, *track);
   }
 
   project.set_playback_mode(state.playback_mode == SequencerPlaybackMode::SONG
@@ -241,55 +406,16 @@ static hibiki::pb::core::Project BuildProjectProto(const ProjectState& state) {
   project.set_loop_start_sec(state.loop_start_sec);
   project.set_loop_end_sec(state.loop_end_sec);
   for (const auto& ch : state.sequencer_channels) {
-    auto* sc = project.add_channels();
-    sc->set_channel_index(ch.channel_index);
-    sc->set_name(ch.name);
-    sc->set_uri(ch.uri);
-    sc->set_category(ch.category);
-    sc->set_color(ch.color);
-    sc->set_mixer_insert(ch.mixer_insert);
-    sc->set_volume(ch.volume);
-    sc->set_pan(ch.pan);
-    sc->set_muted(ch.muted);
-    sc->set_soloed(ch.soloed);
+    *project.add_channels() = BuildSequencerChannelProto(ch);
   }
   for (const auto& pat : state.sequencer_patterns) {
-    auto* sp = project.add_patterns();
-    sp->set_pattern_index(pat.pattern_index);
-    sp->set_name(pat.name);
-    sp->set_color(pat.color);
-    sp->set_length_steps(pat.length_steps);
-    const int emit_steps = std::clamp(pat.length_steps, 16, 64);
-    for (const auto& [ch_idx, data] : pat.channels) {
-      auto* cp = sp->add_channels();
-      cp->set_channel_index(ch_idx);
-      const int ns = std::min(static_cast<int>(data.steps.size()), emit_steps);
-      for (int s = 0; s < ns; ++s) cp->add_steps(data.steps[s]);
-      for (int s = 0;
-           s <
-           std::min(static_cast<int>(data.step_velocities.size()), emit_steps);
-           ++s) {
-        cp->add_step_velocities(data.step_velocities[s]);
-      }
-      for (int s = 0;
-           s < std::min(static_cast<int>(data.step_pitches.size()), emit_steps);
-           ++s) {
-        cp->add_step_pitches(data.step_pitches[s]);
-      }
-      for (int s = 0;
-           s < std::min(static_cast<int>(data.step_pans.size()), emit_steps);
-           ++s) {
-        cp->add_step_pans(data.step_pans[s]);
-      }
-      for (int s = 0;
-           s < std::min(static_cast<int>(data.step_shifts.size()), emit_steps);
-           ++s) {
-        cp->add_step_shifts(data.step_shifts[s]);
-      }
-      for (const auto& ev : data.notes) *cp->add_notes() = ev;
-    }
+    *project.add_patterns() = BuildSequencerPatternProto(state, pat);
   }
   return project;
+}
+
+static hibiki::pb::core::Project BuildProjectProto(const ProjectState& state) {
+  return BuildProjectSnapshot(state);
 }
 
 // Helper: populate a ProjectState from a Project protobuf (no plugin loading)
@@ -297,10 +423,17 @@ static void LoadTracksFromProto(ProjectState& state,
                                 const hibiki::pb::core::Project& project) {
   state.bpm = project.bpm();
   state.playhead_pos_sec = project.playhead_sec();
+  if (project.next_entity_id() > 0) {
+    state.advanceEntityIdWatermark(project.next_entity_id() - 1);
+  }
   state.tracks.clear();
 
   for (const auto& track_data : project.tracks()) {
     auto track = GetOrCreateTrack(state, track_data.track_index());
+    if (track_data.track_id() != 0) {
+      track->track_id = track_data.track_id();
+      state.advanceEntityIdWatermark(track->track_id);
+    }
 
     if (!track_data.name().empty()) {
       track->name = track_data.name();
@@ -309,6 +442,9 @@ static void LoadTracksFromProto(ProjectState& state,
     track->input_device_id = track_data.input_device_id();
     track->input_channel_start = track_data.input_channel_start();
     track->input_stereo = track_data.input_stereo();
+    if (!track_data.midi_input_device_id().empty()) {
+      track->midi_input_device_id = track_data.midi_input_device_id();
+    }
     track->track_type = static_cast<Track::TrackType>(
         static_cast<int>(track_data.track_type()));
     track->output_track_index = track_data.output_track_index();
@@ -354,6 +490,13 @@ static void LoadTracksFromProto(ProjectState& state,
       int pidx = result.index;
       if (pidx >= 0 && pidx < static_cast<int>(track->plugins.size()) &&
           track->plugins[pidx]) {
+        if (plugin_data.plugin_id() != 0) {
+          track->SetPluginId(static_cast<size_t>(pidx),
+                             plugin_data.plugin_id());
+          state.advanceEntityIdWatermark(plugin_data.plugin_id());
+        } else {
+          track->SetPluginId(static_cast<size_t>(pidx), state.allocEntityId());
+        }
         if (!plugin_data.state().empty()) {
           std::vector<uint8_t> state_bytes(plugin_data.state().begin(),
                                            plugin_data.state().end());
@@ -553,18 +696,33 @@ static void LoadTracksFromProto(ProjectState& state,
       tc->muted = tc_data.muted();
       tc->pattern_index =
           tc_data.has_pattern_index() ? tc_data.pattern_index() : -1;
+      tc->pattern_id = tc_data.pattern_id();
+      if (tc_data.clip_id() != 0) {
+        tc->clip_id = tc_data.clip_id();
+        state.advanceEntityIdWatermark(tc->clip_id);
+      } else {
+        tc->clip_id = state.allocEntityId();
+      }
       track->timeline_clips.push_back(std::move(tc));
     }
 
     for (const auto& lane_data : track_data.automation_lanes()) {
       AutomationLane lane;
       lane.plugin_idx = lane_data.plugin_index();
+      lane.plugin_id = lane_data.plugin_id();
       lane.param_id = lane_data.param_id();
       for (const auto& tc_data : lane_data.clips()) {
         if (!tc_data.has_clip()) continue;
         auto tc = std::make_unique<TimelineClip>();
+        if (tc_data.clip_id() != 0) {
+          tc->clip_id = tc_data.clip_id();
+          state.advanceEntityIdWatermark(tc->clip_id);
+        } else {
+          tc->clip_id = state.allocEntityId();
+        }
         tc->clip = std::make_unique<Clip>();
         tc->clip->type = Clip::Type::AUTOMATION;
+        tc->clip->name = tc_data.clip().name();
         for (const auto& pt : tc_data.clip().automation_points()) {
           tc->clip->automation_points.push_back(pt);
         }
@@ -593,6 +751,12 @@ static void LoadTracksFromProto(ProjectState& state,
   for (const auto& sc : project.channels()) {
     SequencerChannel ch;
     ch.channel_index = static_cast<int>(sc.channel_index());
+    if (sc.channel_id() != 0) {
+      ch.channel_id = sc.channel_id();
+      state.advanceEntityIdWatermark(ch.channel_id);
+    } else {
+      ch.channel_id = state.allocEntityId();
+    }
     ch.name = sc.name();
     ch.uri = sc.uri();
     ch.category = sc.category();
@@ -608,6 +772,12 @@ static void LoadTracksFromProto(ProjectState& state,
   for (const auto& sp : project.patterns()) {
     SequencerPattern pat;
     pat.pattern_index = static_cast<int>(sp.pattern_index());
+    if (sp.pattern_id() != 0) {
+      pat.pattern_id = sp.pattern_id();
+      state.advanceEntityIdWatermark(pat.pattern_id);
+    } else {
+      pat.pattern_id = state.allocEntityId();
+    }
     pat.name = sp.name();
     pat.color = sp.color();
     pat.length_steps = sp.length_steps() > 0 ? sp.length_steps() : 16;
@@ -637,6 +807,7 @@ static void LoadTracksFromProto(ProjectState& state,
     }
     state.sequencer_patterns.push_back(std::move(pat));
   }
+  EnsureProjectEntityIds(state);
 }
 
 absl::Status SaveProject(const ProjectState& state, const std::string& path) {

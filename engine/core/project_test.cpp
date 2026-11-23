@@ -2539,4 +2539,90 @@ TEST_F(ProjectTest, SaveAndLoadPreservesSecondPluginSidechain) {
   EXPECT_EQ(rtrack->plugin_sidechain[1].source_track_index, 3);
 }
 
+TEST_F(ProjectTest, StateRevisionAndStableEntityIdsRoundTrip) {
+  hibiki::ProjectState state;
+  state.bpm = 128.0;
+  state.sample_rate = 44100.0;
+  state.is_timeline_playing = true;
+
+  auto* t0 = hibiki::GetOrCreateTrack(state, 0);
+  ASSERT_GT(t0->track_id, 0u);
+  t0->midi_input_device_id = "test-midi-port";
+
+  auto res0 = t0->LoadPlugin("builtin://3xosc", 0, state.sample_rate);
+  ASSERT_EQ(res0.index, 0);
+  t0->SetPluginId(0, state.allocEntityId());
+  const uint64_t orig_plugin_id = t0->GetPluginId(0);
+  ASSERT_GT(orig_plugin_id, 0u);
+
+  t0->AddTimelineClip("", 1.0, state.bpm, 4.0, state.sample_rate);
+  t0->timeline_clips[0]->clip_id = state.allocEntityId();
+  const uint64_t orig_clip_id = t0->timeline_clips[0]->clip_id;
+
+  int lane_idx = t0->AddAutomationLane(0, 0);
+  t0->automation_lanes[lane_idx].plugin_id = orig_plugin_id;
+
+  hibiki::SequencerChannel ch;
+  ch.channel_index = 0;
+  ch.channel_id = state.allocEntityId();
+  ch.name = "3xOsc";
+  state.sequencer_channels.push_back(ch);
+
+  hibiki::SequencerPattern pat;
+  pat.pattern_index = 0;
+  pat.pattern_id = state.allocEntityId();
+  pat.name = "Pattern 1";
+  pat.channels[0].steps[0] = true;
+  state.sequencer_patterns.push_back(pat);
+
+  EXPECT_EQ(state.bumpRevision(), 1u);
+  EXPECT_EQ(state.bumpRevision(), 2u);
+
+  auto proto = hibiki::BuildProjectSnapshot(state);
+  EXPECT_EQ(proto.state_revision(), 2u);
+  EXPECT_GT(proto.next_entity_id(), pat.pattern_id);
+  EXPECT_EQ(proto.transport_state(), hibiki::pb::core::TRANSPORT_STATE_PLAYING);
+  ASSERT_EQ(proto.tracks_size(), 1);
+  EXPECT_EQ(proto.tracks(0).track_id(), t0->track_id);
+  EXPECT_EQ(proto.tracks(0).midi_input_device_id(), "test-midi-port");
+  ASSERT_EQ(proto.tracks(0).plugins_size(), 1);
+  EXPECT_EQ(proto.tracks(0).plugins(0).plugin_id(), orig_plugin_id);
+  EXPECT_FALSE(proto.tracks(0).plugins(0).name().empty());
+  EXPECT_TRUE(proto.tracks(0).plugins(0).is_instrument());
+  // Full ParamInfo metadata (including default-valued params) must be present.
+  EXPECT_GT(proto.tracks(0).plugins(0).params_size(), 0);
+  EXPECT_FALSE(proto.tracks(0).plugins(0).params(0).name().empty());
+  ASSERT_EQ(proto.tracks(0).timeline_clips_size(), 1);
+  EXPECT_EQ(proto.tracks(0).timeline_clips(0).clip_index(), 0u);
+  EXPECT_EQ(proto.tracks(0).timeline_clips(0).clip_id(), orig_clip_id);
+  ASSERT_EQ(proto.tracks(0).automation_lanes_size(), 1);
+  EXPECT_EQ(proto.tracks(0).automation_lanes(0).lane_id(), 0u);
+  EXPECT_EQ(proto.tracks(0).automation_lanes(0).plugin_id(), orig_plugin_id);
+  EXPECT_FALSE(proto.tracks(0).automation_lanes(0).param_name().empty());
+  ASSERT_EQ(proto.channels_size(), 1);
+  EXPECT_EQ(proto.channels(0).channel_id(), ch.channel_id);
+  ASSERT_EQ(proto.patterns_size(), 1);
+  EXPECT_EQ(proto.patterns(0).pattern_id(), pat.pattern_id);
+  ASSERT_EQ(proto.patterns(0).channels_size(), 1);
+  EXPECT_EQ(proto.patterns(0).channels(0).channel_id(), ch.channel_id);
+
+  // Restore into a fresh ProjectState: IDs preserved and watermark advanced.
+  auto bytes = hibiki::CaptureProjectState(state);
+  hibiki::ProjectState restored;
+  restored.bpm = 120.0;
+  restored.sample_rate = 44100.0;
+  restored.state_revision = 5;  // Must NOT go backwards on ApplyProjectState.
+  ASSERT_THAT(hibiki::ApplyProjectState(restored, bytes), IsOk());
+
+  EXPECT_EQ(restored.state_revision.load(), 5u);
+  EXPECT_EQ(restored.tracks[0]->track_id, t0->track_id);
+  EXPECT_EQ(restored.tracks[0]->GetPluginId(0), orig_plugin_id);
+  EXPECT_EQ(restored.tracks[0]->timeline_clips[0]->clip_id, orig_clip_id);
+  EXPECT_EQ(restored.sequencer_channels[0].channel_id, ch.channel_id);
+  EXPECT_EQ(restored.sequencer_patterns[0].pattern_id, pat.pattern_id);
+  // Newly allocated ID after restore must never collide with existing IDs.
+  uint64_t fresh_id = restored.allocEntityId();
+  EXPECT_GT(fresh_id, pat.pattern_id);
+}
+
 }  // namespace hibiki

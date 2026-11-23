@@ -494,6 +494,8 @@ void trackFromProto(const ref Track pt, TrackD track) @safe {
 
 /// Top-level DAW project state for D command dispatch and undo/redo snapshots.
 class ProjectStateD {
+  ulong stateRevision = 0;
+  ulong nextEntityId = 1;
   double bpm = 120.0;
   double sampleRate = 44100.0;
   double playheadPosSec = 0.0;
@@ -578,11 +580,21 @@ class ProjectStateD {
     return maxDuration > 0.0 ? maxDuration + 2.0 : 0.0;
   }
 
+  ulong allocEntityId() @safe {
+    return nextEntityId++;
+  }
+
+  ulong bumpRevision() @safe {
+    return ++stateRevision;
+  }
+
   /// Serializes the full project state to a Protobuf `Project` message.
   Project toProto() const @safe {
     Project p;
     p.bpm = cast(float)this.bpm;
     p.playhead_sec = cast(float)this.playheadPosSec;
+    p.state_revision = this.stateRevision;
+    p.next_entity_id = this.nextEntityId;
     p.transport_state = this.isRecording ?
       TransportState.TRANSPORT_STATE_RECORDING : (this.isTimelinePlaying ?
           TransportState.TRANSPORT_STATE_PLAYING
@@ -598,6 +610,9 @@ class ProjectStateD {
   void fromProto(const ref Project p) @safe {
     this.bpm = p.bpm;
     this.playheadPosSec = p.playhead_sec;
+    if (p.next_entity_id > this.nextEntityId) {
+      this.nextEntityId = p.next_entity_id;
+    }
     this.isTimelinePlaying = (p.transport_state == TransportState
         .TRANSPORT_STATE_PLAYING);
     this.isRecording = (p.transport_state == TransportState

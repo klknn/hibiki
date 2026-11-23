@@ -28,6 +28,7 @@ namespace hibiki {
 using DummyMutex = std::mutex;
 
 struct TimelineClip {
+  uint64_t clip_id = 0;  // Stable monotonically allocated clip ID
   std::unique_ptr<Clip> clip;
   double start_time_sec = 0.0;
   double duration_sec = 0.0;      // Duration in seconds (for audio clips)
@@ -40,11 +41,13 @@ struct TimelineClip {
   double fade_out_sec = 0.0;  // Linear fade-out duration in seconds
   bool muted = false;         // Clip is muted (bounced-in-place)
   int pattern_index = -1;     // Sequencer pattern index (-1 = not pattern clip)
+  uint64_t pattern_id = 0;    // Stable pattern ID (0 = none/legacy)
 };
 
 // Automation lane targeting a single plugin parameter
 struct AutomationLane {
   int plugin_idx = 0;
+  uint64_t plugin_id = 0;  // Stable plugin ID (0 = legacy index lookup)
   uint32_t param_id = 0;
   std::vector<std::unique_ptr<TimelineClip>> clips;
 };
@@ -146,8 +149,22 @@ class Track {
 
   DummyMutex mutex;
   int index;
-  std::string name;  // User-defined track name
+  uint64_t track_id = 0;  // Stable monotonically allocated track ID
+  std::string name;       // User-defined track name
   std::vector<std::unique_ptr<IPlugin>> plugins;
+  std::vector<uint64_t>
+      plugin_ids;  // Parallel to `plugins` (stable plugin IDs)
+  uint64_t GetPluginId(size_t pidx) const {
+    return (pidx < plugin_ids.size()) ? plugin_ids[pidx] : 0;
+  }
+  void SetPluginId(size_t pidx, uint64_t id) {
+    if (plugin_ids.size() < plugins.size()) {
+      plugin_ids.resize(plugins.size(), 0);
+    }
+    if (pidx < plugin_ids.size()) {
+      plugin_ids[pidx] = id;
+    }
+  }
   std::map<int, std::unique_ptr<Clip>> clips;
   std::vector<std::unique_ptr<TimelineClip>> timeline_clips;
   std::vector<AutomationLane> automation_lanes;

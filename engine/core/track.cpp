@@ -80,15 +80,20 @@ Track::LoadResult Track::InsertLoadedPlugin(std::unique_ptr<IPlugin> plugin) {
   }
 
   std::unique_ptr<IPlugin> displaced;
+  if (plugin_ids.size() < plugins.size()) {
+    plugin_ids.resize(plugins.size(), 0);
+  }
   if (target_idx != -1) {
     // Stop playback and editor before replacing plugin
     playing_slot = -1;
     plugins[target_idx]->stopEditor();
     displaced = std::move(plugins[target_idx]);
     plugins[target_idx] = std::move(plugin);
+    plugin_ids[target_idx] = 0;  // Caller assigns new stable plugin_id
   } else if (is_instrument) {
     // New instrument, insert at 0 and shift existing plugin-index-keyed maps
     plugins.insert(plugins.begin(), std::move(plugin));
+    plugin_ids.insert(plugin_ids.begin(), 0);
     target_idx = 0;
 
     std::map<int, bool> new_bypass;
@@ -113,6 +118,7 @@ Track::LoadResult Track::InsertLoadedPlugin(std::unique_ptr<IPlugin> plugin) {
     // Effect, append
     target_idx = (int)plugins.size();
     plugins.push_back(std::move(plugin));
+    plugin_ids.push_back(0);
   }
 
   // If this is the first plugin, reset playback state
@@ -246,6 +252,9 @@ std::unique_ptr<IPlugin> Track::RemovePlugin(size_t pidx) {
   plugins[pidx]->stopEditor();
   auto removed = std::move(plugins[pidx]);
   plugins.erase(plugins.begin() + pidx);
+  if (pidx < plugin_ids.size()) {
+    plugin_ids.erase(plugin_ids.begin() + pidx);
+  }
 
   const int ipidx = static_cast<int>(pidx);
   std::map<int, bool> new_bypass;
@@ -296,9 +305,16 @@ void Track::ReorderPlugin(int from_index, int to_index) {
     return;
 
   // Move the plugin
+  if (plugin_ids.size() < plugins.size()) {
+    plugin_ids.resize(plugins.size(), 0);
+  }
   auto plugin = std::move(plugins[from_index]);
   plugins.erase(plugins.begin() + from_index);
   plugins.insert(plugins.begin() + to_index, std::move(plugin));
+
+  uint64_t moved_id = plugin_ids[from_index];
+  plugin_ids.erase(plugin_ids.begin() + from_index);
+  plugin_ids.insert(plugin_ids.begin() + to_index, moved_id);
 
   // Remap index-keyed maps (plugin_bypass, plugin_mix, plugin_sidechain)
   // Build a mapping: old_index -> new_index

@@ -25,6 +25,7 @@ struct ChannelPatternStepData {
 };
 
 struct SequencerPattern {
+  uint64_t pattern_id = 0;  // Stable monotonically allocated pattern ID
   int pattern_index = 0;
   std::string name;
   uint32_t color = 0x00385770;
@@ -33,6 +34,7 @@ struct SequencerPattern {
 };
 
 struct SequencerChannel {
+  uint64_t channel_id = 0;  // Stable monotonically allocated channel ID
   int channel_index = 0;
   std::string name;
   std::string uri;
@@ -46,6 +48,21 @@ struct SequencerChannel {
 };
 
 struct ProjectState {
+  // SSOT Revision & Monotonic Entity ID Allocator (Phase 1)
+  std::atomic<uint64_t> state_revision{0};
+  std::atomic<uint64_t> next_entity_id{1};
+
+  uint64_t allocEntityId() { return next_entity_id.fetch_add(1); }
+  uint64_t bumpRevision() { return state_revision.fetch_add(1) + 1; }
+  void advanceEntityIdWatermark(uint64_t used_id) {
+    if (used_id == 0) return;
+    uint64_t desired = used_id + 1;
+    uint64_t cur = next_entity_id.load();
+    while (cur < desired &&
+           !next_entity_id.compare_exchange_weak(cur, desired)) {
+    }
+  }
+
   std::map<int, std::unique_ptr<Track>> tracks;
   std::atomic<double> bpm{
       std::numeric_limits<double>::quiet_NaN()};  // NaN to catch uninitialized
@@ -128,6 +145,15 @@ absl::Status LoadProject(ProjectState& state, const std::string& path);
 std::vector<uint8_t> CaptureProjectState(const ProjectState& state);
 absl::Status ApplyProjectState(ProjectState& state,
                                const std::vector<uint8_t>& data);
+hibiki::pb::core::Project BuildProjectSnapshot(const ProjectState& state);
+hibiki::pb::core::Track BuildTrackProto(int idx, const Track& track);
+hibiki::pb::core::TimelineClip BuildTimelineClipProto(int clip_idx,
+                                                      const TimelineClip& tc);
+hibiki::pb::core::SequencerChannel BuildSequencerChannelProto(
+    const SequencerChannel& ch);
+hibiki::pb::core::SequencerPattern BuildSequencerPatternProto(
+    const ProjectState& state, const SequencerPattern& pat);
+void EnsureProjectEntityIds(ProjectState& state);
 void SyncProjectToGui(const ProjectState& state);
 double GetProjectDuration(const ProjectState& state);
 struct RenderProjectWorkspace {

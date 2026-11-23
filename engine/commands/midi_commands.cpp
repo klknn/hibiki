@@ -67,7 +67,6 @@ void handleMidiCmd(const pb::commands::MidiCmd& cmd, ProjectState& state,
       int ppq = cmd.resolution();
       if (ppq <= 0) ppq = 480;
       std::lock_guard<std::mutex> lock(state.tracks_mutex);
-      history.pushState(CaptureProjectState(state));
       Clip* clip = nullptr;
       if (state.tracks.count(tidx)) {
         auto& track = state.tracks[tidx];
@@ -79,6 +78,7 @@ void handleMidiCmd(const pb::commands::MidiCmd& cmd, ProjectState& state,
         }
       }
       if (clip && clip->type == Clip::Type::MIDI) {
+        history.pushState(CaptureProjectState(state));
         clip->midi_events.clear();
         for (const auto& ev : cmd.events()) {
           double startBeats = (double)ev.tick() / ppq;

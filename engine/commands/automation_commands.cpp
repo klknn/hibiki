@@ -29,17 +29,22 @@ void handleAutomationCmd(const pb::commands::AutomationCmd& cmd,
     case pb::commands::AutomationCmd::ACTION_REMOVE_LANE: {
       int lidx = cmd.target().lane_index();
       std::lock_guard<std::mutex> lock(state.tracks_mutex);
-      history.pushState(CaptureProjectState(state));
-      auto track = GetOrCreateTrack(state, tidx);
-      track->RemoveAutomationLane(lidx);
-      sendAutomationLanesData(tidx, track->automation_lanes, track->plugins);
-      sendAck("REMOVE_AUTOMATION_LANE", true);
+      auto it = state.tracks.find(tidx);
+      if (it != state.tracks.end() && it->second && lidx >= 0 &&
+          lidx < static_cast<int>(it->second->automation_lanes.size())) {
+        history.pushState(CaptureProjectState(state));
+        it->second->RemoveAutomationLane(lidx);
+        sendAutomationLanesData(tidx, it->second->automation_lanes,
+                                it->second->plugins);
+        sendAck("REMOVE_AUTOMATION_LANE", true);
+      } else {
+        sendAck("REMOVE_AUTOMATION_LANE", false);
+      }
       break;
     }
     case pb::commands::AutomationCmd::ACTION_UPDATE_POINTS: {
       int lidx = cmd.target().lane_index();
       std::lock_guard<std::mutex> lock(state.tracks_mutex);
-      history.pushState(CaptureProjectState(state));
       if (state.tracks.count(tidx)) {
         auto& track = state.tracks[tidx];
         if (lidx >= 0 && lidx < (int)track->automation_lanes.size()) {
@@ -47,6 +52,7 @@ void handleAutomationCmd(const pb::commands::AutomationCmd& cmd,
           int clip_idx = cmd.clip_index();
           if (clip_idx >= 0 && clip_idx < (int)lane.clips.size() &&
               lane.clips[clip_idx] && lane.clips[clip_idx]->clip) {
+            history.pushState(CaptureProjectState(state));
             auto& points_dest = lane.clips[clip_idx]->clip->automation_points;
             points_dest.clear();
             for (const auto& pt : cmd.points()) {
@@ -78,10 +84,10 @@ void handleAutomationCmd(const pb::commands::AutomationCmd& cmd,
     case pb::commands::AutomationCmd::ACTION_ADD_CLIP: {
       int lidx = cmd.target().lane_index();
       std::lock_guard<std::mutex> lock(state.tracks_mutex);
-      history.pushState(CaptureProjectState(state));
       if (state.tracks.count(tidx)) {
         auto& track = state.tracks[tidx];
         if (lidx >= 0 && lidx < (int)track->automation_lanes.size()) {
+          history.pushState(CaptureProjectState(state));
           auto& lane = track->automation_lanes[lidx];
           auto tc = std::make_unique<TimelineClip>();
           tc->clip = std::make_unique<Clip>();
@@ -104,12 +110,12 @@ void handleAutomationCmd(const pb::commands::AutomationCmd& cmd,
       int lidx = cmd.target().lane_index();
       int clip_idx = cmd.clip_index();
       std::lock_guard<std::mutex> lock(state.tracks_mutex);
-      history.pushState(CaptureProjectState(state));
       if (state.tracks.count(tidx)) {
         auto& track = state.tracks[tidx];
         if (lidx >= 0 && lidx < (int)track->automation_lanes.size()) {
           auto& lane = track->automation_lanes[lidx];
           if (clip_idx >= 0 && clip_idx < (int)lane.clips.size()) {
+            history.pushState(CaptureProjectState(state));
             lane.clips.erase(lane.clips.begin() + clip_idx);
             sendAutomationLanesData(tidx, track->automation_lanes,
                                     track->plugins);
@@ -129,12 +135,12 @@ void handleAutomationCmd(const pb::commands::AutomationCmd& cmd,
       int lidx = cmd.target().lane_index();
       int clip_idx = cmd.clip_index();
       std::lock_guard<std::mutex> lock(state.tracks_mutex);
-      history.pushState(CaptureProjectState(state));
       if (state.tracks.count(tidx)) {
         auto& track = state.tracks[tidx];
         if (lidx >= 0 && lidx < (int)track->automation_lanes.size()) {
           auto& lane = track->automation_lanes[lidx];
           if (clip_idx >= 0 && clip_idx < (int)lane.clips.size()) {
+            history.pushState(CaptureProjectState(state));
             lane.clips[clip_idx]->start_time_sec = cmd.start_time_sec();
             sendAutomationLanesData(tidx, track->automation_lanes,
                                     track->plugins);
@@ -154,12 +160,12 @@ void handleAutomationCmd(const pb::commands::AutomationCmd& cmd,
       int lidx = cmd.target().lane_index();
       int clip_idx = cmd.clip_index();
       std::lock_guard<std::mutex> lock(state.tracks_mutex);
-      history.pushState(CaptureProjectState(state));
       if (state.tracks.count(tidx)) {
         auto& track = state.tracks[tidx];
         if (lidx >= 0 && lidx < (int)track->automation_lanes.size()) {
           auto& lane = track->automation_lanes[lidx];
           if (clip_idx >= 0 && clip_idx < (int)lane.clips.size()) {
+            history.pushState(CaptureProjectState(state));
             lane.clips[clip_idx]->duration_beats = cmd.duration_beats();
             if (lane.clips[clip_idx]->clip) {
               lane.clips[clip_idx]->clip->duration_beats = cmd.duration_beats();
@@ -182,12 +188,12 @@ void handleAutomationCmd(const pb::commands::AutomationCmd& cmd,
       int lidx = cmd.target().lane_index();
       int clip_idx = cmd.clip_index();
       std::lock_guard<std::mutex> lock(state.tracks_mutex);
-      history.pushState(CaptureProjectState(state));
       if (state.tracks.count(tidx)) {
         auto& track = state.tracks[tidx];
         if (lidx >= 0 && lidx < (int)track->automation_lanes.size()) {
           auto& lane = track->automation_lanes[lidx];
           if (clip_idx >= 0 && clip_idx < (int)lane.clips.size()) {
+            history.pushState(CaptureProjectState(state));
             if (lane.clips[clip_idx]->clip) {
               lane.clips[clip_idx]->clip->name = cmd.clip_name();
             }

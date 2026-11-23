@@ -99,8 +99,11 @@ void handleTrackCmd(const pb::commands::TrackCmd& cmd, ProjectState& state,
     case pb::commands::TrackCmd::ACTION_DELETE_CLIP: {
       int sidx = cmd.target().session_slot();
       std::lock_guard<std::mutex> lock(state.tracks_mutex);
-      history.pushState(CaptureProjectState(state));
-      if (GetOrCreateTrack(state, tidx)->DeleteClip(sidx)) {
+      auto it = state.tracks.find(tidx);
+      if (it != state.tracks.end() && it->second &&
+          it->second->clips.count(sidx)) {
+        history.pushState(CaptureProjectState(state));
+        it->second->DeleteClip(sidx);
         sendAck("DELETE_CLIP", true);
         sendClipInfo(tidx, sidx, "", "");
       } else {
@@ -110,7 +113,6 @@ void handleTrackCmd(const pb::commands::TrackCmd& cmd, ProjectState& state,
     }
     case pb::commands::TrackCmd::ACTION_SET_CLIP_LOOP: {
       std::lock_guard<std::mutex> lock(state.tracks_mutex);
-      history.pushState(CaptureProjectState(state));
       auto* track = GetOrCreateTrack(state, tidx);
       if (cmd.target().has_timeline_clip()) {
         // Timeline clip loop
@@ -118,6 +120,7 @@ void handleTrackCmd(const pb::commands::TrackCmd& cmd, ProjectState& state,
         if (tcidx >= 0 && tcidx < (int)track->timeline_clips.size()) {
           auto& tc = track->timeline_clips[tcidx];
           if (tc->clip) {
+            history.pushState(CaptureProjectState(state));
             tc->clip->is_loop = cmd.flag();
             // Store loop interval from cmd.value() (in beats)
             if (cmd.flag() && cmd.value() > 0) {
@@ -150,7 +153,11 @@ void handleTrackCmd(const pb::commands::TrackCmd& cmd, ProjectState& state,
         }
       } else {
         // Session clip loop
-        track->SetClipLoop(cmd.target().session_slot(), cmd.flag());
+        int sidx = cmd.target().session_slot();
+        if (track->clips.count(sidx)) {
+          history.pushState(CaptureProjectState(state));
+          track->SetClipLoop(sidx, cmd.flag());
+        }
       }
       sendAck("SET_CLIP_LOOP", true);
       break;
@@ -163,9 +170,9 @@ void handleTrackCmd(const pb::commands::TrackCmd& cmd, ProjectState& state,
       int pattern_idx = -1;
       auto clip = Track::PrepareTimelineClip(path, dur_beats, sr, pattern_idx);
       std::lock_guard<std::mutex> lock(state.tracks_mutex);
-      history.pushState(CaptureProjectState(state));
-      auto* track = GetOrCreateTrack(state, tidx);
       if (clip) {
+        history.pushState(CaptureProjectState(state));
+        auto* track = GetOrCreateTrack(state, tidx);
         track->InsertPreparedTimelineClip(std::move(clip), path, start,
                                           state.bpm.load(), pattern_idx);
       }
@@ -175,8 +182,12 @@ void handleTrackCmd(const pb::commands::TrackCmd& cmd, ProjectState& state,
     case pb::commands::TrackCmd::ACTION_REMOVE_TIMELINE_CLIP: {
       int cidx = cmd.target().timeline_clip();
       std::lock_guard<std::mutex> lock(state.tracks_mutex);
-      history.pushState(CaptureProjectState(state));
-      GetOrCreateTrack(state, tidx)->RemoveTimelineClip(cidx);
+      auto it = state.tracks.find(tidx);
+      if (it != state.tracks.end() && it->second && cidx >= 0 &&
+          cidx < static_cast<int>(it->second->timeline_clips.size())) {
+        history.pushState(CaptureProjectState(state));
+        it->second->RemoveTimelineClip(cidx);
+      }
       sendAck("REMOVE_TIMELINE_CLIP", true);
       break;
     }
@@ -185,11 +196,11 @@ void handleTrackCmd(const pb::commands::TrackCmd& cmd, ProjectState& state,
       float dur_beats = cmd.clip_data().duration_beats();
       float trim_start = cmd.clip_data().trim_start_beats();
       std::lock_guard<std::mutex> lock(state.tracks_mutex);
-      history.pushState(CaptureProjectState(state));
       if (state.tracks.count(tidx)) {
         auto& track = state.tracks[tidx];
         if (cidx >= 0 && cidx < (int)track->timeline_clips.size() &&
             track->timeline_clips[cidx]) {
+          history.pushState(CaptureProjectState(state));
           auto& tc = track->timeline_clips[cidx];
           if (dur_beats > 0) {
             tc->duration_beats = dur_beats;
@@ -223,11 +234,11 @@ void handleTrackCmd(const pb::commands::TrackCmd& cmd, ProjectState& state,
       float new_start_sec = cmd.value();
       int target_tidx = cmd.target_track_index();
       std::lock_guard<std::mutex> lock(state.tracks_mutex);
-      history.pushState(CaptureProjectState(state));
       if (state.tracks.count(tidx)) {
         auto& src_track = state.tracks[tidx];
         if (cidx >= 0 && cidx < (int)src_track->timeline_clips.size() &&
             src_track->timeline_clips[cidx]) {
+          history.pushState(CaptureProjectState(state));
           if (target_tidx == tidx || !state.tracks.count(target_tidx)) {
             // Same-track move: just update start time
             src_track->timeline_clips[cidx]->start_time_sec = new_start_sec;
@@ -250,12 +261,12 @@ void handleTrackCmd(const pb::commands::TrackCmd& cmd, ProjectState& state,
       int target_tidx = cmd.target_track_index();
       bool is_alias = cmd.flag();
       std::lock_guard<std::mutex> lock(state.tracks_mutex);
-      history.pushState(CaptureProjectState(state));
       if (state.tracks.count(tidx)) {
         auto& src_track = state.tracks[tidx];
         if (src_cidx >= 0 && src_cidx < (int)src_track->timeline_clips.size() &&
             src_track->timeline_clips[src_cidx] &&
             src_track->timeline_clips[src_cidx]->clip) {
+          history.pushState(CaptureProjectState(state));
           auto& src_tc = src_track->timeline_clips[src_cidx];
           auto new_tc = std::make_unique<TimelineClip>();
           new_tc->clip = std::make_unique<Clip>();
@@ -315,11 +326,11 @@ void handleTrackCmd(const pb::commands::TrackCmd& cmd, ProjectState& state,
       float fade_in = cmd.value();
       float fade_out = cmd.fade_out_sec();
       std::lock_guard<std::mutex> lock(state.tracks_mutex);
-      history.pushState(CaptureProjectState(state));
       if (state.tracks.count(tidx)) {
         auto& track = state.tracks[tidx];
         if (cidx >= 0 && cidx < (int)track->timeline_clips.size() &&
             track->timeline_clips[cidx]) {
+          history.pushState(CaptureProjectState(state));
           auto& tc = track->timeline_clips[cidx];
           tc->fade_in_sec = std::max(0.0, (double)fade_in);
           tc->fade_out_sec = std::max(0.0, (double)fade_out);

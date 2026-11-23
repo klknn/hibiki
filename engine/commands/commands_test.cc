@@ -1268,4 +1268,67 @@ TEST_F(CommandsTest, SetClipLoopTargetsSessionSlotZero) {
          "targeted";
 }
 
+TEST_F(CommandsTest, NoHistoryPushOnInvalidCommandsAndSetBpmIsUndoable) {
+  // Invalid / out-of-range commands must NOT push onto undo history.
+  {
+    hibiki::pb::commands::TrackCmd del;
+    del.set_action(hibiki::pb::commands::TrackCmd::ACTION_DELETE_CLIP);
+    del.mutable_target()->set_track_index(0);
+    del.mutable_target()->set_session_slot(9);
+    hibiki::handleTrackCmd(del, state, history);
+  }
+  {
+    hibiki::pb::commands::TrackCmd rm;
+    rm.set_action(hibiki::pb::commands::TrackCmd::ACTION_REMOVE_TIMELINE_CLIP);
+    rm.mutable_target()->set_track_index(0);
+    rm.mutable_target()->set_timeline_clip(5);
+    hibiki::handleTrackCmd(rm, state, history);
+  }
+  {
+    hibiki::pb::commands::PluginCmd rm_plug;
+    rm_plug.set_action(hibiki::pb::commands::PluginCmd::ACTION_REMOVE);
+    rm_plug.mutable_target()->set_track_index(0);
+    rm_plug.mutable_target()->set_plugin_index(3);
+    hibiki::handlePluginCmd(rm_plug, state, history);
+  }
+  {
+    hibiki::pb::commands::PluginCmd bad_load;
+    bad_load.set_action(hibiki::pb::commands::PluginCmd::ACTION_LOAD);
+    bad_load.mutable_target()->set_track_index(0);
+    bad_load.set_path("/nonexistent/plugin.vst3");
+    hibiki::handlePluginCmd(bad_load, state, history);
+  }
+  {
+    hibiki::pb::commands::AutomationCmd bad_auto;
+    bad_auto.set_action(hibiki::pb::commands::AutomationCmd::ACTION_ADD_CLIP);
+    bad_auto.mutable_target()->set_track_index(99);
+    bad_auto.mutable_target()->set_lane_index(0);
+    hibiki::handleAutomationCmd(bad_auto, state, history);
+  }
+  {
+    hibiki::pb::commands::MidiCmd bad_midi;
+    bad_midi.set_action(hibiki::pb::commands::MidiCmd::ACTION_UPDATE);
+    bad_midi.mutable_target()->set_track_index(99);
+    bad_midi.mutable_target()->set_timeline_clip(0);
+    hibiki::handleMidiCmd(bad_midi, state, history);
+  }
+  std::vector<uint8_t> cur = hibiki::CaptureProjectState(state);
+  std::vector<uint8_t> out;
+  EXPECT_FALSE(history.undo(cur, out))
+      << "Failed/no-op commands must not pollute undo history";
+
+  // ACTION_SET_BPM must push history so Undo restores previous BPM.
+  state.bpm = 120.0;
+  hibiki::pb::commands::ProjectCmd bpm_cmd;
+  bpm_cmd.set_action(hibiki::pb::commands::ProjectCmd::ACTION_SET_BPM);
+  bpm_cmd.set_bpm(135.0f);
+  hibiki::handleProjectCmd(bpm_cmd, state, history);
+  EXPECT_DOUBLE_EQ(state.bpm, 135.0);
+
+  hibiki::pb::commands::ProjectCmd undo_cmd;
+  undo_cmd.set_action(hibiki::pb::commands::ProjectCmd::ACTION_UNDO);
+  hibiki::handleProjectCmd(undo_cmd, state, history);
+  EXPECT_DOUBLE_EQ(state.bpm, 120.0);
+}
+
 }  // namespace hibiki

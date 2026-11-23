@@ -143,6 +143,7 @@ void handleProjectCmd(const pb::commands::ProjectCmd& cmd, ProjectState& state,
       double new_bpm = cmd.bpm();
       if (new_bpm > 0 && !std::isnan(old_bpm) && old_bpm > 0 &&
           old_bpm != new_bpm) {
+        history.pushState(CaptureProjectState(state));
         state.bpm = new_bpm;
         double scale = old_bpm / new_bpm;
         for (auto& [tidx, track] : state.tracks) {

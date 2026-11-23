@@ -62,41 +62,45 @@ void handlePluginCmd(const pb::commands::PluginCmd& cmd, ProjectState& state,
       std::unique_ptr<IPlugin> displaced;
       {
         std::lock_guard<std::mutex> lock(state.tracks_mutex);
-        history.pushState(CaptureProjectState(state));
-        auto track = GetOrCreateTrack(state, tidx);
-        auto result = track->InsertLoadedPlugin(std::move(loaded_plugin));
-        displaced = std::move(result.displaced);
-        int target_idx = result.index;
-        if (target_idx != -1) {
-          auto& plugin = track->plugins[target_idx];
-          bool bp = track->plugin_bypass.count(target_idx) > 0;
-          const auto params = collectParams(*plugin);
-          sendParamList(tidx, target_idx, plugin->getName(),
-                        plugin->isInstrument(), params, bp,
-                        track->GetPluginMix(target_idx));
-          // Push all current param values to UI so knobs reflect
-          // the state set during load() (e.g. DX7 preset import).
-          for (const auto& info : params) {
-            sendParamValueChange(
-                tidx, target_idx, info.id,
-                static_cast<float>(plugin->getParameterValue(info.id)));
-          }
-          if (auto* dm = dynamic_cast<BuiltinDrumMachine*>(plugin.get())) {
-            dm->sendAllPadStates();
-          }
-          // If instrument was inserted at front, re-send param lists for all
-          // shifted effect plugins so Java panel indices stay in sync.
-          if (plugin->isInstrument() && !displaced) {
-            for (int i = 0; i < (int)track->plugins.size(); ++i) {
-              if (i == target_idx) continue;
-              auto& p = track->plugins[i];
-              bool pbp = track->plugin_bypass.count(i) > 0;
-              sendParamList(tidx, i, p->getName(), p->isInstrument(),
-                            collectParams(*p), pbp, track->GetPluginMix(i));
-            }
-          }
-        } else {
+        if (!loaded_plugin) {
           sendLog("Failed to load plugin: " + vpath);
+        } else {
+          history.pushState(CaptureProjectState(state));
+          auto track = GetOrCreateTrack(state, tidx);
+          auto result = track->InsertLoadedPlugin(std::move(loaded_plugin));
+          displaced = std::move(result.displaced);
+          int target_idx = result.index;
+          if (target_idx != -1) {
+            auto& plugin = track->plugins[target_idx];
+            bool bp = track->plugin_bypass.count(target_idx) > 0;
+            const auto params = collectParams(*plugin);
+            sendParamList(tidx, target_idx, plugin->getName(),
+                          plugin->isInstrument(), params, bp,
+                          track->GetPluginMix(target_idx));
+            // Push all current param values to UI so knobs reflect
+            // the state set during load() (e.g. DX7 preset import).
+            for (const auto& info : params) {
+              sendParamValueChange(
+                  tidx, target_idx, info.id,
+                  static_cast<float>(plugin->getParameterValue(info.id)));
+            }
+            if (auto* dm = dynamic_cast<BuiltinDrumMachine*>(plugin.get())) {
+              dm->sendAllPadStates();
+            }
+            // If instrument was inserted at front, re-send param lists for all
+            // shifted effect plugins so Java panel indices stay in sync.
+            if (plugin->isInstrument() && !displaced) {
+              for (int i = 0; i < (int)track->plugins.size(); ++i) {
+                if (i == target_idx) continue;
+                auto& p = track->plugins[i];
+                bool pbp = track->plugin_bypass.count(i) > 0;
+                sendParamList(tidx, i, p->getName(), p->isInstrument(),
+                              collectParams(*p), pbp, track->GetPluginMix(i));
+              }
+            }
+          } else {
+            sendLog("Failed to load plugin: " + vpath);
+          }
         }
       }
       // `displaced` destroyed here, outside the mutex
@@ -107,25 +111,32 @@ void handlePluginCmd(const pb::commands::PluginCmd& cmd, ProjectState& state,
       std::unique_ptr<IPlugin> removed;
       {
         std::lock_guard<std::mutex> lock(state.tracks_mutex);
-        history.pushState(CaptureProjectState(state));
-        auto track = GetOrCreateTrack(state, tidx);
-        removed = track->RemovePlugin(pidx);
-        sendAck("REMOVE_PLUGIN", removed != nullptr);
-        if (removed) {
-          // If we removed an instrument, close MIDI input so track
-          // becomes a pure audio/effects track.
-          if (removed->isInstrument()) {
-            track->midi_input_device.reset();
+        auto it = state.tracks.find(tidx);
+        if (it != state.tracks.end() && it->second && pidx >= 0 &&
+            pidx < static_cast<int>(it->second->plugins.size())) {
+          history.pushState(CaptureProjectState(state));
+          auto* track = it->second.get();
+          removed = track->RemovePlugin(pidx);
+          sendAck("REMOVE_PLUGIN", removed != nullptr);
+          if (removed) {
+            // If we removed an instrument, close MIDI input so track
+            // becomes a pure audio/effects track.
+            if (removed->isInstrument()) {
+              track->midi_input_device.reset();
+            }
+            // Notify Java: send empty param list for removed index
+            sendParamList(tidx, pidx, "", false, {});
+            // Re-send param lists for all remaining plugins at their new
+            // indices
+            for (int i = 0; i < (int)track->plugins.size(); ++i) {
+              auto& p = track->plugins[i];
+              bool pbp = track->plugin_bypass.count(i) > 0;
+              sendParamList(tidx, i, p->getName(), p->isInstrument(),
+                            collectParams(*p), pbp, track->GetPluginMix(i));
+            }
           }
-          // Notify Java: send empty param list for removed index
-          sendParamList(tidx, pidx, "", false, {});
-          // Re-send param lists for all remaining plugins at their new indices
-          for (int i = 0; i < (int)track->plugins.size(); ++i) {
-            auto& p = track->plugins[i];
-            bool pbp = track->plugin_bypass.count(i) > 0;
-            sendParamList(tidx, i, p->getName(), p->isInstrument(),
-                          collectParams(*p), pbp, track->GetPluginMix(i));
-          }
+        } else {
+          sendAck("REMOVE_PLUGIN", false);
         }
       }
       // `removed` destroyed here, outside the mutex
@@ -303,15 +314,22 @@ void handlePluginCmd(const pb::commands::PluginCmd& cmd, ProjectState& state,
       int to_idx = cmd.target_plugin_index();
       {
         std::lock_guard<std::mutex> lock(state.tracks_mutex);
-        history.pushState(CaptureProjectState(state));
-        auto track = GetOrCreateTrack(state, tidx);
-        track->ReorderPlugin(from_idx, to_idx);
-        // Re-send param lists for all plugins at their new indices
-        for (int i = 0; i < (int)track->plugins.size(); ++i) {
-          auto& p = track->plugins[i];
-          bool pbp = track->plugin_bypass.count(i) > 0;
-          sendParamList(tidx, i, p->getName(), p->isInstrument(),
-                        collectParams(*p), pbp, track->GetPluginMix(i));
+        auto it = state.tracks.find(tidx);
+        if (it != state.tracks.end() && it->second) {
+          auto* track = it->second.get();
+          int n = static_cast<int>(track->plugins.size());
+          if (from_idx >= 0 && from_idx < n && to_idx >= 0 && to_idx < n &&
+              from_idx != to_idx) {
+            history.pushState(CaptureProjectState(state));
+            track->ReorderPlugin(from_idx, to_idx);
+            // Re-send param lists for all plugins at their new indices
+            for (int i = 0; i < (int)track->plugins.size(); ++i) {
+              auto& p = track->plugins[i];
+              bool pbp = track->plugin_bypass.count(i) > 0;
+              sendParamList(tidx, i, p->getName(), p->isInstrument(),
+                            collectParams(*p), pbp, track->GetPluginMix(i));
+            }
+          }
         }
       }
       LOG(INFO) << "Reordered plugin on track " << tidx << ": " << from_idx

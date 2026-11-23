@@ -142,6 +142,8 @@ struct AutomationCmd {
     ACTION_MOVE_CLIP = 7,
     ACTION_RESIZE_CLIP = 8,
     ACTION_RENAME_CLIP = 9,
+    ACTION_SET_CLIP_AUTOMATION = 10,
+    ACTION_SET_PATTERN_AUTOMATION = 11,
   }
 
   @ProtoField(1) Action action = Action.ACTION_UNSPECIFIED;
@@ -152,6 +154,8 @@ struct AutomationCmd {
   @ProtoField(6) float start_time_sec = 0.0f;
   @ProtoField(7) float duration_beats = 0.0f;
   @ProtoField(8) string clip_name;
+  @ProtoField(9) uint pattern_index = 0;
+  @ProtoField(10) int target_track_index = 0;
 }
 
 struct MidiCmd {

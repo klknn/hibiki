@@ -139,6 +139,17 @@ message WarpMarker {
   double beat_pos = 2;    // Target musical beat position relative to clip start
 }
 
+// A clip-bound automation lane attached directly to a TimelineClip or
+// SequencerPattern (times are clip-local beats relative to clip start).
+message ClipAutomationLane {
+  uint32 plugin_index = 1;
+  uint64 plugin_id = 2;
+  uint32 param_id = 3;
+  string param_name = 4;
+  repeated AutomationPoint points = 5;
+  int32 target_track_index = 6;  // -1 = owning clip's track
+}
+
 // A clip placed on the timeline at a specific position.
 message TimelineClip {
   uint32 clip_index = 1;     // Index within the track's timeline
@@ -158,6 +169,7 @@ message TimelineClip {
   double original_bpm = 14;               // Source audio BPM (0 = unwarped)
   float pitch_semitones = 15;             // Independent pitch shift [-24, +24]
   repeated WarpMarker warp_markers = 16;  // Piecewise sample_pos <-> beat_pos
+  repeated ClipAutomationLane clip_automation_lanes = 17;
 }
 
 // A session slot — one cell in the clip launcher grid.
@@ -251,6 +263,7 @@ message SequencerPattern {
   int32 length_steps = 4;
   repeated ChannelPatternData channels = 5;
   uint64 pattern_id = 6;  // Stable monotonically allocated pattern ID
+  repeated ClipAutomationLane clip_automation_lanes = 7;
 }
 
 // Channel Rack generator/sampler row metadata.

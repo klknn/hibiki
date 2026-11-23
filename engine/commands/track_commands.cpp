@@ -538,6 +538,7 @@ void handleTrackCmd(const pb::commands::TrackCmd& cmd, ProjectState& state,
           new_tc->clip_id = state.allocEntityId();
           new_tc->pattern_index = src_tc->pattern_index;
           new_tc->pattern_id = src_tc->pattern_id;
+          new_tc->clip_automation_lanes = src_tc->clip_automation_lanes;
           new_tc->clip = std::make_unique<Clip>();
           // Copy clip data
           new_tc->clip->path = src_tc->clip->path;

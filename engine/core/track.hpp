@@ -29,6 +29,17 @@ namespace hibiki {
 // };
 using DummyMutex = std::mutex;
 
+// A clip-bound automation lane embedded inside a TimelineClip or
+// SequencerPattern (control point times are clip-local beats).
+struct ClipAutomationLane {
+  int target_track_index = -1;  // -1 = owning clip's track
+  int plugin_idx = 0;
+  uint64_t plugin_id = 0;
+  uint32_t param_id = 0;
+  std::string param_name;
+  std::vector<pb::core::AutomationPoint> points;
+};
+
 struct TimelineClip {
   uint64_t clip_id = 0;  // Stable monotonically allocated clip ID
   std::unique_ptr<Clip> clip;
@@ -51,6 +62,9 @@ struct TimelineClip {
   float pitch_semitones = 0.0f;  // Independent pitch shift [-24, +24]
   std::vector<WarpMarkerPod> warp_markers;
   std::unique_ptr<TimeStretcherHandle> time_stretcher;
+
+  // Phase 5: Clip-bound automation lanes (move/copy/undo with this clip)
+  std::vector<ClipAutomationLane> clip_automation_lanes;
 };
 
 // Automation lane targeting a single plugin parameter
@@ -72,6 +86,30 @@ inline float InterpolateAutomation(float v0, float v1, float t, float tension) {
   float exponent = std::pow(2.0f, tension);
   float curved_t = std::pow(t, exponent);
   return v0 + (v1 - v0) * curved_t;
+}
+
+// Evaluates a sorted vector of clip-local AutomationPoints at `local_beats`.
+inline float EvaluateAutomationPoints(
+    const std::vector<pb::core::AutomationPoint>& points, double local_beats) {
+  if (points.empty()) return 0.0f;
+  if (points.size() == 1) return points[0].value();
+  if (local_beats <= points.front().time_beats()) return points.front().value();
+  if (local_beats >= points.back().time_beats()) return points.back().value();
+
+  size_t lo = 0, hi = points.size() - 1;
+  while (lo + 1 < hi) {
+    size_t mid = (lo + hi) / 2;
+    if (points[mid].time_beats() <= local_beats)
+      lo = mid;
+    else
+      hi = mid;
+  }
+  const auto& p0 = points[lo];
+  const auto& p1 = points[hi];
+  const double denom = p1.time_beats() - p0.time_beats();
+  if (denom <= 1e-9) return p1.value();
+  float segment_t = static_cast<float>((local_beats - p0.time_beats()) / denom);
+  return InterpolateAutomation(p0.value(), p1.value(), segment_t, p0.tension());
 }
 
 // Get the automation value at a given time in beats

@@ -143,6 +143,15 @@ struct WarpMarker {
   @ProtoField(2) double beat_pos = 0.0;
 }
 
+struct ClipAutomationLane {
+  @ProtoField(1) uint plugin_index = 0;
+  @ProtoField(2) ulong plugin_id = 0;
+  @ProtoField(3) uint param_id = 0;
+  @ProtoField(4) string param_name;
+  @ProtoField(5) AutomationPoint[] points;
+  @ProtoField(6) int target_track_index = 0;
+}
+
 struct TimelineClip {
   @ProtoField(1) uint clip_index = 0;
   @ProtoField(2) Clip clip;
@@ -160,6 +169,7 @@ struct TimelineClip {
   @ProtoField(14) double original_bpm = 0.0;
   @ProtoField(15) float pitch_semitones = 0.0f;
   @ProtoField(16) WarpMarker[] warp_markers;
+  @ProtoField(17) ClipAutomationLane[] clip_automation_lanes;
 }
 
 struct SessionSlot {
@@ -222,6 +232,7 @@ struct SequencerPattern {
   @ProtoField(4) int length_steps = 0;
   @ProtoField(5) ChannelPatternData[] channels;
   @ProtoField(6) ulong pattern_id = 0;
+  @ProtoField(7) ClipAutomationLane[] clip_automation_lanes;
 }
 
 struct SequencerChannel {

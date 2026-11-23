@@ -391,6 +391,141 @@ void handleAutomationCmd(const pb::commands::AutomationCmd& cmd,
         sendAck("GET_AUTOMATION_LANES", false);
       break;
     }
+    case pb::commands::AutomationCmd::ACTION_SET_CLIP_AUTOMATION: {
+      int pidx = cmd.target().plugin_index();
+      int cidx = static_cast<int>(cmd.clip_index());
+      uint32_t param_id = cmd.param_id();
+      std::lock_guard<std::mutex> lock(state.tracks_mutex);
+      auto it = state.tracks.find(tidx);
+      if (it == state.tracks.end() || !it->second || cidx < 0 ||
+          cidx >= static_cast<int>(it->second->timeline_clips.size()) ||
+          !it->second->timeline_clips[cidx]) {
+        sendAck("SET_CLIP_AUTOMATION", false);
+        break;
+      }
+      auto& track = it->second;
+      auto& tc = track->timeline_clips[cidx];
+      if (tc->clip_id == 0) tc->clip_id = state.allocEntityId();
+      pb::core::TimelineClip old_tc_proto = BuildTimelineClipProto(cidx, *tc);
+
+      std::vector<pb::core::AutomationPoint> sorted_pts;
+      for (const auto& pt : cmd.points()) {
+        pb::core::AutomationPoint p;
+        p.set_time_beats(pt.time_beats());
+        p.set_value(std::clamp(pt.value(), 0.0f, 1.0f));
+        p.set_tension(std::clamp(pt.tension(), -1.0f, 1.0f));
+        sorted_pts.push_back(p);
+      }
+      std::sort(sorted_pts.begin(), sorted_pts.end(),
+                [](const pb::core::AutomationPoint& a,
+                   const pb::core::AutomationPoint& b) {
+                  return a.time_beats() < b.time_beats();
+                });
+
+      auto lane_it = std::find_if(
+          tc->clip_automation_lanes.begin(), tc->clip_automation_lanes.end(),
+          [pidx, param_id](const ClipAutomationLane& l) {
+            return l.plugin_idx == pidx && l.param_id == param_id;
+          });
+      if (sorted_pts.empty()) {
+        if (lane_it != tc->clip_automation_lanes.end()) {
+          tc->clip_automation_lanes.erase(lane_it);
+        }
+      } else if (lane_it != tc->clip_automation_lanes.end()) {
+        lane_it->points = std::move(sorted_pts);
+      } else {
+        ClipAutomationLane cal;
+        cal.target_track_index =
+            cmd.target_track_index() != 0 ? cmd.target_track_index() : -1;
+        cal.plugin_idx = pidx;
+        cal.plugin_id = track->GetPluginId(static_cast<size_t>(pidx));
+        cal.param_id = param_id;
+        cal.points = std::move(sorted_pts);
+        tc->clip_automation_lanes.push_back(std::move(cal));
+      }
+
+      pb::core::TimelineClip new_tc_proto = BuildTimelineClipProto(cidx, *tc);
+      pb::history::UndoTransaction tx;
+      tx.set_label("Edit Clip Automation");
+      tx.set_timestamp_ms(currentTimestampMs());
+      // Record as remove-old + insert-new clip entity op so undo/redo restores
+      // the exact TimelineClip including its clip_automation_lanes.
+      auto* rm_op = tx.add_ops()->mutable_clip_entity();
+      rm_op->set_track_index(static_cast<uint32_t>(tidx));
+      rm_op->set_track_id(track->track_id);
+      rm_op->set_session_slot(-1);
+      rm_op->set_lane_index(-1);
+      rm_op->set_clip_index(static_cast<uint32_t>(cidx));
+      rm_op->set_clip_id(tc->clip_id);
+      *rm_op->mutable_old_timeline_clip() = std::move(old_tc_proto);
+
+      auto* add_op = tx.add_ops()->mutable_clip_entity();
+      add_op->set_track_index(static_cast<uint32_t>(tidx));
+      add_op->set_track_id(track->track_id);
+      add_op->set_session_slot(-1);
+      add_op->set_lane_index(-1);
+      add_op->set_clip_index(static_cast<uint32_t>(cidx));
+      add_op->set_clip_id(tc->clip_id);
+      *add_op->mutable_new_timeline_clip() = std::move(new_tc_proto);
+      history.pushTransaction(std::move(tx));
+
+      commitTrackDiff(state, tidx);
+      sendAck("SET_CLIP_AUTOMATION", true);
+      break;
+    }
+    case pb::commands::AutomationCmd::ACTION_SET_PATTERN_AUTOMATION: {
+      int pat_idx = static_cast<int>(cmd.pattern_index());
+      int pidx = cmd.target().plugin_index();
+      uint32_t param_id = cmd.param_id();
+      std::lock_guard<std::mutex> lock(state.tracks_mutex);
+      auto pit = std::find_if(state.sequencer_patterns.begin(),
+                              state.sequencer_patterns.end(),
+                              [pat_idx](const SequencerPattern& p) {
+                                return p.pattern_index == pat_idx;
+                              });
+      if (pit == state.sequencer_patterns.end()) {
+        sendAck("SET_PATTERN_AUTOMATION", false);
+        break;
+      }
+      std::vector<pb::core::AutomationPoint> sorted_pts;
+      for (const auto& pt : cmd.points()) {
+        pb::core::AutomationPoint p;
+        p.set_time_beats(pt.time_beats());
+        p.set_value(std::clamp(pt.value(), 0.0f, 1.0f));
+        p.set_tension(std::clamp(pt.tension(), -1.0f, 1.0f));
+        sorted_pts.push_back(p);
+      }
+      std::sort(sorted_pts.begin(), sorted_pts.end(),
+                [](const pb::core::AutomationPoint& a,
+                   const pb::core::AutomationPoint& b) {
+                  return a.time_beats() < b.time_beats();
+                });
+
+      int target_tidx = cmd.target_track_index();
+      auto lane_it = std::find_if(
+          pit->clip_automation_lanes.begin(), pit->clip_automation_lanes.end(),
+          [target_tidx, pidx, param_id](const ClipAutomationLane& l) {
+            return l.target_track_index == target_tidx &&
+                   l.plugin_idx == pidx && l.param_id == param_id;
+          });
+      if (sorted_pts.empty()) {
+        if (lane_it != pit->clip_automation_lanes.end()) {
+          pit->clip_automation_lanes.erase(lane_it);
+        }
+      } else if (lane_it != pit->clip_automation_lanes.end()) {
+        lane_it->points = std::move(sorted_pts);
+      } else {
+        ClipAutomationLane cal;
+        cal.target_track_index = target_tidx;
+        cal.plugin_idx = pidx;
+        cal.param_id = param_id;
+        cal.points = std::move(sorted_pts);
+        pit->clip_automation_lanes.push_back(std::move(cal));
+      }
+      state.bumpRevision();
+      sendAck("SET_PATTERN_AUTOMATION", true);
+      break;
+    }
     default:
       break;
   }

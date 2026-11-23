@@ -6,6 +6,7 @@
 #include "engine/core/clip.hpp"
 #include "engine/core/track.hpp"
 #include "engine/ipc/ipc.hpp"
+#include "engine/plugin/mock_plugin.hpp"
 #include "engine/test_utils.hpp"
 
 namespace hibiki {
@@ -2398,6 +2399,126 @@ TEST_F(CommandsTest, HistoryIpc_ListHistoryBranchingRedoAndSwitchNode) {
 
   hibiki::setNotificationHandler(nullptr);
   hibiki::g_ipc_enabled = false;
+}
+
+// Phase 5.3 Test: Moving, duplicating, and undoing/redoing a TimelineClip
+// moves/duplicates its clip-bound automation lanes together and renders
+// accurately at the new timeline positions.
+TEST_F(CommandsTest, ClipBoundAutomationMoveDuplicateUndoRedoAndRender) {
+  state.bpm = 120.0;  // 2 beats/sec
+  state.sample_rate = 48000.0;
+  state.playback_mode = hibiki::SequencerPlaybackMode::SONG;
+
+  auto* track = hibiki::GetOrCreateTrack(state, 1);
+  track->track_id = state.allocEntityId();
+  auto plug = std::make_unique<hibiki::MockPlugin>();
+  plug->setParameterValue(0, 0.0);
+  auto* plug_ptr = plug.get();
+  track->plugins.push_back(std::move(plug));
+  track->plugin_ids.push_back(state.allocEntityId());
+
+  auto tc = std::make_unique<hibiki::TimelineClip>();
+  tc->clip_id = state.allocEntityId();
+  tc->clip = std::make_unique<hibiki::Clip>();
+  tc->clip->type = hibiki::Clip::Type::MIDI;
+  tc->clip->name = "Synth Clip";
+  tc->start_time_sec = 0.0;  // Beats 0..4
+  tc->duration_beats = 4.0;
+  track->timeline_clips.push_back(std::move(tc));
+
+  // 1. Attach clip-bound automation curve [0.0 -> 0.2, 4.0 -> 1.0] via command
+  {
+    hibiki::pb::commands::AutomationCmd acmd;
+    acmd.set_action(
+        hibiki::pb::commands::AutomationCmd::ACTION_SET_CLIP_AUTOMATION);
+    acmd.mutable_target()->set_track_index(1);
+    acmd.mutable_target()->set_plugin_index(0);
+    acmd.set_clip_index(0);
+    acmd.set_param_id(0);
+    auto* p0 = acmd.add_points();
+    p0->set_time_beats(0.0f);
+    p0->set_value(0.2f);
+    auto* p1 = acmd.add_points();
+    p1->set_time_beats(4.0f);
+    p1->set_value(1.0f);
+    hibiki::handleAutomationCmd(acmd, state, history);
+  }
+  ASSERT_EQ(track->timeline_clips[0]->clip_automation_lanes.size(), 1u);
+
+  // 2. Move clip from t = 0.0s to t = 4.0s (beats 8..12)
+  {
+    hibiki::pb::commands::TrackCmd mcmd;
+    mcmd.set_action(hibiki::pb::commands::TrackCmd::ACTION_MOVE_TIMELINE_CLIP);
+    mcmd.mutable_target()->set_track_index(1);
+    mcmd.mutable_target()->set_timeline_clip(0);
+    mcmd.set_value(4.0f);
+    mcmd.set_target_track_index(1);
+    hibiki::handleTrackCmd(mcmd, state, history);
+  }
+  EXPECT_NEAR(track->timeline_clips[0]->start_time_sec, 4.0, 1e-5);
+  ASSERT_EQ(track->timeline_clips[0]->clip_automation_lanes.size(), 1u);
+
+  // 3. Duplicate moved clip to t = 8.0s (beats 16..20)
+  {
+    hibiki::pb::commands::TrackCmd ccmd;
+    ccmd.set_action(hibiki::pb::commands::TrackCmd::ACTION_COPY_TIMELINE_CLIP);
+    ccmd.mutable_target()->set_track_index(1);
+    ccmd.mutable_target()->set_timeline_clip(0);
+    ccmd.set_value(8.0f);
+    ccmd.set_target_track_index(1);
+    ccmd.set_flag(false);  // deep copy
+    hibiki::handleTrackCmd(ccmd, state, history);
+  }
+  ASSERT_EQ(track->timeline_clips.size(), 2u);
+  EXPECT_NEAR(track->timeline_clips[1]->start_time_sec, 8.0, 1e-5);
+  ASSERT_EQ(track->timeline_clips[1]->clip_automation_lanes.size(), 1u);
+  EXPECT_EQ(track->timeline_clips[1]->clip_automation_lanes[0].points.size(),
+            2u);
+
+  // Render midpoint of the duplicated clip (t = 9.0s -> local beat 2.0 -> 0.6)
+  const int bs = 480;
+  hibiki::RenderProjectWorkspace ws;
+  ws.reserve(bs);
+  hibiki::HostProcessContext ctx{};
+  ctx.sampleRate = 48000.0;
+  ctx.tempo = 120.0;
+  hibiki::RenderBlockOptions opts;
+  opts.cur_bpm = 120.0;
+  opts.sample_rate = 48000.0f;
+  opts.cur_playing = true;
+  opts.cur_playhead_sec = 9.0;
+  hibiki::RenderProjectAudioBlock(state, ctx, ws, bs, opts);
+  EXPECT_NEAR(plug_ptr->getParameterValue(0), 0.6, 0.02);
+
+  // 4. Undo duplicate -> 1 clip remains at t = 4.0s with its automation lane
+  hibiki::pb::commands::ProjectCmd undo_cmd;
+  undo_cmd.set_action(hibiki::pb::commands::ProjectCmd::ACTION_UNDO);
+  hibiki::handleProjectCmd(undo_cmd, state, history);
+  ASSERT_EQ(track->timeline_clips.size(), 1u);
+  EXPECT_NEAR(track->timeline_clips[0]->start_time_sec, 4.0, 1e-5);
+  ASSERT_EQ(track->timeline_clips[0]->clip_automation_lanes.size(), 1u);
+
+  // 5. Undo move -> clip back at t = 0.0s with its automation lane
+  hibiki::handleProjectCmd(undo_cmd, state, history);
+  ASSERT_EQ(track->timeline_clips.size(), 1u);
+  EXPECT_NEAR(track->timeline_clips[0]->start_time_sec, 0.0, 1e-5);
+  ASSERT_EQ(track->timeline_clips[0]->clip_automation_lanes.size(), 1u);
+
+  // 6. Redo move & redo duplicate -> both clips and automation lanes restored!
+  hibiki::pb::commands::ProjectCmd redo_cmd;
+  redo_cmd.set_action(hibiki::pb::commands::ProjectCmd::ACTION_REDO);
+  hibiki::handleProjectCmd(redo_cmd, state, history);
+  hibiki::handleProjectCmd(redo_cmd, state, history);
+  ASSERT_EQ(track->timeline_clips.size(), 2u);
+  EXPECT_NEAR(track->timeline_clips[0]->start_time_sec, 4.0, 1e-5);
+  EXPECT_NEAR(track->timeline_clips[1]->start_time_sec, 8.0, 1e-5);
+  ASSERT_EQ(track->timeline_clips[1]->clip_automation_lanes.size(), 1u);
+
+  // Render midpoint of clip 0 at t = 5.0s -> local beat 2.0 -> value 0.6
+  plug_ptr->setParameterValue(0, 0.0);
+  opts.cur_playhead_sec = 5.0;
+  hibiki::RenderProjectAudioBlock(state, ctx, ws, bs, opts);
+  EXPECT_NEAR(plug_ptr->getParameterValue(0), 0.6, 0.02);
 }
 
 }  // namespace hibiki

@@ -281,6 +281,17 @@ hibiki::pb::core::TimelineClip BuildTimelineClipProto(int clip_idx,
     pm->set_sample_pos(wm.sample_pos);
     pm->set_beat_pos(wm.beat_pos);
   }
+  for (const auto& cal : tc.clip_automation_lanes) {
+    auto* pl = tcs.add_clip_automation_lanes();
+    pl->set_plugin_index(static_cast<uint32_t>(cal.plugin_idx));
+    pl->set_plugin_id(cal.plugin_id);
+    pl->set_param_id(cal.param_id);
+    pl->set_param_name(cal.param_name);
+    pl->set_target_track_index(cal.target_track_index);
+    for (const auto& pt : cal.points) {
+      *pl->add_points() = pt;
+    }
+  }
 
   if (tc.clip) {
     auto* clip = tcs.mutable_clip();
@@ -481,6 +492,17 @@ hibiki::pb::core::SequencerPattern BuildSequencerPatternProto(
       cp->add_step_shifts(data.step_shifts[s]);
     }
     for (const auto& ev : data.notes) *cp->add_notes() = ev;
+  }
+  for (const auto& cal : pat.clip_automation_lanes) {
+    auto* pl = sp.add_clip_automation_lanes();
+    pl->set_plugin_index(static_cast<uint32_t>(cal.plugin_idx));
+    pl->set_plugin_id(cal.plugin_id);
+    pl->set_param_id(cal.param_id);
+    pl->set_param_name(cal.param_name);
+    pl->set_target_track_index(cal.target_track_index);
+    for (const auto& pt : cal.points) {
+      *pl->add_points() = pt;
+    }
   }
   return sp;
 }
@@ -787,6 +809,19 @@ std::unique_ptr<TimelineClip> BuildTimelineClipFromProto(
   tc->warp_markers.clear();
   for (const auto& pm : tc_data.warp_markers()) {
     tc->warp_markers.push_back({pm.sample_pos(), pm.beat_pos()});
+  }
+  tc->clip_automation_lanes.clear();
+  for (const auto& pl : tc_data.clip_automation_lanes()) {
+    ClipAutomationLane cal;
+    cal.plugin_idx = static_cast<int>(pl.plugin_index());
+    cal.plugin_id = pl.plugin_id();
+    cal.param_id = pl.param_id();
+    cal.param_name = pl.param_name();
+    cal.target_track_index = pl.target_track_index();
+    for (const auto& pt : pl.points()) {
+      cal.points.push_back(pt);
+    }
+    tc->clip_automation_lanes.push_back(std::move(cal));
   }
   if (tc_data.clip_id() != 0) {
     tc->clip_id = tc_data.clip_id();
@@ -1259,6 +1294,19 @@ static void LoadTracksFromProto(ProjectState& state,
       for (const auto& pm : tc_data.warp_markers()) {
         tc->warp_markers.push_back({pm.sample_pos(), pm.beat_pos()});
       }
+      tc->clip_automation_lanes.clear();
+      for (const auto& pl : tc_data.clip_automation_lanes()) {
+        ClipAutomationLane cal;
+        cal.plugin_idx = static_cast<int>(pl.plugin_index());
+        cal.plugin_id = pl.plugin_id();
+        cal.param_id = pl.param_id();
+        cal.param_name = pl.param_name();
+        cal.target_track_index = pl.target_track_index();
+        for (const auto& pt : pl.points()) {
+          cal.points.push_back(pt);
+        }
+        tc->clip_automation_lanes.push_back(std::move(cal));
+      }
       tc->fade_in_sec = tc_data.fade_in_sec();
       tc->fade_out_sec = tc_data.fade_out_sec();
       tc->muted = tc_data.muted();
@@ -1396,6 +1444,18 @@ static void LoadTracksFromProto(ProjectState& state,
         data.step_shifts[s] = cp.step_shifts(s);
       for (const auto& ev : cp.notes()) data.notes.push_back(ev);
       pat.channels[static_cast<int>(cp.channel_index())] = std::move(data);
+    }
+    for (const auto& pl : sp.clip_automation_lanes()) {
+      ClipAutomationLane cal;
+      cal.plugin_idx = static_cast<int>(pl.plugin_index());
+      cal.plugin_id = pl.plugin_id();
+      cal.param_id = pl.param_id();
+      cal.param_name = pl.param_name();
+      cal.target_track_index = pl.target_track_index();
+      for (const auto& pt : pl.points()) {
+        cal.points.push_back(pt);
+      }
+      pat.clip_automation_lanes.push_back(std::move(cal));
     }
     state.sequencer_patterns.push_back(std::move(pat));
   }
@@ -2358,6 +2418,106 @@ void RenderProjectAudioBlock(ProjectState& state, HostProcessContext& context,
           track->setBaseParam(lane.plugin_idx, lane.param_id, end_val);
         }
       }
+
+      // 0b. Evaluate Clip-Bound Automation lanes embedded inside TimelineClips
+      // (and SequencerPatterns referenced by pattern clips or active in PAT
+      // mode).
+      auto applyClipLaneOverWindow = [&](const ClipAutomationLane& cal,
+                                         double local_start_beats,
+                                         double local_end_beats) {
+        if (cal.points.empty()) return;
+        if (cal.target_track_index >= 0 && cal.target_track_index != track_idx)
+          return;
+        int pidx = cal.plugin_idx;
+        if (cal.plugin_id != 0) {
+          for (size_t pi = 0; pi < track->plugin_ids.size(); ++pi) {
+            if (track->plugin_ids[pi] == cal.plugin_id) {
+              pidx = static_cast<int>(pi);
+              break;
+            }
+          }
+        }
+        if (pidx < 0 || pidx >= static_cast<int>(track->plugins.size()) ||
+            !track->plugins[pidx])
+          return;
+        float start_val =
+            EvaluateAutomationPoints(cal.points, local_start_beats);
+        auto& evs = per_plugin_events[pidx];
+        evs.push_back({0, cal.param_id, start_val});
+        for (const auto& pt : cal.points) {
+          if (pt.time_beats() > local_start_beats &&
+              pt.time_beats() < local_end_beats) {
+            int off = static_cast<int>(
+                ((pt.time_beats() - local_start_beats) / bps) * sample_rate);
+            off = std::clamp(off, 1, std::max(1, bs - 1));
+            evs.push_back({off, cal.param_id, pt.value()});
+          }
+        }
+        float end_val = EvaluateAutomationPoints(cal.points, local_end_beats);
+        if (bs > 1 && std::abs(end_val - start_val) > 1e-6f) {
+          evs.push_back({bs - 1, cal.param_id, end_val});
+        }
+        track->setBaseParam(pidx, cal.param_id, end_val);
+      };
+
+      if (allow_timeline_clips) {
+        for (const auto& tc : track->timeline_clips) {
+          if (!tc || tc->muted) continue;
+          double clip_start_b = tc->start_time_sec * bps;
+          double clip_dur_b =
+              tc->duration_beats > 0.0
+                  ? tc->duration_beats
+                  : (tc->duration_sec > 0.0 ? tc->duration_sec * bps : 0.0);
+          if (clip_dur_b <= 0.0) continue;
+          double clip_end_b = clip_start_b + clip_dur_b;
+          if (end_beats <= clip_start_b || current_beats >= clip_end_b)
+            continue;
+
+          double local_start_b = std::max(0.0, current_beats - clip_start_b) +
+                                 tc->trim_start_beats;
+          double local_end_b = std::min(clip_dur_b, end_beats - clip_start_b) +
+                               tc->trim_start_beats;
+          if (tc->clip && tc->clip->is_loop && tc->loop_interval_beats > 0.0) {
+            local_start_b = tc->trim_start_beats +
+                            std::fmod(local_start_b - tc->trim_start_beats,
+                                      tc->loop_interval_beats);
+            local_end_b = local_start_b + (end_beats - current_beats);
+          }
+
+          for (const auto& cal : tc->clip_automation_lanes) {
+            applyClipLaneOverWindow(cal, local_start_b, local_end_b);
+          }
+
+          // If this TimelineClip is a SequencerPattern clip, also evaluate the
+          // pattern's own clip_automation_lanes!
+          if (tc->pattern_index >= 0) {
+            for (const auto& pat : state.sequencer_patterns) {
+              if (pat.pattern_index == tc->pattern_index) {
+                for (const auto& cal : pat.clip_automation_lanes) {
+                  applyClipLaneOverWindow(cal, local_start_b, local_end_b);
+                }
+                break;
+              }
+            }
+          }
+        }
+      } else if (!state.sequencer_patterns.empty()) {
+        // PAT mode: evaluate selected pattern's clip_automation_lanes wrapped
+        // to the pattern length.
+        int sel = state.selected_pattern_index.load(std::memory_order_relaxed);
+        for (const auto& pat : state.sequencer_patterns) {
+          if (pat.pattern_index == sel) {
+            double pat_beats = std::max(1, pat.length_steps) * 0.25;
+            double local_start_b = std::fmod(current_beats, pat_beats);
+            double local_end_b = local_start_b + (end_beats - current_beats);
+            for (const auto& cal : pat.clip_automation_lanes) {
+              applyClipLaneOverWindow(cal, local_start_b, local_end_b);
+            }
+            break;
+          }
+        }
+      }
+
       for (auto& [pidx, evs] : per_plugin_events) {
         std::stable_sort(
             evs.begin(), evs.end(),

@@ -3130,4 +3130,93 @@ TEST_F(ProjectTest, ZipperNoiseSineSweepBoundedDerivative) {
          "sweep";
 }
 
+// Phase 5.3 Test: Clip-bound automation inside TimelineClip & SequencerPattern
+// evaluates accurately during RenderProjectAudioBlock and round-trips through
+// CaptureProjectState / ApplyProjectState.
+TEST_F(ProjectTest,
+       ClipBoundAutomationTimelineClipAndPatternRoundTripAndRender) {
+  hibiki::ProjectState state;
+  state.bpm = 120.0;  // 2 beats per second
+  state.sample_rate = 48000.0;
+  state.playback_mode = hibiki::SequencerPlaybackMode::SONG;
+
+  auto* track = hibiki::GetOrCreateTrack(state, 1);
+  track->track_id = state.allocEntityId();
+  auto plug = std::make_unique<hibiki::MockPlugin>();
+  plug->setParameterValue(0, 0.0);
+  auto* plug_ptr = plug.get();
+  track->plugins.push_back(std::move(plug));
+  track->plugin_ids.push_back(state.allocEntityId());
+
+  // Create a 4-beat TimelineClip placed at t = 2.0s (beats 4..8) with a
+  // clip-bound automation curve sweeping param 0 from 0.1 -> 0.9 across local
+  // beats 0..4.
+  auto tc = std::make_unique<hibiki::TimelineClip>();
+  tc->clip_id = state.allocEntityId();
+  tc->clip = std::make_unique<hibiki::Clip>();
+  tc->clip->type = hibiki::Clip::Type::MIDI;
+  tc->clip->name = "Lead Phrase";
+  tc->start_time_sec = 2.0;  // Beat 4
+  tc->duration_beats = 4.0;  // Beats 4..8
+
+  hibiki::ClipAutomationLane cal;
+  cal.target_track_index = -1;
+  cal.plugin_idx = 0;
+  cal.plugin_id = track->plugin_ids[0];
+  cal.param_id = 0;
+  cal.param_name = "Cutoff";
+  hibiki::pb::core::AutomationPoint p0;
+  p0.set_time_beats(0.0f);
+  p0.set_value(0.1f);
+  hibiki::pb::core::AutomationPoint p1;
+  p1.set_time_beats(4.0f);
+  p1.set_value(0.9f);
+  cal.points = {p0, p1};
+  tc->clip_automation_lanes.push_back(cal);
+  track->timeline_clips.push_back(std::move(tc));
+
+  // Also attach a clip-bound automation lane to a SequencerPattern
+  hibiki::SequencerPattern pat;
+  pat.pattern_id = state.allocEntityId();
+  pat.pattern_index = 0;
+  pat.name = "Acid Pattern";
+  pat.length_steps = 16;
+  pat.clip_automation_lanes.push_back(cal);
+  state.sequencer_patterns.push_back(pat);
+
+  // Save/load round-trip check
+  auto snap = hibiki::CaptureProjectState(state);
+  hibiki::ProjectState restored;
+  restored.bpm = 120.0;
+  restored.sample_rate = 48000.0;
+  ASSERT_TRUE(hibiki::ApplyProjectState(restored, snap).ok());
+  ASSERT_EQ(restored.tracks[1]->timeline_clips.size(), 1u);
+  ASSERT_EQ(restored.tracks[1]->timeline_clips[0]->clip_automation_lanes.size(),
+            1u);
+  ASSERT_EQ(restored.tracks[1]
+                ->timeline_clips[0]
+                ->clip_automation_lanes[0]
+                .points.size(),
+            2u);
+  ASSERT_EQ(restored.sequencer_patterns.size(), 1u);
+  ASSERT_EQ(restored.sequencer_patterns[0].clip_automation_lanes.size(), 1u);
+
+  // Render midpoint of the clip: t = 3.0s (beat 6 -> local beat 2.0 -> value
+  // 0.5)
+  const int bs = 480;  // 10 ms
+  hibiki::RenderProjectWorkspace ws;
+  ws.reserve(bs);
+  hibiki::HostProcessContext ctx{};
+  ctx.sampleRate = 48000.0;
+  ctx.tempo = 120.0;
+  hibiki::RenderBlockOptions opts;
+  opts.cur_bpm = 120.0;
+  opts.sample_rate = 48000.0f;
+  opts.cur_playing = true;
+  opts.cur_playhead_sec = 3.0;  // local beat 2.0
+  hibiki::RenderProjectAudioBlock(state, ctx, ws, bs, opts);
+
+  EXPECT_NEAR(plug_ptr->getParameterValue(0), 0.5, 0.02);
+}
+
 }  // namespace hibiki

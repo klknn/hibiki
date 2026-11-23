@@ -58,6 +58,7 @@ cc_test(
         "//engine:test_utils",
         "//engine/core:track",
         "//engine/ipc",
+        "//engine/plugin:mock_plugin",
         "//engine/vst3:vst3_host_stub",
         "@googletest//:gtest_main",
     ],

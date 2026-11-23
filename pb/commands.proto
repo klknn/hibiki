@@ -152,6 +152,8 @@ message AutomationCmd {
     ACTION_MOVE_CLIP = 7;
     ACTION_RESIZE_CLIP = 8;
     ACTION_RENAME_CLIP = 9;
+    ACTION_SET_CLIP_AUTOMATION = 10;
+    ACTION_SET_PATTERN_AUTOMATION = 11;
   }
   Action action = 1;
   hibiki.pb.core.EntityRef target = 2;
@@ -161,6 +163,8 @@ message AutomationCmd {
   float start_time_sec = 6;
   float duration_beats = 7;
   string clip_name = 8;
+  uint32 pattern_index = 9;
+  int32 target_track_index = 10;
 }
 
 message MidiCmd {

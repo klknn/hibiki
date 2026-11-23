@@ -34,6 +34,8 @@ struct SequencerPattern {
   uint32_t color = 0x00385770;
   int length_steps = 16;
   std::map<int, ChannelPatternStepData> channels;
+  // Phase 5: Pattern-bound automation lanes (evaluated in PAT & SONG modes)
+  std::vector<ClipAutomationLane> clip_automation_lanes;
 };
 
 struct SequencerChannel {

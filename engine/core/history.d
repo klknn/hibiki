@@ -64,6 +64,9 @@ struct HistoryManagerD {
   }
 
   private ptrdiff_t findNodeIndex(ulong nodeId) const pure nothrow @nogc @safe {
+    if (nodeId < nodes_.length && nodes_[cast(size_t)nodeId].node_id == nodeId) {
+      return cast(ptrdiff_t)nodeId;
+    }
     foreach (i, const ref n; nodes_) {
       if (n.node_id == nodeId)
         return cast(ptrdiff_t)i;

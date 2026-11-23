@@ -8,6 +8,7 @@ namespace hibiki {
 struct GraphBuilder;
 struct AudioGraph;
 struct AudioGraphRcuManager;
+struct ParallelLevelExecutor;
 
 using NodeProcessCallback = void (*)(void* user_data, const double* in_l,
                                      const double* in_r, const double* sc_l,
@@ -59,6 +60,12 @@ void d_rcu_manager_publish(AudioGraphRcuManager* mgr, AudioGraph* new_graph);
 AudioGraph* d_rcu_manager_acquire(AudioGraphRcuManager* mgr);
 void d_rcu_manager_release(AudioGraphRcuManager* mgr);
 int d_rcu_manager_reap(AudioGraphRcuManager* mgr);
+
+ParallelLevelExecutor* d_parallel_executor_create(int num_workers);
+void d_parallel_executor_destroy(ParallelLevelExecutor* ex);
+void d_parallel_executor_process(ParallelLevelExecutor* ex, AudioGraph* g,
+                                 double* out_master_l, double* out_master_r,
+                                 int block_size);
 }
 
 /// RAII wrapper around the @nogc -betterC D AudioGraphRcuManager.
@@ -80,6 +87,28 @@ class AudioGraphRcuHandle {
 
  private:
   AudioGraphRcuManager* mgr_ = nullptr;
+};
+
+/// RAII wrapper around the @nogc -betterC D ParallelLevelExecutor worker pool.
+class ParallelLevelExecutorHandle {
+ public:
+  explicit ParallelLevelExecutorHandle(int num_workers = 4)
+      : ex_(d_parallel_executor_create(num_workers)) {}
+  ~ParallelLevelExecutorHandle() { d_parallel_executor_destroy(ex_); }
+
+  ParallelLevelExecutorHandle(const ParallelLevelExecutorHandle&) = delete;
+  ParallelLevelExecutorHandle& operator=(const ParallelLevelExecutorHandle&) =
+      delete;
+
+  void process(AudioGraph* g, double* out_master_l, double* out_master_r,
+               int block_size) {
+    d_parallel_executor_process(ex_, g, out_master_l, out_master_r, block_size);
+  }
+
+  ParallelLevelExecutor* raw() const { return ex_; }
+
+ private:
+  ParallelLevelExecutor* ex_ = nullptr;
 };
 
 }  // namespace hibiki

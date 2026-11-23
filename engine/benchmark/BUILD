@@ -7,6 +7,7 @@ d_library(
     deps = [
         "//dproto",
         "//engine:playback_mixer_d",
+        "//engine/audio:graph_d",
         "//engine/core:biquad_filter_d",
         "//engine/core:history_d",
         "//engine/core:math_d",

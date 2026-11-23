@@ -44,6 +44,8 @@ double d_bench_mixer(double* trackBufL, double* trackBufR, double* masterL,
                      int numBlocks, int blockSize);
 uint64_t d_bench_history(int iterations);
 double d_bench_math(int iterations);
+double d_bench_audio_dag_32tracks_64plugins(int numWorkers, int numBlocks,
+                                            int blockSize);
 }
 
 namespace {
@@ -785,6 +787,36 @@ int main() {
         std::to_string(static_cast<int>(std::round(dMops))) + " MOps/s",
         formatRatio(dMops / cppMops),
         (std::abs(cppSum - dSum) < 1e-2) ? "PASSED (match)" : "DIFF DETECTED",
+    });
+  }
+
+  // 9. Phase 3 AudioGraph DAG: 32 tracks / 64 plugins + Automatic PDC
+  //    Single-Threaded Sequential DAG vs Multi-Threaded ParallelLevelExecutor
+  {
+    const int BLOCKS = 250;
+    const int BLOCK_SIZE = 512;
+    double seqSum = 0.0, parSum = 0.0;
+
+    auto seqStats = measureMs([&]() {
+      seqSum = d_bench_audio_dag_32tracks_64plugins(0, BLOCKS, BLOCK_SIZE);
+    });
+    auto parStats = measureMs([&]() {
+      parSum = d_bench_audio_dag_32tracks_64plugins(4, BLOCKS, BLOCK_SIZE);
+    });
+
+    double audioDurationSec =
+        static_cast<double>(BLOCKS * BLOCK_SIZE) / 44100.0;
+    double seqRt = audioDurationSec / (seqStats.medianMs / 1000.0);
+    double parRt = audioDurationSec / (parStats.medianMs / 1000.0);
+    results.push_back({
+        "AudioGraph DAG (32T/64P+PDC)",
+        "250 blocks (1T vs 4T pool)",
+        seqStats,
+        parStats,
+        std::to_string(static_cast<int>(std::round(seqRt))) + "x RT (1T)",
+        std::to_string(static_cast<int>(std::round(parRt))) + "x RT (4T)",
+        formatRatio(parRt / seqRt),
+        (std::abs(seqSum - parSum) < 1e-6) ? "PASSED (exact)" : "DIFF DETECTED",
     });
   }
 

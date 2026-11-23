@@ -1,7 +1,10 @@
 module engine.benchmark.benchmark_d;
 
 import core.runtime : rt_init, rt_term;
+import core.stdc.stdlib : calloc, free;
 import dproto.proto : Arena, decodeProto, encodeProto;
+import engine.audio.graph : AudioGraph, d_audio_graph_destroy, GraphBuilder,
+  ParallelLevelExecutor;
 import engine.core.biquad_filter : BiquadFilter;
 import engine.core.history : HistoryManagerD;
 import engine.core.math : constantPowerPan, dbToLinear;
@@ -282,5 +285,128 @@ extern (C) {
       sum += cast(double)(gL + gR + lin);
     }
     return sum;
+  }
+
+  // 9. Phase 3 AudioGraph DAG Benchmark: 32 tracks x 2 plugins = 64 plugins + PDC
+  // Compares single-threaded sequential DAG execution vs multi-threaded ParallelLevelExecutor.
+  private struct BenchSynthPluginState {
+    CompressorDspState comp;
+    BiquadFilter filtL;
+    BiquadFilter filtR;
+    int trackId = 0;
+  }
+
+  private extern (C) void benchGeneratorCb(void* userData, const(double)*  /*inL*/ ,
+      const(double)*  /*inR*/ , const(double)*  /*scL*/ , const(double)*  /*scR*/ , double* outL,
+      double* outR, int blockSize) @nogc nothrow {
+    import core.stdc.math : cos, sin;
+
+    const int tid = (cast(BenchSynthPluginState*)userData).trackId;
+    const double freq = 110.0 + (tid % 12) * 20.0;
+    const double step = 2.0 * 3.14159265358979323846 * freq / 44100.0;
+    foreach (i; 0 .. blockSize) {
+      const double ph = i * step;
+      outL[i] = 0.25 * sin(ph) + 0.1 * cos(ph * 2.0);
+      outR[i] = 0.25 * cos(ph) + 0.1 * sin(ph * 2.0);
+    }
+  }
+
+  private extern (C) void benchPluginCb(void* userData, const(double)* inL,
+      const(double)* inR, const(double)*  /*scL*/ , const(double)*  /*scR*/ , double* outL,
+      double* outR, int blockSize) @nogc nothrow {
+    auto st = cast(BenchSynthPluginState*)userData;
+    float[512] fInL = void;
+    float[512] fInR = void;
+    float[512] fOutL = void;
+    float[512] fOutR = void;
+    const int bs = blockSize <= 512 ? blockSize : 512;
+    foreach (i; 0 .. bs) {
+      fInL[i] = st.filtL.process(cast(float)inL[i]);
+      fInR[i] = st.filtR.process(cast(float)inR[i]);
+    }
+    d_compressor_process(st.comp, fInL.ptr, fInR.ptr, fOutL.ptr, fOutR.ptr, bs,
+        44100.0, 0.65, 0.75, 0.2, 0.3, 0.2, 0.2, 0.0, 0.0, false, true, null, null);
+    foreach (i; 0 .. bs) {
+      outL[i] = fOutL[i];
+      outR[i] = fOutR[i];
+    }
+  }
+
+  double d_bench_audio_dag_32tracks_64plugins(int numWorkers, int numBlocks, int blockSize) @nogc nothrow {
+    enum int NUM_TRACKS = 32;
+    enum int PLUGINS_PER_TRACK = 2; // 32 * 2 = 64 plugins total
+    BenchSynthPluginState[NUM_TRACKS] genStates;
+    BenchSynthPluginState[NUM_TRACKS * PLUGINS_PER_TRACK] plugStates;
+
+    GraphBuilder builder;
+    builder.initialize(blockSize);
+    scope (exit)
+      builder.destroy();
+
+    const int masterId = builder.addSumBusNode(0, 0.82f, false);
+    foreach (t; 0 .. NUM_TRACKS) {
+      genStates[t].trackId = t;
+      const int genNode = builder.addGeneratorNode(t + 1, &benchGeneratorCb, &genStates[t],
+          0);
+      int prevNode = genNode;
+      foreach (p; 0 .. PLUGINS_PER_TRACK) {
+        const int idx = t * PLUGINS_PER_TRACK + p;
+        plugStates[idx].trackId = t;
+        plugStates[idx].comp.reset();
+        plugStates[idx].filtL.setParams(BiquadFilter.Type.LOWPASS, 1800.0f,
+            0.707f, 0.0f, 44100.0f);
+        plugStates[idx].filtR.setParams(BiquadFilter.Type.LOWPASS, 1800.0f,
+            0.707f, 0.0f, 44100.0f);
+        // Every 4th track reports 128 samples lookahead latency to exercise PDC
+        const int lat = (t % 4 == 0 && p == 1) ? 128 : 0;
+        const int plugNode = builder.addPluginNode(t + 1, p, &benchPluginCb,
+            &plugStates[idx], lat, 1.0f, false);
+        builder.addEdge(prevNode, plugNode);
+        prevNode = plugNode;
+      }
+      const float pan = (t % 2 == 0) ? -0.25f : 0.25f;
+      const int gpeNode = builder.addGainPanEqNode(t + 1, 0.25f, pan, true,
+          false, 0.6f, 0.45f, 0.55f, 0.1f, 44100.0);
+      builder.addEdge(prevNode, gpeNode);
+      builder.addEdge(gpeNode, masterId);
+    }
+    builder.setMasterNode(masterId);
+
+    AudioGraph* graph = builder.compile();
+    if (graph is null)
+      return 0.0;
+    scope (exit)
+      d_audio_graph_destroy(graph);
+
+    static __gshared ParallelLevelExecutor* sharedPool = null;
+    static __gshared int sharedPoolWorkers = 0;
+    if (numWorkers > 0) {
+      if (sharedPool is null || sharedPoolWorkers != numWorkers) {
+        if (sharedPool !is null) {
+          sharedPool.destroy();
+          free(sharedPool);
+        }
+        sharedPool = cast(ParallelLevelExecutor*)calloc(1, ParallelLevelExecutor
+            .sizeof);
+        if (sharedPool !is null) {
+          sharedPool.initialize(numWorkers);
+          sharedPoolWorkers = numWorkers;
+        }
+      }
+    }
+
+    double[512] outL = 0.0;
+    double[512] outR = 0.0;
+    const int bs = blockSize <= 512 ? blockSize : 512;
+    double accum = 0.0;
+    foreach (_; 0 .. numBlocks) {
+      if (numWorkers > 0 && sharedPool !is null) {
+        sharedPool.processParallel(graph, outL.ptr, outR.ptr, bs);
+      } else {
+        graph.processSequential(outL.ptr, outR.ptr, bs);
+      }
+      accum += outL[0] + outR[bs - 1];
+    }
+    return accum;
   }
 }

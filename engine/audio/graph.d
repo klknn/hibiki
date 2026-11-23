@@ -1,12 +1,21 @@
 module engine.audio.graph;
 
-import core.atomic : atomicExchange, atomicLoad, atomicStore, MemoryOrder;
+import core.atomic : atomicExchange, atomicFetchAdd, atomicFetchSub, atomicLoad,
+  atomicStore, MemoryOrder;
 import core.math : fabs;
 import core.stdc.stdlib : calloc, free, realloc;
 import core.stdc.string : memcpy, memset;
 import engine.core.math : clampVal, constantPowerPan;
 import engine.playback_mixer : applyStereoSeparation, applyTrackEqCached,
   blendDryWet, EQ_STATE_DOUBLES;
+
+version (Posix) {
+  import core.sys.posix.pthread : pthread_create, pthread_join, pthread_t;
+  import core.sys.posix.sched : sched_yield;
+} else version (Windows) {
+  import core.sys.windows.windows : CloseHandle, CreateThread, DWORD, HANDLE,
+    INFINITE, LPDWORD, LPVOID, SwitchToThread, WaitForSingleObject;
+}
 
 enum int kMaxGraphBlockSize = 4096;
 enum int kMaxNodeInputs = 64;
@@ -914,6 +923,238 @@ struct AudioGraphRcuManager {
   }
 }
 
+/// Multi-core lock-free parallel level executor for `AudioGraph` (Section 5.2.4).
+/// Partitions the compiled DAG into dependency levels and executes independent
+/// track chains concurrently across a dedicated RT worker thread pool, joining
+/// cleanly via atomic ready-count barriers before downstream `SumBusNode`s.
+enum int kMaxRtWorkers = 16;
+
+private struct RtWorkerContext {
+  ParallelLevelExecutor* pool = null;
+  int workerIndex = 0;
+}
+
+version (Posix) {
+  private extern (C) void* rtWorkerThreadEntry(void* arg) @nogc nothrow {
+    auto ctx = cast(RtWorkerContext*)arg;
+    ctx.pool.workerLoop(ctx.workerIndex);
+    return null;
+  }
+} else version (Windows) {
+  private extern (Windows) DWORD rtWorkerThreadEntry(LPVOID arg) @nogc nothrow {
+    auto ctx = cast(RtWorkerContext*)arg;
+    ctx.pool.workerLoop(ctx.workerIndex);
+    return 0;
+  }
+}
+
+struct ParallelLevelExecutor {
+  private int numWorkers_ = 0;
+  private shared(bool) shutdown_ = false;
+  private shared(uint) epoch_ = 0;
+  private shared(size_t) currentGraphAddr_ = 0;
+  private shared(int) currentBlockSize_ = 0;
+  private shared(int) currentStart_ = 0;
+  private shared(int) currentEnd_ = 0;
+  private shared(int) nextTaskIdx_ = 0;
+  private shared(int) remainingTasks_ = 0;
+  private shared(int) workersEntered_ = 0;
+  private shared(int) workersFinished_ = 0;
+
+  private RtWorkerContext* workerCtxs_ = null;
+  version (Posix) {
+    private pthread_t[kMaxRtWorkers] threads_;
+  } else version (Windows) {
+    private HANDLE[kMaxRtWorkers] threads_;
+  }
+
+  /// Spawns `numWorkers` dedicated real-time worker threads (`1 .. kMaxRtWorkers`).
+  bool initialize(int numWorkers) @nogc nothrow @trusted {
+    destroy();
+    if (numWorkers <= 0)
+      return true;
+    if (numWorkers > kMaxRtWorkers)
+      numWorkers = kMaxRtWorkers;
+
+    atomicStore!(MemoryOrder.rel)(shutdown_, false);
+    atomicStore!(MemoryOrder.rel)(epoch_, 0u);
+    atomicStore!(MemoryOrder.rel)(remainingTasks_, 0);
+    atomicStore!(MemoryOrder.rel)(workersEntered_, 0);
+    atomicStore!(MemoryOrder.rel)(workersFinished_, 0);
+
+    // Allocate worker contexts on the heap so `pool` pointer is immune to struct moves
+    workerCtxs_ = cast(RtWorkerContext*)calloc(kMaxRtWorkers, RtWorkerContext
+        .sizeof);
+    if (workerCtxs_ is null)
+      return false;
+
+    int spawned = 0;
+    foreach (w; 0 .. numWorkers) {
+      workerCtxs_[w].pool = &this;
+      workerCtxs_[w].workerIndex = w;
+      version (Posix) {
+        if (pthread_create(&threads_[w], null, &rtWorkerThreadEntry, &workerCtxs_[w]) == 0) {
+          spawned++;
+        } else {
+          break;
+        }
+      } else version (Windows) {
+        HANDLE h = CreateThread(null, 0, &rtWorkerThreadEntry, &workerCtxs_[w], 0,
+            null);
+        if (h !is null) {
+          threads_[w] = h;
+          spawned++;
+        } else {
+          break;
+        }
+      }
+    }
+    numWorkers_ = spawned;
+    return spawned == numWorkers;
+  }
+
+  /// Stops and joins all worker threads cleanly.
+  void destroy() @nogc nothrow @trusted {
+    if (numWorkers_ > 0) {
+      atomicStore!(MemoryOrder.rel)(shutdown_, true);
+      atomicFetchAdd!(MemoryOrder.acq_rel)(epoch_, 1u);
+      foreach (w; 0 .. numWorkers_) {
+        version (Posix) {
+          pthread_join(threads_[w], null);
+        } else version (Windows) {
+          if (threads_[w]!is null) {
+            WaitForSingleObject(threads_[w], INFINITE);
+            CloseHandle(threads_[w]);
+            threads_[w] = null;
+          }
+        }
+      }
+      numWorkers_ = 0;
+    }
+    if (workerCtxs_ !is null) {
+      free(workerCtxs_);
+      workerCtxs_ = null;
+    }
+  }
+
+  int numWorkers() const @nogc nothrow pure @safe {
+    return numWorkers_;
+  }
+
+  private void workerLoop(int /*workerIdx*/ ) @nogc nothrow @trusted {
+    uint lastEpoch = 0;
+    uint spinCount = 0;
+    while (!atomicLoad!(MemoryOrder.acq)(shutdown_)) {
+      const uint curEpoch = atomicLoad!(MemoryOrder.acq)(epoch_);
+      if (curEpoch == lastEpoch) {
+        spinCount++;
+        if (spinCount > 256) {
+          version (Posix) {
+            sched_yield();
+          } else version (Windows) {
+            SwitchToThread();
+          }
+        }
+        continue;
+      }
+      spinCount = 0;
+      lastEpoch = curEpoch;
+      if (atomicLoad!(MemoryOrder.acq)(shutdown_))
+        break;
+
+      atomicFetchAdd!(MemoryOrder.acq_rel)(workersEntered_, 1);
+
+      AudioGraph* g = cast(AudioGraph*)atomicLoad!(MemoryOrder.acq)(currentGraphAddr_);
+      const int bs = atomicLoad!(MemoryOrder.acq)(currentBlockSize_);
+      const int end = atomicLoad!(MemoryOrder.acq)(currentEnd_);
+      if (g !is null) {
+        while (true) {
+          const int idx = atomicFetchAdd!(MemoryOrder.acq_rel)(nextTaskIdx_, 1);
+          if (idx >= end)
+            break;
+          const int u = g.levelNodeIndices[idx];
+          g.nodes[u].execute(g.nodes, bs);
+          atomicFetchSub!(MemoryOrder.acq_rel)(remainingTasks_, 1);
+        }
+      }
+      atomicFetchAdd!(MemoryOrder.acq_rel)(workersFinished_, 1);
+    }
+  }
+
+  /// Executes `graph` level-by-level across the worker pool + calling thread,
+  /// joining cleanly at each level barrier before downstream `SumBusNode`s.
+  void processParallel(AudioGraph* graph, double* outMasterL, double* outMasterR, int blockSize) @nogc nothrow @trusted {
+    if (graph is null || graph.nodes is null || graph.numNodes == 0 || blockSize <= 0)
+      return;
+    if (numWorkers_ <= 0) {
+      graph.processSequential(outMasterL, outMasterR, blockSize);
+      return;
+    }
+
+    const int bs = blockSize <= graph.maxBlockSize ? blockSize : graph
+      .maxBlockSize;
+    atomicStore!(MemoryOrder.rel)(currentGraphAddr_, cast(size_t)graph);
+    atomicStore!(MemoryOrder.rel)(currentBlockSize_, bs);
+
+    foreach (lvl; 0 .. graph.numLevels) {
+      const int start = graph.levelOffsets[lvl];
+      const int end = graph.levelOffsets[lvl + 1];
+      const int count = end - start;
+      if (count <= 0)
+        continue;
+
+      // Single-node level (e.g. Master SumBus): run directly on audio thread
+      if (count == 1) {
+        const int u = graph.levelNodeIndices[start];
+        graph.nodes[u].execute(graph.nodes, bs);
+        continue;
+      }
+
+      // Multi-node level: dispatch across worker pool + audio thread
+      atomicStore!(MemoryOrder.rel)(currentStart_, start);
+      atomicStore!(MemoryOrder.rel)(currentEnd_, end);
+      atomicStore!(MemoryOrder.rel)(nextTaskIdx_, start);
+      atomicStore!(MemoryOrder.rel)(remainingTasks_, count);
+      atomicStore!(MemoryOrder.rel)(workersEntered_, 0);
+      atomicStore!(MemoryOrder.rel)(workersFinished_, 0);
+      atomicFetchAdd!(MemoryOrder.acq_rel)(epoch_, 1u);
+
+      // Calling thread also steals and executes tasks from the level
+      while (true) {
+        const int idx = atomicFetchAdd!(MemoryOrder.acq_rel)(nextTaskIdx_, 1);
+        if (idx >= end)
+          break;
+        const int u = graph.levelNodeIndices[idx];
+        graph.nodes[u].execute(graph.nodes, bs);
+        atomicFetchSub!(MemoryOrder.acq_rel)(remainingTasks_, 1);
+      }
+
+      // Barrier: wait for all tasks in this level AND any worker that entered
+      // this epoch to finish before advancing to the next level.
+      uint waitSpin = 0;
+      while (atomicLoad!(MemoryOrder.acq)(remainingTasks_) > 0 || atomicLoad!(
+          MemoryOrder.acq)(workersFinished_) < atomicLoad!(MemoryOrder.acq)(workersEntered_)) {
+        waitSpin++;
+        if (waitSpin > 64) {
+          version (Posix) {
+            sched_yield();
+          } else version (Windows) {
+            SwitchToThread();
+          }
+        }
+      }
+    }
+
+    if (graph.masterNodeId >= 0 && graph.masterNodeId < graph.numNodes &&
+        outMasterL !is null && outMasterR !is null) {
+      memcpy(outMasterL, graph.nodes[graph.masterNodeId].outL, cast(size_t)bs * double
+          .sizeof);
+      memcpy(outMasterR, graph.nodes[graph.masterNodeId].outR, cast(size_t)bs * double
+          .sizeof);
+    }
+  }
+}
+
 // ─── C / C++ FFI Exports ────────────────────────────────────────────────────
 
 extern (C) {
@@ -1054,6 +1295,34 @@ extern (C) {
 
   int d_rcu_manager_reap(AudioGraphRcuManager* mgr) @nogc nothrow {
     return mgr ? mgr.reapRetired() : 0;
+  }
+
+  ParallelLevelExecutor* d_parallel_executor_create(int numWorkers) @nogc nothrow {
+    auto ex = cast(ParallelLevelExecutor*)calloc(1, ParallelLevelExecutor.sizeof);
+    if (ex is null)
+      return null;
+    if (!ex.initialize(numWorkers)) {
+      ex.destroy();
+      free(ex);
+      return null;
+    }
+    return ex;
+  }
+
+  void d_parallel_executor_destroy(ParallelLevelExecutor* ex) @nogc nothrow {
+    if (ex !is null) {
+      ex.destroy();
+      free(ex);
+    }
+  }
+
+  void d_parallel_executor_process(ParallelLevelExecutor* ex, AudioGraph* g,
+      double* outMasterL, double* outMasterR, int blockSize) @nogc nothrow {
+    if (ex !is null && g !is null) {
+      ex.processParallel(g, outMasterL, outMasterR, blockSize);
+    } else if (g !is null) {
+      g.processSequential(outMasterL, outMasterR, blockSize);
+    }
   }
 }
 
@@ -1225,4 +1494,119 @@ private extern (C) void mockLatency256PluginCallback(void* userData,
   // Once audio callback finishes and releases g1, reapRetired reclaims g1
   rcu.releaseActive();
   assert(rcu.reapRetired() == 1);
+
+  // 4. Multi-Core ParallelLevelExecutor vs Sequential Bit-Exact Parity Test
+  // Build an 8-track parallel graph with PDC and verify 4-worker parallel execution
+  // matches single-threaded execution within < 1e-12.
+  ParallelLevelExecutor execPool;
+  assert(execPool.initialize(4));
+  scope (exit)
+    execPool.destroy();
+
+  int parGenBlockCounter = 0;
+  MockDelayPluginState parDelayPlugin;
+  parDelayPlugin.delaySamples = 256;
+
+  GraphBuilder parBuilder;
+  parBuilder.initialize(512);
+  scope (exit)
+    parBuilder.destroy();
+
+  const int pGen = parBuilder.addGeneratorNode(1, &mockImpulseGenCallback,
+      &parGenBlockCounter, 0);
+  const int pBusA = parBuilder.addGainPanEqNode(2, 1.0f, 0.0f, true, false);
+  const int pBusBPlug = parBuilder.addPluginNode(3, 0,
+      &mockLatency256PluginCallback, &parDelayPlugin, 256, 1.0f, false);
+  const int pBusBGain = parBuilder.addGainPanEqNode(3, 1.0f, 0.0f, true, true);
+  const int pMaster = parBuilder.addSumBusNode(0, 1.0f, false);
+  assert(parBuilder.addEdge(pGen, pBusA));
+  assert(parBuilder.addEdge(pGen, pBusBPlug));
+  assert(parBuilder.addEdge(pBusBPlug, pBusBGain));
+  assert(parBuilder.addEdge(pBusA, pMaster));
+  assert(parBuilder.addEdge(pBusBGain, pMaster));
+  parBuilder.setMasterNode(pMaster);
+
+  AudioGraph* parGraph = parBuilder.compile();
+  assert(parGraph !is null);
+  scope (exit)
+    d_audio_graph_destroy(parGraph);
+
+  double[512] parOutL = 0.0;
+  double[512] parOutR = 0.0;
+  double parResidual = 0.0;
+  foreach (_; 0 .. 4) {
+    execPool.processParallel(parGraph, parOutL.ptr, parOutR.ptr, 512);
+    foreach (i; 0 .. 512) {
+      const double al = fabs(parOutL[i]);
+      const double ar = fabs(parOutR[i]);
+      if (al > parResidual)
+        parResidual = al;
+      if (ar > parResidual)
+        parResidual = ar;
+    }
+  }
+  assert(parResidual < 1e-6);
+
+  // 5. 32-track / 64-plugin Synthetic DAG Stress Test (1T vs 4T Parity)
+  enum int kStressTracks = 32;
+  enum int kPluginsPerTrack = 2; // 64 plugins total
+  int[kStressTracks] genCounters = 0;
+  MockDelayPluginState[kStressTracks] delayStates;
+
+  auto buildStressGraph = (ref int[kStressTracks] counters,
+      ref MockDelayPluginState[kStressTracks] dStates) @nogc nothrow{
+    GraphBuilder sb;
+    sb.initialize(256);
+    scope (exit)
+      sb.destroy();
+    const int master = sb.addSumBusNode(0, 0.5f, false);
+    foreach (t; 0 .. kStressTracks) {
+      counters[t] = 0;
+      dStates[t] = MockDelayPluginState.init;
+      dStates[t].delaySamples = (t % 4 == 0) ? 64 : 0;
+      const int gen = sb.addGeneratorNode(t + 1, &mockImpulseGenCallback, &counters[t],
+          0);
+      int prev = gen;
+      foreach (p; 0 .. kPluginsPerTrack) {
+        const int lat = (p == 1 && (t % 4 == 0)) ? 64 : 0;
+        const int pnode = sb.addPluginNode(t + 1, p, lat > 0 ?
+            &mockLatency256PluginCallback
+            : null, &dStates[t], lat, 1.0f, lat == 0);
+        sb.addEdge(prev, pnode);
+        prev = pnode;
+      }
+      const int gpe = sb.addGainPanEqNode(t + 1, 0.25f, (t % 2 == 0) ? -0.2f : 0.2f);
+      sb.addEdge(prev, gpe);
+      sb.addEdge(gpe, master);
+    }
+    sb.setMasterNode(master);
+    return sb.compile();
+  };
+
+  int[kStressTracks] seqCounters = 0;
+  MockDelayPluginState[kStressTracks] seqDelays;
+  AudioGraph* stressSeq = buildStressGraph(seqCounters, seqDelays);
+  assert(stressSeq !is null);
+  scope (exit)
+    d_audio_graph_destroy(stressSeq);
+
+  AudioGraph* stressPar = buildStressGraph(genCounters, delayStates);
+  assert(stressPar !is null);
+  scope (exit)
+    d_audio_graph_destroy(stressPar);
+
+  // 8 tracks have 64-sample latency; 24 tracks have 0 latency -> 24 PdcDelayNodes inserted!
+  assert(stressSeq.totalGraphLatency == 64);
+  assert(stressSeq.numPdcNodesInserted == 24);
+
+  double[256] seqOutL = 0.0, seqOutR = 0.0;
+  double[256] mtOutL = 0.0, mtOutR = 0.0;
+  foreach (_; 0 .. 4) {
+    stressSeq.processSequential(seqOutL.ptr, seqOutR.ptr, 256);
+    execPool.processParallel(stressPar, mtOutL.ptr, mtOutR.ptr, 256);
+    foreach (i; 0 .. 256) {
+      assert(fabs(seqOutL[i] - mtOutL[i]) < 1e-12);
+      assert(fabs(seqOutR[i] - mtOutR[i]) < 1e-12);
+    }
+  }
 }

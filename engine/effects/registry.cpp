@@ -15,6 +15,7 @@
 #include "engine/effects/builtin_phaser.hpp"
 #include "engine/effects/builtin_reverb.hpp"
 #include "engine/effects/builtin_stereo_width.hpp"
+#include "engine/effects/builtin_velofilter.hpp"
 #include "engine/effects/builtin_vocodey.hpp"
 
 namespace hibiki {
@@ -50,6 +51,8 @@ std::unique_ptr<IPlugin> createBuiltinEffect(const std::string& path) {
     return std::make_unique<BuiltinPhaser>();
   } else if (path == BuiltinFlare::kPath) {
     return std::make_unique<BuiltinFlare>();
+  } else if (path == BuiltinVeloFilter::kPath) {
+    return std::make_unique<BuiltinVeloFilter>();
   } else if (path.rfind(BuiltinConvolver::kPath, 0) == 0) {
     return std::make_unique<BuiltinConvolver>();
   }

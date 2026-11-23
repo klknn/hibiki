@@ -15,6 +15,7 @@ import engine.effects.builtin_maxim;
 import engine.effects.builtin_phaser;
 import engine.effects.builtin_reverb;
 import engine.effects.builtin_stereo_width;
+import engine.effects.builtin_velofilter;
 import engine.effects.builtin_vocodey;
 
 @nogc nothrow unittest {
@@ -237,4 +238,14 @@ import engine.effects.builtin_vocodey;
   d_flare_process(flare, fl_in.ptr, fl_in.ptr, fl_out_l.ptr, fl_out_r.ptr, 64, 44100.0);
   assert(fl_out_l[63] > 0.1f);
   d_flare_destroy(flare);
+
+  // 15. VeloFilter
+  auto vf = d_velofilter_create();
+  assert(vf !is null);
+  float[64] vf_in = 0.5f;
+  float[64] vf_out_l, vf_out_r;
+  d_velofilter_process(vf, vf_in.ptr, vf_in.ptr, vf_out_l.ptr, vf_out_r.ptr,
+      64, 44100.0, 120.0, null, null);
+  assert(vf_out_l[63] > 0.1f);
+  d_velofilter_destroy(vf);
 }

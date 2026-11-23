@@ -288,6 +288,23 @@ cc_library(
     ],
 )
 
+d_library(
+    name = "builtin_velofilter_d",
+    srcs = ["builtin_velofilter.d"],
+    betterc = True,
+    deps = ["//engine/core:math_d"],
+)
+
+cc_library(
+    name = "builtin_velofilter",
+    srcs = ["builtin_velofilter.cpp"],
+    hdrs = ["builtin_velofilter.hpp"],
+    deps = [
+        ":builtin_velofilter_d",
+        "//engine/plugin:iplugin",
+    ],
+)
+
 cc_library(
     name = "registry",
     srcs = ["registry.cpp"],
@@ -308,6 +325,7 @@ cc_library(
         ":builtin_phaser",
         ":builtin_reverb",
         ":builtin_stereo_width",
+        ":builtin_velofilter",
         ":builtin_vocodey",
         "//engine/plugin:iplugin",
     ],
@@ -331,6 +349,7 @@ cc_library(
         ":builtin_phaser",
         ":builtin_reverb",
         ":builtin_stereo_width",
+        ":builtin_velofilter",
         ":builtin_vocodey",
     ],
 )
@@ -491,6 +510,16 @@ cc_test(
     ],
 )
 
+cc_test(
+    name = "builtin_velofilter_test",
+    srcs = ["builtin_velofilter_test.cpp"],
+    linkstatic = True,
+    deps = [
+        ":builtin_velofilter",
+        "@googletest//:gtest_main",
+    ],
+)
+
 d_test(
     name = "effects_d_test",
     srcs = ["effects_d_test.d"],
@@ -509,6 +538,7 @@ d_test(
         ":builtin_phaser_d",
         ":builtin_reverb_d",
         ":builtin_stereo_width_d",
+        ":builtin_velofilter_d",
         ":builtin_vocodey_d",
     ],
 )

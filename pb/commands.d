@@ -232,6 +232,11 @@ struct ModulationCmd {
     ACTION_REMOVE = 2,
     ACTION_CONFIGURE = 3,
     ACTION_ASSIGN = 4,
+    ACTION_ADD_GLOBAL = 5,
+    ACTION_REMOVE_GLOBAL = 6,
+    ACTION_CONFIGURE_GLOBAL = 7,
+    ACTION_ADD_DESTINATION = 8,
+    ACTION_REMOVE_DESTINATION = 9,
   }
 
   @ProtoField(1) Action action = Action.ACTION_UNSPECIFIED;
@@ -242,6 +247,10 @@ struct ModulationCmd {
   @ProtoField(6) float depth = 0.0f;
   @ProtoField(7) uint target_param_id = 0;
   @ProtoField(8) bool sync_to_tempo = false;
+  @ProtoField(9) ulong modifier_id = 0;
+  @ProtoField(10) pb.core.GlobalModulator global_modulator;
+  @ProtoField(11) pb.core.ModulationDestination destination;
+  @ProtoField(12) int destination_index = 0;
 }
 
 struct RestartWorkers {

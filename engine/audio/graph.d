@@ -6,6 +6,7 @@ import core.math : fabs;
 import core.stdc.stdlib : calloc, free, realloc;
 import core.stdc.string : memcpy, memset;
 import engine.core.math : clampVal, constantPowerPan;
+import engine.core.modulator : GlobalModifierD, ModulatorSourceType;
 import engine.playback_mixer : applyStereoSeparation, applyTrackEqCached,
   blendDryWet, EQ_STATE_DOUBLES;
 
@@ -405,6 +406,10 @@ struct AudioGraph {
   int[kMaxGraphLevels + 1] levelOffsets = 0;
   int* levelNodeIndices = null;
 
+  // Phase 5: Unified DAW-wide modulation routing list owned by this compiled graph
+  GlobalModifierD* modifiers = null;
+  int numModifiers = 0;
+
   // Intrusive singly-linked list pointer for non-RT garbage retirement queue
   AudioGraph* nextRetired = null;
 
@@ -427,12 +432,17 @@ struct AudioGraph {
       free(levelNodeIndices);
       levelNodeIndices = null;
     }
+    if (modifiers !is null) {
+      free(modifiers);
+      modifiers = null;
+    }
     numNodes = 0;
     numLevels = 0;
+    numModifiers = 0;
     masterNodeId = -1;
   }
 
-  /// Resets all internal delay lines and EQ states without reallocating.
+  /// Resets all internal delay lines, EQ states, and modifiers without reallocating.
   void resetState() @nogc nothrow @trusted {
     foreach (i; 0 .. numNodes) {
       if (nodes[i].type == AudioNodeType.PDC_DELAY) {
@@ -440,6 +450,9 @@ struct AudioGraph {
       } else if (nodes[i].type == AudioNodeType.GAIN_PAN_EQ) {
         nodes[i].gainPanEq.localEqState[] = 0.0;
       }
+    }
+    foreach (m; 0 .. numModifiers) {
+      modifiers[m].reset();
     }
   }
 
@@ -487,6 +500,10 @@ struct GraphBuilder {
   private int numEdges_ = 0;
   private int capEdges_ = 0;
 
+  private GlobalModifierD* stagingModifiers_ = null;
+  private int numModifiers_ = 0;
+  private int capModifiers_ = 0;
+
   private int masterNodeId_ = -1;
   private int maxBlockSize_ = kMaxGraphBlockSize;
 
@@ -504,11 +521,32 @@ struct GraphBuilder {
       free(edges_);
       edges_ = null;
     }
+    if (stagingModifiers_ !is null) {
+      free(stagingModifiers_);
+      stagingModifiers_ = null;
+    }
     numNodes_ = 0;
     capNodes_ = 0;
     numEdges_ = 0;
     capEdges_ = 0;
+    numModifiers_ = 0;
+    capModifiers_ = 0;
     masterNodeId_ = -1;
+  }
+
+  int addGlobalModifier(const ref GlobalModifierD mod) @nogc nothrow @trusted {
+    if (numModifiers_ >= capModifiers_) {
+      const int newCap = capModifiers_ == 0 ? 8 : capModifiers_ * 2;
+      auto p = cast(GlobalModifierD*)realloc(stagingModifiers_,
+          cast(size_t)newCap * GlobalModifierD.sizeof);
+      if (p is null)
+        return -1;
+      stagingModifiers_ = p;
+      capModifiers_ = newCap;
+    }
+    const int id = numModifiers_++;
+    stagingModifiers_[id] = mod;
+    return id;
   }
 
   private int allocStagingNode(AudioNodeType type, int trackIndex, int latencySamples) @nogc nothrow @trusted {
@@ -829,6 +867,20 @@ struct GraphBuilder {
       }
     }
     graph.levelOffsets[graph.numLevels] = cursor;
+
+    if (numModifiers_ > 0 && stagingModifiers_ !is null) {
+      graph.modifiers = cast(GlobalModifierD*)calloc(cast(size_t)numModifiers_,
+          GlobalModifierD.sizeof);
+      if (graph.modifiers is null) {
+        graph.destroy();
+        free(graph);
+        return null;
+      }
+      foreach (m; 0 .. numModifiers_) {
+        graph.modifiers[m] = stagingModifiers_[m];
+      }
+      graph.numModifiers = numModifiers_;
+    }
 
     return graph;
   }

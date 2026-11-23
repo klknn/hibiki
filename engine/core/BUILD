@@ -227,6 +227,7 @@ cc_library(
     deps = [
         ":audio_file",
         ":clip",
+        ":modulator_d",
         ":status",
         ":time_stretch",
         "//engine:builtin_registry",

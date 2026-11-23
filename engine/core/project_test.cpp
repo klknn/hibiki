@@ -2893,4 +2893,173 @@ TEST_F(ProjectTest, PdcPhaseCancellationNullTestAcrossParallelBuses) {
          "phase-inverted) so their sum cancels to < 1e-6 residual";
 }
 
+// TDD Regression Test: LFO modulation must oscillate around the user's base
+// parameter value without cumulatively drifting/integrating to 1.0 or 0.0.
+TEST_F(ProjectTest, ModulatorDoesNotCumulativelyDriftBaseParam) {
+  hibiki::ProjectState state;
+  state.bpm = 120.0;
+  state.sample_rate = 48000.0;
+
+  auto* track = hibiki::GetOrCreateTrack(state, 1);
+  auto mock = std::make_unique<hibiki::MockPlugin>();
+  mock->setParameterValue(0, 0.5);
+  auto* mock_ptr = mock.get();
+  track->plugins.push_back(std::move(mock));
+  track->plugin_ids.push_back(state.allocEntityId());
+
+  auto& mod = track->modulations[0].slots[0];
+  mod.assigned = true;
+  mod.plugin_idx = 0;
+  mod.param_id = 0;
+  mod.waveform = hibiki::Modulator::Waveform::SINE;
+  mod.rate_hz = 1.0f;
+  mod.depth = 0.2f;  // Should keep param strictly within [0.3, 0.7]
+
+  const int bs = 480;  // 10 ms blocks at 48 kHz -> 100 blocks = 1 full cycle
+  hibiki::RenderProjectWorkspace ws;
+  ws.reserve(bs);
+  hibiki::HostProcessContext ctx{};
+  ctx.sampleRate = 48000.0;
+  ctx.tempo = 120.0;
+  hibiki::RenderBlockOptions opts;
+  opts.cur_bpm = 120.0;
+  opts.sample_rate = 48000.0f;
+  opts.cur_playing = true;
+
+  double max_val = 0.0;
+  double min_val = 1.0;
+  for (int blk = 0; blk < 100; ++blk) {
+    opts.cur_playhead_sec = blk * (bs / 48000.0);
+    hibiki::RenderProjectAudioBlock(state, ctx, ws, bs, opts);
+    double v = mock_ptr->getParameterValue(0);
+    max_val = std::max(max_val, v);
+    min_val = std::min(min_val, v);
+  }
+  EXPECT_LE(max_val, 0.701) << "LFO drifted above base + depth (0.7)";
+  EXPECT_GE(min_val, 0.299) << "LFO drifted below base - depth (0.3)";
+  EXPECT_GT(max_val, 0.68) << "LFO should reach near base + depth";
+  EXPECT_LT(min_val, 0.32) << "LFO should reach near base - depth";
+}
+
+// Mandatory Phase 5 Verification Test: Envelope Follower cross-track routing.
+// Feed a kick pulse on Track 1 into an EnvelopeFollower targeting Track 2's
+// filter cutoff parameter and verify expected modulation depth and release
+// curve, plus project state save/load round-trip.
+TEST_F(ProjectTest, EnvelopeFollowerCrossTrackModulationAndReleaseCurve) {
+  class KickPulsePlugin : public hibiki::MockPlugin {
+   public:
+    int samples_emitted = 0;
+    int pulse_samples = 960;  // 20 ms kick pulse at 48 kHz
+    void process(float** /*inputs*/, float** outputs, int num_samples,
+                 const hibiki::HostProcessContext& /*ctx*/,
+                 const std::vector<hibiki::MidiNoteEvent>& /*events*/,
+                 float** /*sidechain*/ = nullptr) override {
+      for (int i = 0; i < num_samples; ++i) {
+        float s = (samples_emitted < pulse_samples) ? 0.9f : 0.0f;
+        outputs[0][i] = s;
+        outputs[1][i] = s;
+        samples_emitted++;
+      }
+    }
+  };
+
+  hibiki::ProjectState state;
+  state.bpm = 120.0;
+  state.sample_rate = 48000.0;
+
+  // Track 1: Kick source
+  auto* trk1 = hibiki::GetOrCreateTrack(state, 1);
+  trk1->track_id = state.allocEntityId();
+  trk1->volume = 1.0f;
+  trk1->plugins.push_back(std::make_unique<KickPulsePlugin>());
+  trk1->plugin_ids.push_back(state.allocEntityId());
+
+  // Track 2: Target synth/filter with base cutoff = 0.2
+  auto* trk2 = hibiki::GetOrCreateTrack(state, 2);
+  trk2->track_id = state.allocEntityId();
+  auto target_plug = std::make_unique<hibiki::MockPlugin>();
+  target_plug->setParameterValue(0, 0.2);
+  auto* target_ptr = target_plug.get();
+  trk2->plugins.push_back(std::move(target_plug));
+  trk2->plugin_ids.push_back(state.allocEntityId());
+
+  // DAW-wide EnvelopeFollower: Track 1 -> Track 2 plugin 0 param 0 (depth +0.6)
+  hibiki::GlobalModulator env_mod;
+  env_mod.modifier_id = state.allocEntityId();
+  env_mod.name = "Kick Sidechain Env";
+  env_mod.type = hibiki::GlobalModulator::Type::ENVELOPE_FOLLOWER;
+  env_mod.enabled = true;
+  env_mod.source_track_index = 1;
+  env_mod.source_track_id = trk1->track_id;
+  env_mod.attack_ms = 2.0f;
+  env_mod.release_ms = 60.0f;
+  env_mod.env_gain = 1.0f;
+  env_mod.env_use_rms = true;
+
+  hibiki::ModulationDestination dest;
+  dest.track_index = 2;
+  dest.track_id = trk2->track_id;
+  dest.plugin_index = 0;
+  dest.plugin_id = trk2->plugin_ids[0];
+  dest.param_id = 0;
+  dest.depth = 0.6f;
+  dest.bipolar = false;
+  dest.param_name = "Filter Cutoff";
+  env_mod.destinations.push_back(dest);
+  env_mod.syncConfigToRt();
+  state.global_modulators.push_back(env_mod);
+
+  // Verify CaptureProjectState / ApplyProjectState round-trip for
+  // GlobalModulator
+  auto snap = hibiki::CaptureProjectState(state);
+  hibiki::ProjectState restored;
+  restored.bpm = 120.0;
+  restored.sample_rate = 48000.0;
+  ASSERT_TRUE(hibiki::ApplyProjectState(restored, snap).ok());
+  ASSERT_EQ(restored.global_modulators.size(), 1u);
+  EXPECT_EQ(restored.global_modulators[0].type,
+            hibiki::GlobalModulator::Type::ENVELOPE_FOLLOWER);
+  EXPECT_EQ(restored.global_modulators[0].source_track_index, 1);
+  ASSERT_EQ(restored.global_modulators[0].destinations.size(), 1u);
+  EXPECT_NEAR(restored.global_modulators[0].destinations[0].depth, 0.6f, 1e-5f);
+
+  const int bs = 480;  // 10 ms blocks at 48 kHz
+  hibiki::RenderProjectWorkspace ws;
+  ws.reserve(bs);
+  hibiki::HostProcessContext ctx{};
+  ctx.sampleRate = 48000.0;
+  ctx.tempo = 120.0;
+  hibiki::RenderBlockOptions opts;
+  opts.cur_bpm = 120.0;
+  opts.sample_rate = 48000.0f;
+  opts.cur_playing = true;
+
+  // Blocks 0..1: Kick pulse active (20 ms) -> cutoff rises strongly
+  double peak_cutoff = 0.0;
+  for (int blk = 0; blk < 2; ++blk) {
+    opts.cur_playhead_sec = blk * (bs / 48000.0);
+    hibiki::RenderProjectAudioBlock(state, ctx, ws, bs, opts);
+    peak_cutoff = std::max(peak_cutoff, target_ptr->getParameterValue(0));
+  }
+  // Base 0.2 + ~0.89 * 0.6 ~= 0.73
+  EXPECT_GT(peak_cutoff, 0.65)
+      << "EnvelopeFollower must modulate Track 2 filter cutoff upward on kick";
+  EXPECT_LE(peak_cutoff, 0.801);
+
+  // Blocks 2..14: Kick silent -> verify monotonic exponential release curve
+  double prev_cutoff = peak_cutoff;
+  for (int blk = 2; blk < 14; ++blk) {
+    opts.cur_playhead_sec = blk * (bs / 48000.0);
+    hibiki::RenderProjectAudioBlock(state, ctx, ws, bs, opts);
+    double cur = target_ptr->getParameterValue(0);
+    EXPECT_LT(cur, prev_cutoff)
+        << "Release curve must decay monotonically at block " << blk;
+    EXPECT_GE(cur, 0.2 - 1e-6);
+    prev_cutoff = cur;
+  }
+  // After ~120 ms (2x release time constant) it should have decayed
+  // substantially
+  EXPECT_LT(prev_cutoff, 0.35);
+}
+
 }  // namespace hibiki

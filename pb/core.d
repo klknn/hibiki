@@ -39,6 +39,22 @@ enum PlaybackMode : int {
   PLAYBACK_MODE_SONG = 2,
 }
 
+enum ModulatorType : int {
+  MOD_TYPE_LFO = 0,
+  MOD_TYPE_ENVELOPE_FOLLOWER = 1,
+  MOD_TYPE_STEP_MODULATOR = 2,
+  MOD_TYPE_RANDOM_SMOOTH = 3,
+}
+
+enum LfoShape : int {
+  LFO_SHAPE_SINE = 0,
+  LFO_SHAPE_SAW = 1,
+  LFO_SHAPE_SQUARE = 2,
+  LFO_SHAPE_TRIANGLE = 3,
+  LFO_SHAPE_RANDOM_STEP = 4,
+  LFO_SHAPE_RANDOM_SMOOTH = 5,
+}
+
 struct AutomationPoint {
   @ProtoField(1) float time_beats = 0.0f;
   @ProtoField(2) float value = 0.0f;
@@ -234,6 +250,38 @@ struct TimeSigEvent {
   @ProtoField(3) int denom = 0;
 }
 
+struct ModulationDestination {
+  @ProtoField(1) int track_index = 0;
+  @ProtoField(2) ulong track_id = 0;
+  @ProtoField(3) int plugin_index = 0;
+  @ProtoField(4) ulong plugin_id = 0;
+  @ProtoField(5) uint param_id = 0;
+  @ProtoField(6) float depth = 0.0f;
+  @ProtoField(7) bool bipolar = false;
+  @ProtoField(8) string param_name;
+}
+
+struct GlobalModulator {
+  @ProtoField(1) ulong modifier_id = 0;
+  @ProtoField(2) string name;
+  @ProtoField(3) ModulatorType type = ModulatorType.MOD_TYPE_LFO;
+  @ProtoField(4) bool enabled = false;
+  @ProtoField(5) LfoShape lfo_shape = LfoShape.LFO_SHAPE_SINE;
+  @ProtoField(6) float rate_hz = 0.0f;
+  @ProtoField(7) bool sync_to_tempo = false;
+  @ProtoField(8) float phase_offset = 0.0f;
+  @ProtoField(9) int source_track_index = 0;
+  @ProtoField(10) ulong source_track_id = 0;
+  @ProtoField(11) float attack_ms = 0.0f;
+  @ProtoField(12) float release_ms = 0.0f;
+  @ProtoField(13) float env_gain = 0.0f;
+  @ProtoField(14) bool env_use_rms = false;
+  @ProtoField(15) int num_steps = 0;
+  @ProtoField(16) float[] step_values;
+  @ProtoField(17) float step_smooth = 0.0f;
+  @ProtoField(18) ModulationDestination[] destinations;
+}
+
 struct Project {
   @ProtoField(1) float bpm = 0.0f;
   @ProtoField(2) float playhead_sec = 0.0f;
@@ -256,6 +304,7 @@ struct Project {
   @ProtoField(17) ulong next_entity_id = 0;
   @ProtoField(18) TempoEvent[] tempo_events;
   @ProtoField(19) TimeSigEvent[] time_sig_events;
+  @ProtoField(20) GlobalModulator[] global_modulators;
 }
 
 struct EntityRef {

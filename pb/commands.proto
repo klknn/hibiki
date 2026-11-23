@@ -246,10 +246,15 @@ message SendVirtualMidi {
 message ModulationCmd {
   enum Action {
     ACTION_UNSPECIFIED = 0;
-    ACTION_ADD = 1;        // Add modulator to a device slot
-    ACTION_REMOVE = 2;     // Remove modulator from slot
-    ACTION_CONFIGURE = 3;  // Update waveform/rate/depth/sync
-    ACTION_ASSIGN = 4;     // Assign modulator to target param
+    ACTION_ADD = 1;                 // Add modulator to a device slot
+    ACTION_REMOVE = 2;              // Remove modulator from slot
+    ACTION_CONFIGURE = 3;           // Update waveform/rate/depth/sync
+    ACTION_ASSIGN = 4;              // Assign modulator to target param
+    ACTION_ADD_GLOBAL = 5;          // Add DAW-wide GlobalModulator
+    ACTION_REMOVE_GLOBAL = 6;       // Remove DAW-wide GlobalModulator by id
+    ACTION_CONFIGURE_GLOBAL = 7;    // Update GlobalModulator parameters
+    ACTION_ADD_DESTINATION = 8;     // Add cross-track destination to modifier
+    ACTION_REMOVE_DESTINATION = 9;  // Remove destination by index
   }
   Action action = 1;
   hibiki.pb.core.EntityRef target = 2;  // track + plugin index
@@ -259,6 +264,10 @@ message ModulationCmd {
   float depth = 6;             // -1.0 to 1.0
   uint32 target_param_id = 7;  // assigned parameter ID
   bool sync_to_tempo = 8;      // if true, rate is in beat divisions
+  uint64 modifier_id = 9;      // GlobalModulator ID for global actions
+  hibiki.pb.core.GlobalModulator global_modulator = 10;
+  hibiki.pb.core.ModulationDestination destination = 11;
+  int32 destination_index = 12;
 }
 
 // Request the engine to restart all out-of-process plugin worker processes.

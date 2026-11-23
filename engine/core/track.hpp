@@ -177,6 +177,22 @@ class Track {
   std::vector<std::unique_ptr<TimelineClip>> timeline_clips;
   std::vector<AutomationLane> automation_lanes;
   std::map<int, PluginModulation> modulations;  // key = plugin_idx
+  // Non-destructive base parameter values keyed by (plugin_idx, param_id) so
+  // LFO / GlobalModulator offsets are applied relative to base without drift.
+  std::map<std::pair<int, uint32_t>, double> base_param_values;
+
+  double getOrCaptureBaseParam(int pidx, uint32_t param_id, IPlugin* plugin) {
+    auto key = std::make_pair(pidx, param_id);
+    auto it = base_param_values.find(key);
+    if (it != base_param_values.end()) return it->second;
+    double val = plugin ? plugin->getParameterValue(param_id) : 0.0;
+    base_param_values[key] = val;
+    return val;
+  }
+
+  void setBaseParam(int pidx, uint32_t param_id, double value) {
+    base_param_values[std::make_pair(pidx, param_id)] = value;
+  }
 
   // Sidechain routing: per-plugin source track index (-1 = no sidechain)
   struct SidechainRoute {

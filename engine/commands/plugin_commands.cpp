@@ -256,6 +256,7 @@ void handlePluginCmd(const pb::commands::PluginCmd& cmd, ProjectState& state,
           float old_val =
               static_cast<float>(plugins[pidx]->getParameterValue(param_id));
           plugins[pidx]->setParameterValue(param_id, value);
+          track->setBaseParam(pidx, param_id, value);
           float new_val =
               static_cast<float>(plugins[pidx]->getParameterValue(param_id));
 

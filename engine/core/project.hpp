@@ -126,6 +126,10 @@ struct ProjectState {
   // Phase 4: Musical Time (TempoSequence with stepped/ramped BPM & time sigs)
   TempoSequenceHandle tempo_sequence{120.0, 4, 4};
 
+  // Phase 5: DAW-wide global modifiers (LFO, EnvelopeFollower, StepModulator,
+  // RandomSmooth) with multi-destination cross-track routing.
+  std::vector<GlobalModulator> global_modulators;
+
   Seconds beatToSeconds(BeatPos b) const {
     if (tempo_sequence.tempoCount() > 1) {
       return tempo_sequence.beatToSeconds(b);
@@ -215,6 +219,10 @@ hibiki::pb::core::SequencerChannel BuildSequencerChannelProto(
     const SequencerChannel& ch);
 hibiki::pb::core::SequencerPattern BuildSequencerPatternProto(
     const ProjectState& state, const SequencerPattern& pat);
+hibiki::pb::core::GlobalModulator BuildGlobalModulatorProto(
+    const GlobalModulator& mod);
+GlobalModulator BuildGlobalModulatorFromProto(
+    ProjectState& state, const hibiki::pb::core::GlobalModulator& m_data);
 std::unique_ptr<Clip> BuildClipFromProto(
     const hibiki::pb::core::Clip& clip_data, double sample_rate = 0.0);
 std::unique_ptr<TimelineClip> BuildTimelineClipFromProto(

@@ -53,6 +53,92 @@ import pb.history : DeltaOp, SetPluginParamDelta, UndoTransaction;
   float mval = mod.tick(512, 48000.0, 120.0);
   assert(mval >= -0.5f && mval <= 0.5f);
 
+  // 4b. Regression test: ModulatorD RANDOM S&H must initialize on first tick
+  // and must update when phase_inc >= 1.0 (multi-cycle step).
+  ModulatorD randMod;
+  randMod.assigned = true;
+  randMod.depth = 1.0f;
+  randMod.rate_hz = 1.0f;
+  randMod.waveform = ModulatorD.Waveform.RANDOM;
+  float r0 = randMod.tick(512, 48000.0, 120.0);
+  assert(r0 != 0.0f);
+  // Step by > 1 full cycle (1.1 cycles) so phase wraps past previous phase:
+  randMod.rate_hz = 100.0f;
+  float r1 = randMod.tick(528, 48000.0, 120.0); // 100 * 528 / 48000 = 1.1 cycles
+  assert(r1 != r0);
+
+  // 4c. GlobalModifierD: LFO with phase offset & multi-destination bipolar/unipolar
+  GlobalModifierD glfo;
+  glfo.type = ModulatorSourceType.LFO;
+  glfo.lfo_shape = LfoShapeD.SINE;
+  glfo.rate_hz = 1.0f;
+  glfo.phase_offset = 0.25f; // cosine-like start near +1.0
+  assert(glfo.addDestination(1, 10, 0, 100, 0, 0.3f, true));
+  assert(glfo.addDestination(2, 20, 0, 200, 1, 0.4f, false));
+  float gval = glfo.tickControl(1, 48000.0, 120.0);
+  assert(gval > 0.99f);
+  float d0Val = glfo.computeModulatedValue(0.5f, 0); // bipolar: 0.5 + ~1.0 * 0.3 = ~0.8
+  float d1Val = glfo.computeModulatedValue(0.2f, 1); // unipolar: 0.2 + ~1.0 * 0.4 = ~0.6
+  assert(fabs(d0Val - 0.8f) < 0.01f);
+  assert(fabs(d1Val - 0.6f) < 0.01f);
+
+  // 4d. GlobalModifierD: StepModulator (16-step trance gate)
+  GlobalModifierD gstep;
+  gstep.type = ModulatorSourceType.STEP_MODULATOR;
+  gstep.num_steps = 16;
+  gstep.rate_hz = 1.0f; // 1 cycle per second
+  foreach (i; 0 .. 16) {
+    gstep.step_values[i] = (i % 2 == 0) ? 1.0f : 0.0f;
+  }
+  float s0 = gstep.tickControl(1, 48000.0, 120.0); // step 0 -> 1.0
+  assert(fabs(s0 - 1.0f) < 1e-5f);
+  float s1 = gstep.tickControl(3000, 48000.0, 120.0); // step 1 (1/16 s = 3000 samples) -> 0.0
+  assert(fabs(s1 - 0.0f) < 1e-5f);
+
+  // 4e. GlobalModifierD: RandomSmooth (continuous smoothed S&H)
+  GlobalModifierD grand;
+  grand.type = ModulatorSourceType.RANDOM_SMOOTH;
+  grand.rate_hz = 2.0f;
+  float prevRand = grand.tickControl(1, 48000.0, 120.0);
+  float maxRandStep = 0.0f;
+  foreach (_; 0 .. 100) {
+    float cur = grand.tickControl(240, 48000.0, 120.0);
+    float diff = fabs(cur - prevRand);
+    if (diff > maxRandStep)
+      maxRandStep = diff;
+    prevRand = cur;
+  }
+  assert(maxRandStep > 0.0f && maxRandStep < 0.5f);
+
+  // 4f. Mandatory Envelope Follower cross-track test (D @nogc)
+  GlobalModifierD genv;
+  genv.type = ModulatorSourceType.ENVELOPE_FOLLOWER;
+  genv.source_track_index = 1;
+  genv.attack_ms = 2.0f;
+  genv.release_ms = 60.0f;
+  genv.env_gain = 1.0f;
+  genv.env_use_rms = true;
+  assert(genv.addDestination(2, 0, 0, 0, 9, 0.6f, false)); // Track 2 filter cutoff
+
+  float[512] kickBuf = 0.8f; // Strong kick pulse
+  float[512] silentBuf = 0.0f;
+  // Attack phase: 2 blocks (~21 ms at 48 kHz)
+  genv.processEnvelopeBlock(kickBuf.ptr, kickBuf.ptr, 512, 48000.0);
+  float envPeak = genv.processEnvelopeBlock(kickBuf.ptr, kickBuf.ptr, 512, 48000.0);
+  assert(envPeak > 0.7f);
+  float cutoffPeak = genv.computeModulatedValue(0.2f, 0);
+  assert(cutoffPeak > 0.6f); // 0.2 + (>0.7)*0.6 > 0.62
+
+  // Release phase: verify monotonic decay over 10 silent blocks
+  float prevCutoff = cutoffPeak;
+  foreach (_; 0 .. 10) {
+    genv.processEnvelopeBlock(silentBuf.ptr, silentBuf.ptr, 512, 48000.0);
+    float c = genv.computeModulatedValue(0.2f, 0);
+    assert(c < prevCutoff);
+    prevCutoff = c;
+  }
+  assert(prevCutoff < 0.35f && prevCutoff > 0.2f);
+
   // 5. Resampler rational approximation
   int a = 0, b = 0;
   d_rational_approx(44100.0 / 48000.0, 1000, &a, &b);

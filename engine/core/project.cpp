@@ -480,6 +480,93 @@ hibiki::pb::core::SequencerPattern BuildSequencerPatternProto(
 }
 
 // Helper: populate a Project protobuf from a ProjectState
+hibiki::pb::core::GlobalModulator BuildGlobalModulatorProto(
+    const GlobalModulator& mod) {
+  hibiki::pb::core::GlobalModulator m;
+  m.set_modifier_id(mod.modifier_id);
+  m.set_name(mod.name);
+  m.set_type(static_cast<hibiki::pb::core::ModulatorType>(mod.type));
+  m.set_enabled(mod.enabled);
+  m.set_lfo_shape(static_cast<hibiki::pb::core::LfoShape>(mod.lfo_shape));
+  m.set_rate_hz(mod.rate_hz);
+  m.set_sync_to_tempo(mod.sync_to_tempo);
+  m.set_phase_offset(mod.phase_offset);
+  m.set_source_track_index(mod.source_track_index);
+  m.set_source_track_id(mod.source_track_id);
+  m.set_attack_ms(mod.attack_ms);
+  m.set_release_ms(mod.release_ms);
+  m.set_env_gain(mod.env_gain);
+  m.set_env_use_rms(mod.env_use_rms);
+  m.set_num_steps(mod.num_steps);
+  for (float sv : mod.step_values) {
+    m.add_step_values(sv);
+  }
+  m.set_step_smooth(mod.step_smooth);
+  for (const auto& d : mod.destinations) {
+    auto* dp = m.add_destinations();
+    dp->set_track_index(d.track_index);
+    dp->set_track_id(d.track_id);
+    dp->set_plugin_index(d.plugin_index);
+    dp->set_plugin_id(d.plugin_id);
+    dp->set_param_id(d.param_id);
+    dp->set_depth(d.depth);
+    dp->set_bipolar(d.bipolar);
+    dp->set_param_name(d.param_name);
+  }
+  return m;
+}
+
+GlobalModulator BuildGlobalModulatorFromProto(
+    ProjectState& state, const hibiki::pb::core::GlobalModulator& m_data) {
+  GlobalModulator mod;
+  if (m_data.modifier_id() != 0) {
+    mod.modifier_id = m_data.modifier_id();
+    state.advanceEntityIdWatermark(mod.modifier_id);
+  } else {
+    mod.modifier_id = state.allocEntityId();
+  }
+  mod.name = m_data.name();
+  mod.type = static_cast<GlobalModulator::Type>(m_data.type());
+  mod.enabled = m_data.enabled();
+  mod.lfo_shape = static_cast<GlobalModulator::LfoShape>(m_data.lfo_shape());
+  mod.rate_hz = m_data.rate_hz() > 0.0f ? m_data.rate_hz() : 1.0f;
+  mod.sync_to_tempo = m_data.sync_to_tempo();
+  mod.phase_offset = m_data.phase_offset();
+  mod.source_track_index = m_data.source_track_index();
+  mod.source_track_id = m_data.source_track_id();
+  mod.attack_ms = m_data.attack_ms() > 0.0f ? m_data.attack_ms() : 5.0f;
+  mod.release_ms = m_data.release_ms() > 0.0f ? m_data.release_ms() : 120.0f;
+  mod.env_gain = m_data.env_gain() > 0.0f ? m_data.env_gain() : 1.0f;
+  mod.env_use_rms = m_data.env_use_rms();
+  mod.num_steps =
+      m_data.num_steps() > 0
+          ? std::clamp(m_data.num_steps(), 1, GlobalModifierD::kMaxSteps)
+          : 16;
+  mod.step_values.clear();
+  if (m_data.step_values_size() > 0) {
+    for (float sv : m_data.step_values()) {
+      mod.step_values.push_back(std::clamp(sv, 0.0f, 1.0f));
+    }
+  } else {
+    mod.step_values.assign(static_cast<size_t>(mod.num_steps), 0.5f);
+  }
+  mod.step_smooth = std::clamp(m_data.step_smooth(), 0.0f, 1.0f);
+  for (const auto& dp : m_data.destinations()) {
+    ModulationDestination d;
+    d.track_index = dp.track_index();
+    d.track_id = dp.track_id();
+    d.plugin_index = dp.plugin_index();
+    d.plugin_id = dp.plugin_id();
+    d.param_id = dp.param_id();
+    d.depth = std::clamp(dp.depth(), -1.0f, 1.0f);
+    d.bipolar = dp.bipolar();
+    d.param_name = dp.param_name();
+    mod.destinations.push_back(std::move(d));
+  }
+  mod.syncConfigToRt();
+  return mod;
+}
+
 hibiki::pb::core::Project BuildProjectSnapshot(const ProjectState& state) {
   hibiki::pb::core::Project project;
   project.set_bpm(state.bpm);
@@ -533,6 +620,9 @@ hibiki::pb::core::Project BuildProjectSnapshot(const ProjectState& state) {
       pe->set_num(ev.num);
       pe->set_denom(ev.denom);
     }
+  }
+  for (const auto& mod : state.global_modulators) {
+    *project.add_global_modulators() = BuildGlobalModulatorProto(mod);
   }
   return project;
 }
@@ -1238,6 +1328,10 @@ static void LoadTracksFromProto(ProjectState& state,
     }
   } else {
     state.tempo_sequence.addTimeSigEvent(BeatPos(0.0), 4, 4);
+  }
+  state.global_modulators.clear();
+  for (const auto& gm : project.global_modulators()) {
+    state.global_modulators.push_back(BuildGlobalModulatorFromProto(state, gm));
   }
   state.sequencer_channels.clear();
   for (const auto& sc : project.channels()) {
@@ -2203,7 +2297,80 @@ void RenderProjectAudioBlock(ProjectState& state, HostProcessContext& context,
            SequencerPlaybackMode::PAT ||
        state.sequencer_patterns.empty());
 
+  // Tick control-rate DAW-wide global modifiers (LFO, StepModulator,
+  // RandomSmooth) once per audio block before rendering tracks.
+  // EnvelopeFollower modifiers are fed right after their source track captures
+  // its post-FX audio buffer (`rt_sc_l`/`rt_sc_r`).
+  for (auto& gmod : state.global_modulators) {
+    if (!gmod.enabled) continue;
+    if (gmod.type != GlobalModulator::Type::ENVELOPE_FOLLOWER) {
+      gmod.tickControl(bs, sample_rate, cur_bpm);
+    }
+  }
+
   auto renderTrack = [&](Track* track, int track_idx, bool render_content) {
+    // 0. Apply Automation & Modulation (per-plugin + cross-track
+    // GlobalModulators) before instruments and effects render so slot-0 synths
+    // and insert FX both receive up-to-date values on the current block without
+    // cumulative drift.
+    if (cur_playing) {
+      double current_beats = cur_playhead * bps;
+      for (const auto& lane : track->automation_lanes) {
+        if (!lane.clips.empty() && lane.plugin_idx >= 0 &&
+            lane.plugin_idx < static_cast<int>(track->plugins.size()) &&
+            track->plugins[lane.plugin_idx]) {
+          float val = GetAutomationValue(lane, current_beats, cur_bpm);
+          track->setBaseParam(lane.plugin_idx, lane.param_id, val);
+          track->plugins[lane.plugin_idx]->setParameterValue(lane.param_id,
+                                                             val);
+        }
+      }
+    }
+
+    {
+      std::map<std::pair<int, uint32_t>, double> mod_offsets;
+      for (auto& [pidx, pmod] : track->modulations) {
+        if (pidx < 0 || pidx >= static_cast<int>(track->plugins.size()) ||
+            !track->plugins[pidx])
+          continue;
+        for (int s = 0; s < Modulator::kMaxSlots; ++s) {
+          auto& mod = pmod.slots[s];
+          if (!mod.assigned || mod.depth == 0.0f) continue;
+          float offset = mod.tick(bs, sample_rate, cur_bpm);
+          mod_offsets[{pidx, mod.param_id}] += static_cast<double>(offset);
+        }
+      }
+      for (const auto& gmod : state.global_modulators) {
+        if (!gmod.enabled) continue;
+        for (const auto& dest : gmod.destinations) {
+          const bool track_match = (dest.track_id != 0 && track->track_id != 0)
+                                       ? (dest.track_id == track->track_id)
+                                       : (dest.track_index == track_idx);
+          if (!track_match) continue;
+          int pidx = dest.plugin_index;
+          if (dest.plugin_id != 0) {
+            for (size_t i = 0; i < track->plugin_ids.size(); ++i) {
+              if (track->plugin_ids[i] == dest.plugin_id) {
+                pidx = static_cast<int>(i);
+                break;
+              }
+            }
+          }
+          if (pidx < 0 || pidx >= static_cast<int>(track->plugins.size()) ||
+              !track->plugins[pidx])
+            continue;
+          float offset = gmod.computeOffset(dest.depth, dest.bipolar);
+          mod_offsets[{pidx, dest.param_id}] += static_cast<double>(offset);
+        }
+      }
+      for (const auto& [key, total_offset] : mod_offsets) {
+        auto* plugin = track->plugins[key.first].get();
+        double base =
+            track->getOrCaptureBaseParam(key.first, key.second, plugin);
+        double modulated = std::clamp(base + total_offset, 0.0, 1.0);
+        plugin->setParameterValue(key.second, modulated);
+      }
+    }
     if (track->track_type == Track::TrackType::GROUP ||
         track->track_type == Track::TrackType::AUX) {
       for (int i = 0; i < bs; ++i) {
@@ -2541,33 +2708,7 @@ void RenderProjectAudioBlock(ProjectState& state, HostProcessContext& context,
       }
     }  // end if (render_content)
 
-    // 3. Apply Automation
-    if (cur_playing) {
-      double current_beats = cur_playhead * bps;
-      for (const auto& lane : track->automation_lanes) {
-        if (!lane.clips.empty() && lane.plugin_idx >= 0 &&
-            lane.plugin_idx < static_cast<int>(track->plugins.size())) {
-          float val = GetAutomationValue(lane, current_beats, cur_bpm);
-          track->plugins[lane.plugin_idx]->setParameterValue(lane.param_id,
-                                                             val);
-        }
-      }
-    }
-
-    // 3b. Apply Modulation
-    for (auto& [pidx, pmod] : track->modulations) {
-      if (pidx < 0 || pidx >= static_cast<int>(track->plugins.size())) continue;
-      auto* plugin = track->plugins[pidx].get();
-      for (int s = 0; s < Modulator::kMaxSlots; ++s) {
-        auto& mod = pmod.slots[s];
-        if (!mod.assigned || mod.depth == 0.0f) continue;
-        double base = plugin->getParameterValue(mod.param_id);
-        float offset = mod.tick(bs, sample_rate, cur_bpm);
-        double modulated =
-            std::clamp(base + static_cast<double>(offset), 0.0, 1.0);
-        plugin->setParameterValue(mod.param_id, modulated);
-      }
-    }
+    // (Automation & Modulation already applied in Step 0 before instrument/FX)
 
     // 4. Process effects (skip instrument at slot 0) with per-slot wet/dry mix
     for (size_t i = 0; i < track->plugins.size(); ++i) {
@@ -2633,10 +2774,23 @@ void RenderProjectAudioBlock(ProjectState& state, HostProcessContext& context,
         bufferL, bufferR, bs, sample_rate, track->eq_low, track->eq_mid,
         track->eq_high, track->stereo_sep, track->eq_filter_state);
 
-    // 4b. Capture post-effects output for sidechain
+    // 4b. Capture post-effects output for sidechain & EnvelopeFollower sources
     d_double_to_float_stereo(bufferL, bufferR, track->rt_sc_l.data(),
                              track->rt_sc_r.data(), bs);
     track->rt_sc_valid = true;
+
+    for (auto& gmod : state.global_modulators) {
+      if (!gmod.enabled ||
+          gmod.type != GlobalModulator::Type::ENVELOPE_FOLLOWER)
+        continue;
+      const bool src_match = (gmod.source_track_id != 0 && track->track_id != 0)
+                                 ? (gmod.source_track_id == track->track_id)
+                                 : (gmod.source_track_index == track_idx);
+      if (src_match) {
+        gmod.processEnvelopeBlock(track->rt_sc_l.data(), track->rt_sc_r.data(),
+                                  bs, sample_rate);
+      }
+    }
 
     const bool scope_soloed = (track->track_type == Track::TrackType::NORMAL)
                                   ? any_normal_soloed

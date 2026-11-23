@@ -1705,4 +1705,160 @@ TEST_F(CommandsTest, DeltaRoundTrip_SetTrackPropAllVariants) {
   });
 }
 
+TEST_F(CommandsTest, DeltaRoundTrip_MidiNoteDelta) {
+  auto* t0 = hibiki::GetOrCreateTrack(state, 0);
+  t0->AddTimelineClip("", 0.0, state.bpm, 4.0, state.sample_rate);
+  ASSERT_EQ(t0->timeline_clips.size(), 1u);
+  t0->timeline_clips[0]->clip_id = state.allocEntityId();
+  Clip* orig_clip_ptr = t0->timeline_clips[0]->clip.get();
+
+  // Seed initial note on timeline clip 0
+  {
+    hibiki::pb::commands::MidiCmd seed;
+    seed.set_action(hibiki::pb::commands::MidiCmd::ACTION_UPDATE);
+    seed.mutable_target()->set_track_index(0);
+    seed.mutable_target()->set_timeline_clip(0);
+    seed.set_resolution(480);
+    auto* ev = seed.add_events();
+    ev->set_tick(0);
+    ev->set_pitch(60);
+    ev->set_duration_ticks(480);
+    ev->set_velocity(100);
+    hibiki::handleMidiCmd(seed, state, history);
+  }
+  history.clear();
+
+  const auto state_before = hibiki::BuildProjectSnapshot(state);
+
+  // Apply MIDI note batch update (2 notes extending to 8 beats)
+  {
+    hibiki::pb::commands::MidiCmd cmd;
+    cmd.set_action(hibiki::pb::commands::MidiCmd::ACTION_UPDATE);
+    cmd.mutable_target()->set_track_index(0);
+    cmd.mutable_target()->set_timeline_clip(0);
+    cmd.set_resolution(480);
+    auto* ev1 = cmd.add_events();
+    ev1->set_tick(240);
+    ev1->set_pitch(64);
+    ev1->set_duration_ticks(240);
+    ev1->set_velocity(110);
+    auto* ev2 = cmd.add_events();
+    ev2->set_tick(2880);  // beat 6.0
+    ev2->set_pitch(67);
+    ev2->set_duration_ticks(480);  // ends at beat 7.0
+    ev2->set_velocity(95);
+    hibiki::handleMidiCmd(cmd, state, history);
+  }
+
+  const auto* head = history.getNode(history.currentNodeId());
+  ASSERT_NE(head, nullptr);
+  ASSERT_EQ(head->ops_size(), 1);
+  EXPECT_TRUE(head->ops(0).has_midi_note())
+      << "MidiCmd::ACTION_UPDATE must record MidiNoteDelta";
+
+  const auto state_after = hibiki::BuildProjectSnapshot(state);
+
+  // Undo -> state_before in O(1) without recreating Clip
+  {
+    hibiki::pb::commands::ProjectCmd undo_cmd;
+    undo_cmd.set_action(hibiki::pb::commands::ProjectCmd::ACTION_UNDO);
+    hibiki::handleProjectCmd(undo_cmd, state, history);
+  }
+  EXPECT_EQ(state.tracks[0]->timeline_clips[0]->clip.get(), orig_clip_ptr)
+      << "MidiNoteDelta undo must mutate Clip in place";
+  ExpectProjectSnapshotsEqual(hibiki::BuildProjectSnapshot(state), state_before,
+                              "MidiNoteDelta undo");
+
+  // Redo -> state_after in O(1)
+  {
+    hibiki::pb::commands::ProjectCmd redo_cmd;
+    redo_cmd.set_action(hibiki::pb::commands::ProjectCmd::ACTION_REDO);
+    hibiki::handleProjectCmd(redo_cmd, state, history);
+  }
+  EXPECT_EQ(state.tracks[0]->timeline_clips[0]->clip.get(), orig_clip_ptr);
+  ExpectProjectSnapshotsEqual(hibiki::BuildProjectSnapshot(state), state_after,
+                              "MidiNoteDelta redo");
+}
+
+TEST_F(CommandsTest, DeltaRoundTrip_StepSequencerDelta) {
+  history.setCoalesceWindowMs(0);
+
+  auto verifySeqRoundTrip = [&](const std::string& label, auto&& mutateFn) {
+    const auto before = hibiki::BuildProjectSnapshot(state);
+    mutateFn();
+    const auto after = hibiki::BuildProjectSnapshot(state);
+
+    const auto* head = history.getNode(history.currentNodeId());
+    ASSERT_NE(head, nullptr) << label;
+    ASSERT_GT(head->ops_size(), 0) << label;
+    EXPECT_TRUE(head->ops(0).has_step_seq())
+        << label << " must record StepSequencerDelta";
+
+    hibiki::pb::commands::ProjectCmd undo_cmd;
+    undo_cmd.set_action(hibiki::pb::commands::ProjectCmd::ACTION_UNDO);
+    hibiki::handleProjectCmd(undo_cmd, state, history);
+    ExpectProjectSnapshotsEqual(hibiki::BuildProjectSnapshot(state), before,
+                                label + " undo");
+
+    hibiki::pb::commands::ProjectCmd redo_cmd;
+    redo_cmd.set_action(hibiki::pb::commands::ProjectCmd::ACTION_REDO);
+    hibiki::handleProjectCmd(redo_cmd, state, history);
+    ExpectProjectSnapshotsEqual(hibiki::BuildProjectSnapshot(state), after,
+                                label + " redo");
+  };
+
+  verifySeqRoundTrip("ADD_PATTERN", [&]() {
+    hibiki::pb::commands::SequencerCmd cmd;
+    cmd.set_action(hibiki::pb::commands::SequencerCmd::ACTION_ADD_PATTERN);
+    cmd.set_pattern_index(0);
+    cmd.set_name("Main Beat");
+    cmd.set_length_steps(16);
+    hibiki::handleSequencerCmd(cmd, state, history);
+  });
+
+  verifySeqRoundTrip("SET_PATTERN_LENGTH", [&]() {
+    hibiki::pb::commands::SequencerCmd cmd;
+    cmd.set_action(
+        hibiki::pb::commands::SequencerCmd::ACTION_SET_PATTERN_LENGTH);
+    cmd.set_pattern_index(0);
+    cmd.set_length_steps(32);
+    hibiki::handleSequencerCmd(cmd, state, history);
+  });
+
+  verifySeqRoundTrip("SET_STEP", [&]() {
+    hibiki::pb::commands::SequencerCmd cmd;
+    cmd.set_action(hibiki::pb::commands::SequencerCmd::ACTION_SET_STEP);
+    cmd.set_pattern_index(0);
+    cmd.set_channel_index(0);
+    cmd.set_step_index(4);
+    cmd.set_enabled(true);
+    hibiki::handleSequencerCmd(cmd, state, history);
+  });
+
+  verifySeqRoundTrip("SET_STEP_GRAPH", [&]() {
+    hibiki::pb::commands::SequencerCmd cmd;
+    cmd.set_action(hibiki::pb::commands::SequencerCmd::ACTION_SET_STEP_GRAPH);
+    cmd.set_pattern_index(0);
+    cmd.set_channel_index(0);
+    cmd.set_step_index(4);
+    cmd.set_graph_param(0);  // velocity
+    cmd.set_value(0.92f);
+    hibiki::handleSequencerCmd(cmd, state, history);
+  });
+
+  verifySeqRoundTrip("SET_CHANNEL_NOTES", [&]() {
+    hibiki::pb::commands::SequencerCmd cmd;
+    cmd.set_action(
+        hibiki::pb::commands::SequencerCmd::ACTION_SET_CHANNEL_NOTES);
+    cmd.set_pattern_index(0);
+    cmd.set_channel_index(0);
+    auto* n = cmd.add_notes();
+    n->set_tick(480);
+    n->set_pitch(60);
+    n->set_duration_ticks(240);
+    n->set_velocity(105);
+    hibiki::handleSequencerCmd(cmd, state, history);
+  });
+}
+
 }  // namespace hibiki

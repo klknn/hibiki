@@ -178,6 +178,329 @@ absl::Status applyTrackPropState(ProjectState& state, uint32_t track_index,
   return absl::OkStatus();
 }
 
+void rebuildClipMidiWaveformSummary(Clip& clip) {
+  clip.waveform_summary.clear();
+  double total_beats = clip.duration_beats > 0 ? clip.duration_beats : 1.0;
+  for (size_t i = 0; i < clip.midi_events.size(); ++i) {
+    const auto& ev = clip.midi_events[i];
+    if (isNoteOn(ev)) {
+      double duration = 0.1;
+      for (size_t j = i + 1; j < clip.midi_events.size(); ++j) {
+        const auto& off_ev = clip.midi_events[j];
+        if (off_ev.note == ev.note && off_ev.channel == ev.channel &&
+            isNoteOff(off_ev)) {
+          duration = off_ev.beats - ev.beats;
+          break;
+        }
+      }
+      clip.waveform_summary.push_back(
+          static_cast<float>(ev.beats / total_beats));
+      clip.waveform_summary.push_back(static_cast<float>(ev.note));
+      clip.waveform_summary.push_back(
+          static_cast<float>(duration / total_beats));
+    }
+  }
+}
+
+absl::Status applyMidiNoteDelta(
+    ProjectState& state, const pb::history::MidiNoteDelta& d,
+    const google::protobuf::RepeatedPtrField<pb::core::MidiEvent>& events,
+    float target_duration_beats) {
+  Track* track = findTrackForDelta(state, d.track_index(), d.track_id());
+  if (!track) {
+    return absl::NotFoundError("Track not found for MidiNoteDelta");
+  }
+  Clip* clip = nullptr;
+  TimelineClip* tc = nullptr;
+  int cidx = d.timeline_clip_index();
+  if (d.session_slot() >= 0) {
+    auto it = track->clips.find(d.session_slot());
+    if (it != track->clips.end()) {
+      clip = it->second.get();
+    }
+  } else if (cidx >= 0) {
+    if (cidx < static_cast<int>(track->timeline_clips.size()) &&
+        track->timeline_clips[cidx] &&
+        (d.clip_id() == 0 ||
+         track->timeline_clips[cidx]->clip_id == d.clip_id())) {
+      tc = track->timeline_clips[cidx].get();
+    } else if (d.clip_id() != 0) {
+      for (size_t i = 0; i < track->timeline_clips.size(); ++i) {
+        if (track->timeline_clips[i] &&
+            track->timeline_clips[i]->clip_id == d.clip_id()) {
+          tc = track->timeline_clips[i].get();
+          cidx = static_cast<int>(i);
+          break;
+        }
+      }
+    }
+    if (tc) clip = tc->clip.get();
+  }
+  if (!clip) {
+    return absl::NotFoundError("Clip not found for MidiNoteDelta");
+  }
+
+  const double ppq =
+      d.resolution() > 0 ? static_cast<double>(d.resolution()) : 480.0;
+  clip->midi_events.clear();
+  for (const auto& ev : events) {
+    double start_beats = static_cast<double>(ev.tick()) / ppq;
+    double end_beats =
+        static_cast<double>(ev.tick() + ev.duration_ticks()) / ppq;
+    MidiEvent note_on;
+    note_on.beats = start_beats;
+    note_on.type = 0x90;
+    note_on.channel = 0;
+    note_on.note = static_cast<uint8_t>(ev.pitch());
+    note_on.velocity = static_cast<uint8_t>(ev.velocity());
+    clip->midi_events.push_back(note_on);
+
+    MidiEvent note_off;
+    note_off.beats = end_beats;
+    note_off.type = 0x80;
+    note_off.channel = 0;
+    note_off.note = static_cast<uint8_t>(ev.pitch());
+    note_off.velocity = 0;
+    clip->midi_events.push_back(note_off);
+  }
+  std::sort(
+      clip->midi_events.begin(), clip->midi_events.end(),
+      [](const MidiEvent& a, const MidiEvent& b) { return a.beats < b.beats; });
+
+  if (target_duration_beats > 0.0f) {
+    clip->duration_beats = target_duration_beats;
+  } else {
+    double note_end = 4.0;
+    if (!clip->midi_events.empty()) {
+      note_end = std::max(4.0, clip->midi_events.back().beats + 0.1);
+    }
+    clip->duration_beats = note_end;
+  }
+  rebuildClipMidiWaveformSummary(*clip);
+
+  if (tc) {
+    tc->duration_beats = clip->duration_beats;
+    for (int ai = 0; ai < static_cast<int>(track->timeline_clips.size());
+         ++ai) {
+      if (ai == cidx) continue;
+      auto& atc = track->timeline_clips[ai];
+      if (atc && atc->alias_source == cidx && atc->clip) {
+        atc->clip->midi_events = clip->midi_events;
+        atc->clip->duration_beats = clip->duration_beats;
+        atc->clip->waveform_summary = clip->waveform_summary;
+      }
+    }
+  }
+  return absl::OkStatus();
+}
+
+SequencerChannel* findOrCreateSeqChannelForDelta(ProjectState& state,
+                                                 int ch_idx, uint64_t ch_id) {
+  for (auto& ch : state.sequencer_channels) {
+    if (ch.channel_index == ch_idx) {
+      if (ch_id != 0 && ch.channel_id == 0) ch.channel_id = ch_id;
+      return &ch;
+    }
+  }
+  SequencerChannel ch;
+  ch.channel_id = ch_id != 0 ? ch_id : state.allocEntityId();
+  state.advanceEntityIdWatermark(ch.channel_id);
+  ch.channel_index = ch_idx;
+  state.sequencer_channels.push_back(ch);
+  return &state.sequencer_channels.back();
+}
+
+SequencerPattern* findOrCreateSeqPatternForDelta(ProjectState& state,
+                                                 int pat_idx, uint64_t pat_id) {
+  for (auto& pat : state.sequencer_patterns) {
+    if (pat.pattern_index == pat_idx) {
+      if (pat_id != 0 && pat.pattern_id == 0) pat.pattern_id = pat_id;
+      return &pat;
+    }
+  }
+  SequencerPattern pat;
+  pat.pattern_id = pat_id != 0 ? pat_id : state.allocEntityId();
+  state.advanceEntityIdWatermark(pat.pattern_id);
+  pat.pattern_index = pat_idx;
+  pat.name = "Pattern " + std::to_string(pat_idx + 1);
+  state.sequencer_patterns.push_back(pat);
+  return &state.sequencer_patterns.back();
+}
+
+void syncGeneratorTrackFromSeqChannel(ProjectState& state,
+                                      const SequencerChannel& ch) {
+  const int trk_idx = 100 + ch.channel_index;
+  Track* trk = GetOrCreateTrack(state, trk_idx);
+  trk->track_type = Track::TrackType::NORMAL;
+  if (!ch.name.empty()) trk->name = ch.name;
+  trk->output_track_index = ch.mixer_insert;
+  trk->volume = ch.volume;
+  trk->pan = ch.pan;
+  trk->muted = ch.muted;
+  trk->soloed = ch.soloed;
+}
+
+void restorePatternFromProto(SequencerPattern& pat,
+                             const pb::core::SequencerPattern& sp) {
+  if (sp.pattern_id() != 0) pat.pattern_id = sp.pattern_id();
+  pat.pattern_index = static_cast<int>(sp.pattern_index());
+  pat.name = sp.name();
+  pat.color = sp.color();
+  pat.length_steps = sp.length_steps() > 0 ? sp.length_steps() : 16;
+  pat.channels.clear();
+  for (const auto& cp : sp.channels()) {
+    ChannelPatternStepData data;
+    for (int s = 0;
+         s < ChannelPatternStepData::kMaxSteps && s < cp.steps_size(); ++s) {
+      data.steps[s] = cp.steps(s);
+    }
+    for (int s = 0;
+         s < ChannelPatternStepData::kMaxSteps && s < cp.step_velocities_size();
+         ++s) {
+      data.step_velocities[s] = cp.step_velocities(s);
+    }
+    for (int s = 0;
+         s < ChannelPatternStepData::kMaxSteps && s < cp.step_pitches_size();
+         ++s) {
+      data.step_pitches[s] = cp.step_pitches(s);
+    }
+    for (int s = 0;
+         s < ChannelPatternStepData::kMaxSteps && s < cp.step_pans_size();
+         ++s) {
+      data.step_pans[s] = cp.step_pans(s);
+    }
+    for (int s = 0;
+         s < ChannelPatternStepData::kMaxSteps && s < cp.step_shifts_size();
+         ++s) {
+      data.step_shifts[s] = cp.step_shifts(s);
+    }
+    for (const auto& ev : cp.notes()) data.notes.push_back(ev);
+    pat.channels[static_cast<int>(cp.channel_index())] = std::move(data);
+  }
+}
+
+absl::Status applyStepSequencerDelta(ProjectState& state,
+                                     const pb::history::StepSequencerDelta& d,
+                                     bool is_undo) {
+  const int pat_idx = static_cast<int>(d.pattern_index());
+  const int ch_idx = static_cast<int>(d.channel_index());
+
+  if (d.has_old_channel() || d.has_new_channel()) {
+    if (is_undo) {
+      if (!d.channel_existed_before()) {
+        state.sequencer_channels.erase(
+            std::remove_if(state.sequencer_channels.begin(),
+                           state.sequencer_channels.end(),
+                           [ch_idx](const SequencerChannel& c) {
+                             return c.channel_index == ch_idx;
+                           }),
+            state.sequencer_channels.end());
+        state.tracks.erase(100 + ch_idx);
+        return absl::OkStatus();
+      } else if (d.has_old_channel()) {
+        const auto& sc = d.old_channel();
+        auto* ch =
+            findOrCreateSeqChannelForDelta(state, ch_idx, sc.channel_id());
+        ch->name = sc.name();
+        ch->uri = sc.uri();
+        ch->category = sc.category();
+        ch->color = sc.color();
+        ch->mixer_insert = sc.mixer_insert();
+        ch->volume = sc.volume();
+        ch->pan = sc.pan();
+        ch->muted = sc.muted();
+        ch->soloed = sc.soloed();
+        syncGeneratorTrackFromSeqChannel(state, *ch);
+        return absl::OkStatus();
+      }
+    } else if (d.has_new_channel()) {
+      const auto& sc = d.new_channel();
+      auto* ch = findOrCreateSeqChannelForDelta(state, ch_idx, sc.channel_id());
+      ch->name = sc.name();
+      ch->uri = sc.uri();
+      ch->category = sc.category();
+      ch->color = sc.color();
+      ch->mixer_insert = sc.mixer_insert();
+      ch->volume = sc.volume();
+      ch->pan = sc.pan();
+      ch->muted = sc.muted();
+      ch->soloed = sc.soloed();
+      syncGeneratorTrackFromSeqChannel(state, *ch);
+      return absl::OkStatus();
+    }
+  }
+
+  if (is_undo && !d.pattern_existed_before()) {
+    state.sequencer_patterns.erase(
+        std::remove_if(state.sequencer_patterns.begin(),
+                       state.sequencer_patterns.end(),
+                       [pat_idx](const SequencerPattern& p) {
+                         return p.pattern_index == pat_idx;
+                       }),
+        state.sequencer_patterns.end());
+    return absl::OkStatus();
+  }
+
+  if (d.has_old_pattern() || d.has_new_pattern()) {
+    const auto& sp = is_undo ? d.old_pattern() : d.new_pattern();
+    auto* pat = findOrCreateSeqPatternForDelta(state, pat_idx, sp.pattern_id());
+    restorePatternFromProto(*pat, sp);
+    return absl::OkStatus();
+  }
+
+  auto* pat = findOrCreateSeqPatternForDelta(state, pat_idx, d.pattern_id());
+  if (is_undo && !d.channel_existed_before()) {
+    pat->channels.erase(ch_idx);
+    return absl::OkStatus();
+  }
+
+  auto& data = pat->channels[ch_idx];
+  if (static_cast<int>(data.steps.size()) < ChannelPatternStepData::kMaxSteps) {
+    data.steps.resize(ChannelPatternStepData::kMaxSteps, false);
+  }
+  if (static_cast<int>(data.step_velocities.size()) <
+      ChannelPatternStepData::kMaxSteps) {
+    data.step_velocities.resize(ChannelPatternStepData::kMaxSteps, 0.78f);
+    data.step_pitches.resize(ChannelPatternStepData::kMaxSteps, 0.0f);
+    data.step_pans.resize(ChannelPatternStepData::kMaxSteps, 0.0f);
+    data.step_shifts.resize(ChannelPatternStepData::kMaxSteps, 0.0f);
+  }
+
+  const int sidx = d.step_index();
+  if (sidx >= 0 && sidx < ChannelPatternStepData::kMaxSteps) {
+    if (d.graph_param() < 0) {
+      data.steps[sidx] = is_undo ? d.old_step_enabled() : d.new_step_enabled();
+    } else {
+      const float val = is_undo ? d.old_value() : d.new_value();
+      switch (d.graph_param()) {
+        case 0:
+          data.step_velocities[sidx] = val;
+          break;
+        case 1:
+          data.step_pitches[sidx] = val;
+          break;
+        case 2:
+          data.step_pans[sidx] = val;
+          break;
+        case 3:
+          data.step_shifts[sidx] = val;
+          break;
+        default:
+          break;
+      }
+    }
+  }
+
+  if (d.update_notes()) {
+    if (is_undo) {
+      data.notes.assign(d.old_notes().begin(), d.old_notes().end());
+    } else {
+      data.notes.assign(d.new_notes().begin(), d.new_notes().end());
+    }
+  }
+  return absl::OkStatus();
+}
+
 bool transactionUsesSnapshotFallback(const pb::history::UndoTransaction& tx) {
   for (const auto& op : tx.ops()) {
     if (op.has_full_snapshot_fallback()) return true;
@@ -207,6 +530,13 @@ absl::Status applyDeltaOpUndo(ProjectState& state,
       return applyTrackPropState(state, d.track_index(), d.track_id(),
                                  d.old_state());
     }
+    case pb::history::DeltaOp::kMidiNote: {
+      const auto& d = op.midi_note();
+      return applyMidiNoteDelta(state, d, d.old_events(),
+                                d.old_duration_beats());
+    }
+    case pb::history::DeltaOp::kStepSeq:
+      return applyStepSequencerDelta(state, op.step_seq(), /*is_undo=*/true);
     case pb::history::DeltaOp::kFullSnapshotFallback: {
       const auto& raw = op.full_snapshot_fallback();
       std::vector<uint8_t> bytes(raw.begin(), raw.end());
@@ -228,6 +558,13 @@ absl::Status applyDeltaOpRedo(ProjectState& state,
       return applyTrackPropState(state, d.track_index(), d.track_id(),
                                  d.new_state());
     }
+    case pb::history::DeltaOp::kMidiNote: {
+      const auto& d = op.midi_note();
+      return applyMidiNoteDelta(state, d, d.new_events(),
+                                d.new_duration_beats());
+    }
+    case pb::history::DeltaOp::kStepSeq:
+      return applyStepSequencerDelta(state, op.step_seq(), /*is_undo=*/false);
     case pb::history::DeltaOp::kFullSnapshotFallback: {
       const auto& raw = op.full_snapshot_fallback();
       std::vector<uint8_t> bytes(raw.begin(), raw.end());

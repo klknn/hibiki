@@ -78,7 +78,32 @@ void handleMidiCmd(const pb::commands::MidiCmd& cmd, ProjectState& state,
         }
       }
       if (clip && clip->type == Clip::Type::MIDI) {
-        history.pushState(CaptureProjectState(state));
+        const float old_dur_beats = static_cast<float>(clip->duration_beats);
+        std::vector<pb::core::MidiEvent> old_proto_events;
+        {
+          const double old_ppq = 480.0;
+          for (size_t i = 0; i < clip->midi_events.size(); ++i) {
+            const auto& ev = clip->midi_events[i];
+            if (isNoteOn(ev)) {
+              double duration = 0.1;
+              for (size_t j = i + 1; j < clip->midi_events.size(); ++j) {
+                const auto& off_ev = clip->midi_events[j];
+                if (off_ev.note == ev.note && off_ev.channel == ev.channel &&
+                    isNoteOff(off_ev)) {
+                  duration = off_ev.beats - ev.beats;
+                  break;
+                }
+              }
+              pb::core::MidiEvent pme;
+              pme.set_tick(std::llround(ev.beats * old_ppq));
+              pme.set_pitch(ev.note);
+              pme.set_duration_ticks(std::llround(duration * old_ppq));
+              pme.set_velocity(ev.velocity);
+              old_proto_events.push_back(std::move(pme));
+            }
+          }
+        }
+
         clip->midi_events.clear();
         for (const auto& ev : cmd.events()) {
           double startBeats = (double)ev.tick() / ppq;
@@ -108,6 +133,39 @@ void handleMidiCmd(const pb::commands::MidiCmd& cmd, ProjectState& state,
           note_end = std::max(4.0, clip->midi_events.back().beats + 0.1);
         }
         clip->duration_beats = note_end;
+
+        {
+          pb::history::UndoTransaction tx;
+          tx.set_label("Update MIDI Notes");
+          tx.set_timestamp_ms(currentTimestampMs());
+          auto* op = tx.add_ops()->mutable_midi_note();
+          op->set_track_index(static_cast<uint32_t>(tidx));
+          op->set_track_id(state.tracks[tidx]->track_id);
+          op->set_session_slot(sidx);
+          op->set_timeline_clip_index(cidx);
+          if (cidx >= 0 &&
+              cidx <
+                  static_cast<int>(state.tracks[tidx]->timeline_clips.size()) &&
+              state.tracks[tidx]->timeline_clips[cidx]) {
+            op->set_clip_id(state.tracks[tidx]->timeline_clips[cidx]->clip_id);
+          }
+          op->set_resolution(480);
+          for (const auto& old_ev : old_proto_events) {
+            *op->add_old_events() = old_ev;
+          }
+          const double scale_ppq = 480.0 / static_cast<double>(ppq);
+          for (const auto& new_ev : cmd.events()) {
+            auto* pme = op->add_new_events();
+            pme->set_tick(std::llround(new_ev.tick() * scale_ppq));
+            pme->set_pitch(new_ev.pitch());
+            pme->set_duration_ticks(
+                std::llround(new_ev.duration_ticks() * scale_ppq));
+            pme->set_velocity(new_ev.velocity());
+          }
+          op->set_old_duration_beats(old_dur_beats);
+          op->set_new_duration_beats(static_cast<float>(clip->duration_beats));
+          history.pushTransaction(std::move(tx));
+        }
 
         // 2. Rebuild waveform summary
         clip->waveform_summary.clear();

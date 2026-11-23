@@ -221,16 +221,6 @@ void sendPlayheadInfo(float position_sec, float bpm, bool is_playing,
                       bool is_recording, int cpu_percent,
                       const std::vector<float>* oscilloscope, int playback_mode,
                       float swing_amount, int selected_pattern_index) {
-  if (!is_recording && cpu_percent == 0 &&
-      (oscilloscope == nullptr || oscilloscope->empty()) &&
-      playback_mode == 0 && swing_amount == 0.0f &&
-      selected_pattern_index == 0) {
-    sendDEncoded([&](uint8_t* b, int cap) {
-      return d_encode_playhead_info(position_sec, bpm, is_playing, loop_enabled,
-                                    loop_start, loop_end, b, cap);
-    });
-    return;
-  }
   hibiki::pb::notifications::Notification notification;
   auto* phi = notification.mutable_playhead_info();
   phi->set_position_sec(position_sec);

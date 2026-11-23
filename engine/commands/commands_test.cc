@@ -1183,4 +1183,67 @@ TEST_F(CommandsTest, SequencerCmdUndoRedo32StepsAndClearHistory) {
   }
 }
 
+TEST_F(CommandsTest, PluginSetBypassEmitsAck) {
+  auto* t1 = hibiki::GetOrCreateTrack(state, 1);
+  ASSERT_GE(t1->LoadPlugin("builtin://eq", 0, state.sample_rate).index, 0);
+
+  std::vector<hibiki::pb::notifications::Notification> captured;
+  hibiki::g_ipc_enabled = true;
+  hibiki::setNotificationHandler([&](const uint8_t* buf, size_t size) {
+    hibiki::pb::notifications::Notification n;
+    if (n.ParseFromArray(buf, static_cast<int>(size))) {
+      captured.push_back(std::move(n));
+    }
+  });
+
+  // 1. Bypass plugin on existing track (flag=false -> bypassed)
+  {
+    hibiki::pb::commands::PluginCmd cmd;
+    cmd.set_action(hibiki::pb::commands::PluginCmd::ACTION_SET_BYPASS);
+    cmd.mutable_target()->set_track_index(1);
+    cmd.mutable_target()->set_plugin_index(0);
+    cmd.set_flag(false);
+    hibiki::handlePluginCmd(cmd, state, history);
+  }
+  EXPECT_TRUE(t1->plugin_bypass.count(0) > 0);
+  ASSERT_EQ(captured.size(), 1u);
+  ASSERT_TRUE(captured[0].has_acknowledge());
+  EXPECT_EQ(captured[0].acknowledge().command_type(), "SET_PLUGIN_BYPASS");
+  EXPECT_TRUE(captured[0].acknowledge().success());
+
+  // 2. Re-enable plugin (flag=true -> not bypassed)
+  captured.clear();
+  {
+    hibiki::pb::commands::PluginCmd cmd;
+    cmd.set_action(hibiki::pb::commands::PluginCmd::ACTION_SET_BYPASS);
+    cmd.mutable_target()->set_track_index(1);
+    cmd.mutable_target()->set_plugin_index(0);
+    cmd.set_flag(true);
+    hibiki::handlePluginCmd(cmd, state, history);
+  }
+  EXPECT_EQ(t1->plugin_bypass.count(0), 0u);
+  ASSERT_EQ(captured.size(), 1u);
+  ASSERT_TRUE(captured[0].has_acknowledge());
+  EXPECT_EQ(captured[0].acknowledge().command_type(), "SET_PLUGIN_BYPASS");
+  EXPECT_TRUE(captured[0].acknowledge().success());
+
+  // 3. Non-existent track -> ack with success=false
+  captured.clear();
+  {
+    hibiki::pb::commands::PluginCmd cmd;
+    cmd.set_action(hibiki::pb::commands::PluginCmd::ACTION_SET_BYPASS);
+    cmd.mutable_target()->set_track_index(99);
+    cmd.mutable_target()->set_plugin_index(0);
+    cmd.set_flag(false);
+    hibiki::handlePluginCmd(cmd, state, history);
+  }
+  ASSERT_EQ(captured.size(), 1u);
+  ASSERT_TRUE(captured[0].has_acknowledge());
+  EXPECT_EQ(captured[0].acknowledge().command_type(), "SET_PLUGIN_BYPASS");
+  EXPECT_FALSE(captured[0].acknowledge().success());
+
+  hibiki::setNotificationHandler(nullptr);
+  hibiki::g_ipc_enabled = false;
+}
+
 }  // namespace hibiki

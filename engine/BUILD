@@ -179,6 +179,27 @@ cc_binary(
 )
 
 cc_test(
+    name = "playback_thread_test",
+    size = "small",
+    srcs = ["playback_thread_test.cpp"],
+    linkopts = select({
+        "@platforms//os:macos": [
+            "-framework",
+            "Cocoa",
+        ],
+        "//conditions:default": [],
+    }),
+    linkstatic = True,
+    deps = [
+        ":playback_backend",
+        "//engine/ipc",
+        "//pb:commands_cc_proto",
+        "//pb:notifications_cc_proto",
+        "@googletest//:gtest_main",
+    ],
+)
+
+cc_test(
     name = "worker_daemon_test",
     size = "large",
     srcs = ["worker_daemon_test.cpp"],

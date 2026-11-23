@@ -199,6 +199,7 @@ void sendInitialConfig(const ProjectState& state) {
     config.add_remote_hosts(host);
   }
   config.set_buffer_latency_ms(state.buffer_latency_ms);
+  config.set_use_double_precision(state.use_double_precision);
   pb::notifications::Notification notif;
   *notif.mutable_config() = config;
   std::string data;

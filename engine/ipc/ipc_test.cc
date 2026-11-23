@@ -198,6 +198,40 @@ TEST_F(IpcTest, SendPlayheadInfoStopped) {
             hibiki::pb::core::TRANSPORT_STATE_STOPPED);
 }
 
+TEST_F(IpcTest, SendPlayheadInfoPatModeWhenIdle) {
+  IpcCapture cap;
+  hibiki::sendPlayheadInfo(/*position_sec=*/0.0f, /*bpm=*/120.0f,
+                           /*is_playing=*/false, /*loop_enabled=*/false,
+                           /*loop_start=*/0.0f, /*loop_end=*/0.0f,
+                           /*is_recording=*/false, /*cpu_percent=*/0,
+                           /*oscilloscope=*/nullptr, /*playback_mode=*/0,
+                           /*swing_amount=*/0.0f,
+                           /*selected_pattern_index=*/0);
+
+  hibiki::pb::notifications::Notification notif;
+  ASSERT_TRUE(cap.readNotification(notif));
+  ASSERT_TRUE(notif.has_playhead_info());
+  EXPECT_EQ(notif.playhead_info().playback_mode(),
+            hibiki::pb::core::PLAYBACK_MODE_PAT);
+}
+
+TEST_F(IpcTest, SendPlayheadInfoSongMode) {
+  IpcCapture cap;
+  hibiki::sendPlayheadInfo(/*position_sec=*/0.0f, /*bpm=*/120.0f,
+                           /*is_playing=*/false, /*loop_enabled=*/false,
+                           /*loop_start=*/0.0f, /*loop_end=*/0.0f,
+                           /*is_recording=*/false, /*cpu_percent=*/0,
+                           /*oscilloscope=*/nullptr, /*playback_mode=*/1,
+                           /*swing_amount=*/0.0f,
+                           /*selected_pattern_index=*/0);
+
+  hibiki::pb::notifications::Notification notif;
+  ASSERT_TRUE(cap.readNotification(notif));
+  ASSERT_TRUE(notif.has_playhead_info());
+  EXPECT_EQ(notif.playhead_info().playback_mode(),
+            hibiki::pb::core::PLAYBACK_MODE_SONG);
+}
+
 TEST_F(IpcTest, SendBounceFinished) {
   IpcCapture cap;
   hibiki::sendBounceFinished("/out/mix.wav", true);

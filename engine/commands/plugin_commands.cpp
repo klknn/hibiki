@@ -292,6 +292,9 @@ void handlePluginCmd(const pb::commands::PluginCmd& cmd, ProjectState& state,
         }
         LOG(INFO) << "Plugin " << pidx << " on track " << tidx
                   << (bypassed ? " bypassed" : " enabled");
+        sendAck("SET_PLUGIN_BYPASS", true);
+      } else {
+        sendAck("SET_PLUGIN_BYPASS", false);
       }
       break;
     }

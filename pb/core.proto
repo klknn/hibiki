@@ -48,6 +48,7 @@ message AutomationLane {
   uint32 param_id = 3;
   string param_name = 4;  // Cached display name from the plugin
   repeated TimelineClip clips = 5;
+  uint64 plugin_id = 6;  // Stable plugin ID (0 = legacy index lookup)
 }
 
 // Plugin parameter metadata.
@@ -71,6 +72,7 @@ message Plugin {
       8;  // Source track for sidechain (0-based, absent = none)
   bytes state = 9;
   optional DrumMachineState drum_machine_state = 10;
+  uint64 plugin_id = 11;  // Stable monotonically allocated plugin ID
 }
 
 message PadEffectState {
@@ -134,7 +136,9 @@ message TimelineClip {
   float duration_beats = 8;
   float loop_interval_beats = 9;
   optional int32 pattern_index =
-      10;  // Sequencer pattern index (0..N if pattern clip)
+      10;                  // Sequencer pattern index (0..N if pattern clip)
+  uint64 clip_id = 11;     // Stable monotonically allocated clip ID
+  uint64 pattern_id = 12;  // Stable pattern ID (0 = none/legacy)
 }
 
 // A session slot — one cell in the clip launcher grid.
@@ -189,6 +193,7 @@ message Track {
   optional float eq_high = 25;
   optional float stereo_sep = 26;
   repeated float plugin_mix = 27;
+  uint64 track_id = 28;  // Stable monotonically allocated track ID
 }
 
 // Transport state enum. Prefer enum over bool `is_playing`
@@ -216,6 +221,7 @@ message ChannelPatternData {
   repeated float step_pans = 5;
   repeated float step_shifts = 6;
   repeated MidiEvent notes = 7;
+  uint64 channel_id = 8;  // Stable channel ID alongside channel_index
 }
 
 // A Channel Rack Pattern containing step and Piano Roll data per channel.
@@ -225,6 +231,7 @@ message SequencerPattern {
   uint32 color = 3;
   int32 length_steps = 4;
   repeated ChannelPatternData channels = 5;
+  uint64 pattern_id = 6;  // Stable monotonically allocated pattern ID
 }
 
 // Channel Rack generator/sampler row metadata.
@@ -239,6 +246,7 @@ message SequencerChannel {
   float pan = 8;
   bool muted = 9;
   bool soloed = 10;
+  uint64 channel_id = 11;  // Stable monotonically allocated channel ID
 }
 
 // Full project state.
@@ -259,6 +267,8 @@ message Project {
   bool loop_enabled = 13;
   double loop_start_sec = 14;
   double loop_end_sec = 15;
+  uint64 state_revision = 16;  // Monotonic revision counter (SSOT)
+  uint64 next_entity_id = 17;  // Monotonic entity ID allocator watermark
 }
 
 // Generic entity reference — replaces per-message track_index/slot_index.
@@ -271,4 +281,6 @@ message EntityRef {
     uint32 plugin_index = 4;
     uint32 lane_index = 5;
   }
+  uint64 track_id = 6;   // Stable track ID (0 = resolve via track_index)
+  uint64 entity_id = 7;  // Stable sub-entity ID (0 = resolve via target oneof)
 }

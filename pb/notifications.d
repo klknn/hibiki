@@ -19,6 +19,76 @@ struct EntityRemoved {
   @ProtoField(1) pb.core.EntityRef ref_;
 }
 
+struct ProjectMetaDiff {
+  @ProtoField(1) ProtoOptional!(float) bpm;
+  @ProtoField(2) ProtoOptional!(pb.core.TransportState) transport_state;
+  @ProtoField(3) ProtoOptional!(pb.core.PlaybackMode) playback_mode;
+  @ProtoField(4) ProtoOptional!(float) swing_amount;
+  @ProtoField(5) ProtoOptional!(int) selected_pattern_index;
+  @ProtoField(6) ProtoOptional!(ulong) selected_pattern_id;
+  @ProtoField(7) ProtoOptional!(bool) metronome_enabled;
+  @ProtoField(8) ProtoOptional!(float) master_volume;
+  @ProtoField(9) ProtoOptional!(float) master_pitch;
+  @ProtoField(10) ProtoOptional!(bool) loop_enabled;
+  @ProtoField(11) ProtoOptional!(double) loop_start_sec;
+  @ProtoField(12) ProtoOptional!(double) loop_end_sec;
+}
+
+struct TrackDiff {
+  @ProtoField(1) ulong track_id = 0;
+  @ProtoField(2) uint track_index = 0;
+  @ProtoField(3) bool removed = false;
+  @ProtoField(4) ProtoOptional!(pb.core.Track) track;
+}
+
+struct ChannelDiff {
+  @ProtoField(1) ulong channel_id = 0;
+  @ProtoField(2) uint channel_index = 0;
+  @ProtoField(3) bool removed = false;
+  @ProtoField(4) ProtoOptional!(pb.core.SequencerChannel) channel;
+}
+
+struct PatternDiff {
+  @ProtoField(1) ulong pattern_id = 0;
+  @ProtoField(2) uint pattern_index = 0;
+  @ProtoField(3) bool removed = false;
+  @ProtoField(4) ProtoOptional!(pb.core.SequencerPattern) pattern;
+}
+
+struct ClipDiff {
+  @ProtoField(1) ulong track_id = 0;
+  @ProtoField(2) uint track_index = 0;
+  @ProtoField(3) ulong clip_id = 0;
+  @ProtoField(4) uint clip_index = 0;
+  @ProtoField(5) bool removed = false;
+  @ProtoField(6) ProtoOptional!(pb.core.TimelineClip) clip;
+}
+
+struct PluginParamDiff {
+  @ProtoField(1) ulong track_id = 0;
+  @ProtoField(2) uint track_index = 0;
+  @ProtoField(3) ulong plugin_id = 0;
+  @ProtoField(4) uint plugin_index = 0;
+  @ProtoField(5) uint param_id = 0;
+  @ProtoField(6) float value = 0.0f;
+}
+
+struct StateDiff {
+  @ProtoField(1) ProtoOptional!(ProjectMetaDiff) project_meta;
+  @ProtoField(2) TrackDiff[] track_diffs;
+  @ProtoField(3) ChannelDiff[] channel_diffs;
+  @ProtoField(4) PatternDiff[] pattern_diffs;
+  @ProtoField(5) ClipDiff[] clip_diffs;
+  @ProtoField(6) PluginParamDiff[] plugin_param_diffs;
+}
+
+struct StateSync {
+  @ProtoField(1) ulong revision = 0;
+  @ProtoField(2) bool is_full_snapshot = false;
+  @ProtoField(3) ProtoOptional!(pb.core.Project) full_snapshot;
+  @ProtoField(4) ProtoOptional!(StateDiff) diff;
+}
+
 struct PlayheadInfo {
   @ProtoField(1) float position_sec = 0.0f;
   @ProtoField(2) float bpm = 0.0f;
@@ -33,6 +103,7 @@ struct PlayheadInfo {
     .PLAYBACK_MODE_UNSPECIFIED;
   @ProtoField(10) float swing_amount = 0.0f;
   @ProtoField(11) int selected_pattern_index = 0;
+  @ProtoField(12) ulong state_revision = 0;
 }
 
 struct PluginListResponse {
@@ -269,6 +340,7 @@ struct Notification {
   @ProtoField(30, true, "response") ProtoOptional!(ProjectInfo) project_info;
   @ProtoField(32, true, "response") ProtoOptional!(DrumPadNotification) drum_pad;
   @ProtoField(33, true, "response") ProtoOptional!(SequencerSync) sequencer_sync;
+  @ProtoField(34, true, "response") ProtoOptional!(StateSync) state_sync;
 }
 
 struct SequencerSync {
@@ -278,6 +350,7 @@ struct SequencerSync {
   @ProtoField(3) int selected_pattern_index = 0;
   @ProtoField(4) pb.core.SequencerChannel[] channels;
   @ProtoField(5) pb.core.SequencerPattern[] patterns;
+  @ProtoField(6) ulong state_revision = 0;
 }
 
 struct DrumPadNotification {

@@ -127,5 +127,72 @@ TEST(BuiltinEqTest, NameAndPath) {
   EXPECT_FALSE(eq.isInstrument());
 }
 
+TEST(BuiltinEqTest, DynamicEqReducesLoudBandAndPassesQuietBand) {
+  constexpr double kSr = 44100.0;
+  constexpr int N = 4096;
+  BuiltinEq eq;
+  eq.load("", 0, kSr);
+
+  // Band 4: Bell at 6500 Hz, static gain 0 dB, Q=2.0, DynThresh=-24 dB,
+  // DynRange=-12 dB (downward cut)
+  constexpr int b = 4;
+  eq.setParameterValue(b, 1.0);  // BELL
+  eq.setParameterValue(b + BuiltinEq::kNumBands,
+                       BuiltinEq::freqToNorm(6500.0f));
+  eq.setParameterValue(b + BuiltinEq::kNumBands * 2, 0.5);  // 0 dB static
+  eq.setParameterValue(b + BuiltinEq::kNumBands * 3, BuiltinEq::qToNorm(2.0f));
+  eq.setParameterValue(BuiltinEq::kDynThreshOffset + b,
+                       BuiltinEq::dynThresholdDbToNorm(-24.0f));
+  eq.setParameterValue(BuiltinEq::kDynRangeOffset + b,
+                       BuiltinEq::dynRangeDbToNorm(-12.0f));
+
+  auto run_amp = [&](float amp) {
+    std::vector<float> outL(N), outR(N);
+    for (int i = 0; i < N; ++i) {
+      outL[i] = outR[i] = amp * std::sin(2.0f * std::numbers::pi_v<float> *
+                                         6500.0f * i / static_cast<float>(kSr));
+    }
+    float* outs[2] = {outL.data(), outR.data()};
+    std::vector<MidiNoteEvent> events;
+    eq.process(outs, outs, N, MakeContext(kSr), events);
+    double sum = 0.0;
+    for (int i = N / 2; i < N; ++i) sum += outL[i] * outL[i];
+    return static_cast<float>(std::sqrt(sum / (N / 2)));
+  };
+
+  // Quiet signal (-40 dBFS, amp=0.01): below -24 dB threshold -> near unity
+  float quiet_rms = run_amp(0.01f);
+  float quiet_ratio = quiet_rms / (0.01f * 0.7071f);
+  EXPECT_NEAR(quiet_ratio, 1.0f, 0.12f);
+
+  // Loud signal (-6 dBFS, amp=0.5): well above -24 dB threshold -> cut by > 6
+  // dB
+  float loud_rms = run_amp(0.5f);
+  float loud_ratio = loud_rms / (0.5f * 0.7071f);
+  EXPECT_LT(loud_ratio, 0.55f) << "Dynamic EQ must attenuate loud 6.5 kHz band";
+}
+
+TEST(BuiltinEqTest, DeEsserPresetAttenuatesLoudSibilance) {
+  constexpr double kSr = 44100.0;
+  constexpr int N = 4096;
+  BuiltinEq eq;
+  eq.load("", 0, kSr);
+  eq.loadDeEsserPreset();
+
+  std::vector<float> outL(N), outR(N);
+  for (int i = 0; i < N; ++i) {
+    outL[i] = outR[i] = 0.5f * std::sin(2.0f * std::numbers::pi_v<float> *
+                                        6500.0f * i / static_cast<float>(kSr));
+  }
+  float* outs[2] = {outL.data(), outR.data()};
+  std::vector<MidiNoteEvent> events;
+  eq.process(outs, outs, N, MakeContext(kSr), events);
+
+  double sum = 0.0;
+  for (int i = N / 2; i < N; ++i) sum += outL[i] * outL[i];
+  float rms = static_cast<float>(std::sqrt(sum / (N / 2)));
+  EXPECT_LT(rms / (0.5f * 0.7071f), 0.6f);
+}
+
 }  // namespace
 }  // namespace hibiki

@@ -37,8 +37,12 @@ class BuiltinEq : public IPlugin {
  public:
   static constexpr int kNumBands = 8;
   static constexpr int kParamsPerBand = 4;  // type, freq, gain, q
+  static constexpr int kEnableParamId = kNumBands * kParamsPerBand;  // 32
+  static constexpr int kDynThreshOffset = kEnableParamId + 1;        // 33..40
+  static constexpr int kDynRangeOffset =
+      kDynThreshOffset + kNumBands;  // 41..48
   static constexpr int kTotalParams =
-      kNumBands * kParamsPerBand + 1;  // +1 for enable
+      kDynRangeOffset + kNumBands;  // 49 (backward-compatible 0..32)
   static constexpr int kSpectrumBins = 64;
   static constexpr const char* kPath = "builtin://eq";
   static constexpr const char* kName = "EQ Eight";
@@ -81,6 +85,15 @@ class BuiltinEq : public IPlugin {
   static double freqToNorm(float freq);
   static float normToQ(double norm);
   static double qToNorm(float q);
+  static double dynThresholdDbToNorm(float db) {
+    return static_cast<double>((db + 60.0f) / 60.0f);
+  }
+  static double dynRangeDbToNorm(float db) {
+    return static_cast<double>((db + 24.0f) / 48.0f);
+  }
+
+  // Factory preset: vocal De-Esser using Dynamic EQ around 6.5 kHz.
+  void loadDeEsserPreset();
 
  private:
   struct Impl;

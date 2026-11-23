@@ -305,6 +305,26 @@ cc_library(
     ],
 )
 
+d_library(
+    name = "builtin_gator_d",
+    srcs = ["builtin_gator.d"],
+    betterc = True,
+    deps = [
+        "//engine/core:biquad_filter_d",
+        "//engine/core:math_d",
+    ],
+)
+
+cc_library(
+    name = "builtin_gator",
+    srcs = ["builtin_gator.cpp"],
+    hdrs = ["builtin_gator.hpp"],
+    deps = [
+        ":builtin_gator_d",
+        "//engine/plugin:iplugin",
+    ],
+)
+
 cc_library(
     name = "registry",
     srcs = ["registry.cpp"],
@@ -319,6 +339,7 @@ cc_library(
         ":builtin_envelope_shaper",
         ":builtin_eq",
         ":builtin_flare",
+        ":builtin_gator",
         ":builtin_hott",
         ":builtin_limiter",
         ":builtin_maxim",
@@ -343,6 +364,7 @@ cc_library(
         ":builtin_envelope_shaper",
         ":builtin_eq",
         ":builtin_flare",
+        ":builtin_gator",
         ":builtin_hott",
         ":builtin_limiter",
         ":builtin_maxim",
@@ -520,6 +542,16 @@ cc_test(
     ],
 )
 
+cc_test(
+    name = "builtin_gator_test",
+    srcs = ["builtin_gator_test.cpp"],
+    linkstatic = True,
+    deps = [
+        ":builtin_gator",
+        "@googletest//:gtest_main",
+    ],
+)
+
 d_test(
     name = "effects_d_test",
     srcs = ["effects_d_test.d"],
@@ -532,6 +564,7 @@ d_test(
         ":builtin_envelope_shaper_d",
         ":builtin_eq_d",
         ":builtin_flare_d",
+        ":builtin_gator_d",
         ":builtin_hott_d",
         ":builtin_limiter_d",
         ":builtin_maxim_d",

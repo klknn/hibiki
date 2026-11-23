@@ -82,6 +82,8 @@ immutable BrowserEntry[] DEFAULT_BROWSER_ENTRIES = [
       "builtin://eq", false),
   BrowserEntry(BrowserCategory.PLUGINS, "Effects", "FX: Compressor",
       "builtin://compressor", false),
+  BrowserEntry(BrowserCategory.PLUGINS, "Effects",
+      "FX: Gator (Gate/Expander)", "builtin://gator", false),
   BrowserEntry(BrowserCategory.PLUGINS, "Effects", "FX: Fruity Limiter",
       "builtin://limiter", false),
   BrowserEntry(BrowserCategory.PLUGINS, "Effects", "FX: HOTT Multiband",

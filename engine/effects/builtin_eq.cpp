@@ -95,9 +95,17 @@ bool BuiltinEq::getParameterInfo(int index, VstParamInfo& info) const {
     int b = index - kNumBands * 3;
     info.name = "Band " + std::to_string(b + 1) + " Q";
     info.defaultValue = qToNorm(0.707);
-  } else {
+  } else if (index == kEnableParamId) {
     info.name = "Enable";
     info.defaultValue = 1.0;
+  } else if (index < kDynRangeOffset) {
+    int b = index - kDynThreshOffset;
+    info.name = "Band " + std::to_string(b + 1) + " Dyn Thresh";
+    info.defaultValue = 1.0;  // 0 dB
+  } else {
+    int b = index - kDynRangeOffset;
+    info.name = "Band " + std::to_string(b + 1) + " Dyn Range";
+    info.defaultValue = 0.5;  // 0 dB (static)
   }
   return true;
 }
@@ -157,6 +165,19 @@ void BuiltinEq::maybeUpdateSpectrum() {
   spectrum_analyzer_.computeSpectrum(input_ring_, spectrum_input_db_);
   spectrum_analyzer_.computeSpectrum(output_ring_, spectrum_output_db_);
   spectrum_sample_count_ = 0;
+}
+
+void BuiltinEq::loadDeEsserPreset() {
+  reset();
+  // Band 6 (index 5): Bell at 6.5 kHz, Q=2.5, static 0 dB, DynThresh -24 dB,
+  // DynRange -12 dB (downward sibilance attenuation).
+  constexpr int b = 5;
+  setParameterValue(b, 1.0);  // BELL
+  setParameterValue(b + kNumBands, freqToNorm(6500.0f));
+  setParameterValue(b + kNumBands * 2, 0.5);  // 0 dB static
+  setParameterValue(b + kNumBands * 3, qToNorm(2.5f));
+  setParameterValue(kDynThreshOffset + b, dynThresholdDbToNorm(-24.0f));
+  setParameterValue(kDynRangeOffset + b, dynRangeDbToNorm(-12.0f));
 }
 
 }  // namespace hibiki

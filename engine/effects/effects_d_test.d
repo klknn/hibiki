@@ -9,6 +9,7 @@ import engine.effects.builtin_delay;
 import engine.effects.builtin_envelope_shaper;
 import engine.effects.builtin_eq;
 import engine.effects.builtin_flare;
+import engine.effects.builtin_gator;
 import engine.effects.builtin_hott;
 import engine.effects.builtin_limiter;
 import engine.effects.builtin_maxim;
@@ -248,4 +249,15 @@ import engine.effects.builtin_vocodey;
       64, 44100.0, 120.0, null, null);
   assert(vf_out_l[63] > 0.1f);
   d_velofilter_destroy(vf);
+
+  // 16. Gator
+  auto gator = d_gator_create();
+  assert(gator !is null);
+  d_gator_set_parameter(gator, GatorParamId.PARAM_LOOKAHEAD, 0.5); // 5ms
+  assert(d_gator_get_latency_samples(gator, 48000.0) == 240);
+  float[64] gt_in = 0.5f;
+  float[64] gt_out_l, gt_out_r;
+  d_gator_process(gator, gt_in.ptr, gt_in.ptr, gt_out_l.ptr, gt_out_r.ptr,
+      64, 48000.0, null, null);
+  d_gator_destroy(gator);
 }

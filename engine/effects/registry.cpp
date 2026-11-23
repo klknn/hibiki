@@ -9,6 +9,7 @@
 #include "engine/effects/builtin_envelope_shaper.hpp"
 #include "engine/effects/builtin_eq.hpp"
 #include "engine/effects/builtin_flare.hpp"
+#include "engine/effects/builtin_gator.hpp"
 #include "engine/effects/builtin_hott.hpp"
 #include "engine/effects/builtin_limiter.hpp"
 #include "engine/effects/builtin_maxim.hpp"
@@ -53,6 +54,8 @@ std::unique_ptr<IPlugin> createBuiltinEffect(const std::string& path) {
     return std::make_unique<BuiltinFlare>();
   } else if (path == BuiltinVeloFilter::kPath) {
     return std::make_unique<BuiltinVeloFilter>();
+  } else if (path == BuiltinGator::kPath) {
+    return std::make_unique<BuiltinGator>();
   } else if (path.rfind(BuiltinConvolver::kPath, 0) == 0) {
     return std::make_unique<BuiltinConvolver>();
   }

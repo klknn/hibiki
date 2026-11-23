@@ -56,7 +56,7 @@ void handleModulationCmd(const pb::commands::ModulationCmd& cmd,
       }
       mod.syncConfigToRt();
       state.global_modulators.push_back(std::move(mod));
-      state.bumpRevision();
+      commitFullStateSync(state);
       sendAck("ADD_GLOBAL_MODULATOR", true);
       return;
     }
@@ -71,7 +71,7 @@ void handleModulationCmd(const pb::commands::ModulationCmd& cmd,
         return;
       }
       state.global_modulators.erase(it);
-      state.bumpRevision();
+      commitFullStateSync(state);
       sendAck("REMOVE_GLOBAL_MODULATOR", true);
       return;
     }
@@ -90,13 +90,19 @@ void handleModulationCmd(const pb::commands::ModulationCmd& cmd,
       GlobalModulator updated =
           BuildGlobalModulatorFromProto(state, cmd.global_modulator());
       updated.modifier_id = it->modifier_id;
+      if (updated.name.empty()) {
+        updated.name = it->name;
+      }
+      if (cmd.global_modulator().destinations_size() == 0) {
+        updated.destinations = it->destinations;
+      }
       // Preserve runtime phase/envelope continuity if type unchanged
       if (updated.type == it->type) {
         updated.rt_state = it->rt_state;
       }
       updated.syncConfigToRt();
       *it = std::move(updated);
-      state.bumpRevision();
+      commitFullStateSync(state);
       sendAck("CONFIGURE_GLOBAL_MODULATOR", true);
       return;
     }
@@ -124,7 +130,7 @@ void handleModulationCmd(const pb::commands::ModulationCmd& cmd,
       d.param_name = dp.param_name();
       it->destinations.push_back(std::move(d));
       it->syncConfigToRt();
-      state.bumpRevision();
+      commitFullStateSync(state);
       sendAck("ADD_MODULATION_DESTINATION", true);
       return;
     }
@@ -142,7 +148,7 @@ void handleModulationCmd(const pb::commands::ModulationCmd& cmd,
       }
       it->destinations.erase(it->destinations.begin() + didx);
       it->syncConfigToRt();
-      state.bumpRevision();
+      commitFullStateSync(state);
       sendAck("REMOVE_MODULATION_DESTINATION", true);
       return;
     }
@@ -155,9 +161,10 @@ void handleModulationCmd(const pb::commands::ModulationCmd& cmd,
   int slot = cmd.slot_index();
 
   std::lock_guard<std::mutex> lock(state.tracks_mutex);
-  if (!state.tracks.count(tidx)) return;
+  if (!state.tracks.count(tidx) || !state.tracks[tidx]) return;
   auto& track = state.tracks[tidx];
-  if (pidx < 0 || pidx >= (int)track->plugins.size()) return;
+  if (pidx < 0 || pidx >= (int)track->plugins.size() || !track->plugins[pidx])
+    return;
   if (slot < 0 || slot >= Modulator::kMaxSlots) return;
 
   auto& pmod = track->modulations[pidx];

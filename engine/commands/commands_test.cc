@@ -2649,4 +2649,181 @@ TEST_F(CommandsTest, ExportStemsCommand) {
   EXPECT_TRUE(std::filesystem::exists(out_dir + "/master.wav"));
 }
 
+// ─── Modulation commands (Phase 5/6 coverage & bug-fix tests) ───────
+
+TEST_F(CommandsTest, ModulationCmdPerPluginLifecycle) {
+  auto* tr = hibiki::GetOrCreateTrack(state, 1);
+  auto mock = std::make_unique<hibiki::MockPlugin>();
+  auto* mock_ptr = mock.get();
+  mock_ptr->setParameterValue(0, 0.4);
+  tr->plugins.push_back(std::move(mock));
+  tr->plugin_ids.push_back(state.allocEntityId());
+
+  // 1. ACTION_ADD on slot 0 with out-of-range depth/waveform (must clamp)
+  {
+    hibiki::pb::commands::ModulationCmd cmd;
+    cmd.set_action(hibiki::pb::commands::ModulationCmd::ACTION_ADD);
+    cmd.mutable_target()->set_track_index(1);
+    cmd.mutable_target()->set_plugin_index(0);
+    cmd.set_slot_index(0);
+    cmd.set_waveform(99);
+    cmd.set_rate_hz(2.5f);
+    cmd.set_depth(2.0f);
+    cmd.set_sync_to_tempo(true);
+    hibiki::handleModulationCmd(cmd, state);
+  }
+  ASSERT_EQ(tr->modulations.count(0), 1u);
+  const auto& m0 = tr->modulations[0].slots[0];
+  EXPECT_EQ(m0.waveform, hibiki::Modulator::Waveform::RANDOM_SMOOTH);
+  EXPECT_FLOAT_EQ(m0.rate_hz, 2.5f);
+  EXPECT_FLOAT_EQ(m0.depth, 1.0f);
+  EXPECT_TRUE(m0.sync_to_tempo);
+
+  // 2. ACTION_CONFIGURE updates rate/depth/waveform/sync
+  {
+    hibiki::pb::commands::ModulationCmd cmd;
+    cmd.set_action(hibiki::pb::commands::ModulationCmd::ACTION_CONFIGURE);
+    cmd.mutable_target()->set_track_index(1);
+    cmd.mutable_target()->set_plugin_index(0);
+    cmd.set_slot_index(0);
+    cmd.set_waveform(static_cast<int>(hibiki::Modulator::Waveform::SAW));
+    cmd.set_rate_hz(4.0f);
+    cmd.set_depth(-0.5f);
+    cmd.set_sync_to_tempo(false);
+    hibiki::handleModulationCmd(cmd, state);
+  }
+  EXPECT_EQ(tr->modulations[0].slots[0].waveform,
+            hibiki::Modulator::Waveform::SAW);
+  EXPECT_FLOAT_EQ(tr->modulations[0].slots[0].rate_hz, 4.0f);
+  EXPECT_FLOAT_EQ(tr->modulations[0].slots[0].depth, -0.5f);
+  EXPECT_FALSE(tr->modulations[0].slots[0].sync_to_tempo);
+
+  // 3. ACTION_ASSIGN binds param 0, captures base value 0.4, looks up name
+  {
+    hibiki::pb::commands::ModulationCmd cmd;
+    cmd.set_action(hibiki::pb::commands::ModulationCmd::ACTION_ASSIGN);
+    cmd.mutable_target()->set_track_index(1);
+    cmd.mutable_target()->set_plugin_index(0);
+    cmd.set_slot_index(0);
+    cmd.set_target_param_id(0);
+    hibiki::handleModulationCmd(cmd, state);
+  }
+  EXPECT_TRUE(tr->modulations[0].slots[0].assigned);
+  EXPECT_EQ(tr->modulations[0].slots[0].param_id, 0u);
+  EXPECT_FALSE(tr->modulations[0].slots[0].param_name.empty());
+
+  // Simulate modulation altering live parameter value, then ACTION_REMOVE
+  // should restore base parameter value (0.4) and clear the slot.
+  mock_ptr->setParameterValue(0, 0.9);
+  {
+    hibiki::pb::commands::ModulationCmd cmd;
+    cmd.set_action(hibiki::pb::commands::ModulationCmd::ACTION_REMOVE);
+    cmd.mutable_target()->set_track_index(1);
+    cmd.mutable_target()->set_plugin_index(0);
+    cmd.set_slot_index(0);
+    hibiki::handleModulationCmd(cmd, state);
+  }
+  EXPECT_FALSE(tr->modulations[0].slots[0].assigned);
+  EXPECT_DOUBLE_EQ(mock_ptr->getParameterValue(0), 0.4);
+
+  // 4. Null plugin slot safety in ACTION_ASSIGN (must not crash)
+  tr->plugins.push_back(nullptr);
+  {
+    hibiki::pb::commands::ModulationCmd cmd;
+    cmd.set_action(hibiki::pb::commands::ModulationCmd::ACTION_ASSIGN);
+    cmd.mutable_target()->set_track_index(1);
+    cmd.mutable_target()->set_plugin_index(1);
+    cmd.set_slot_index(0);
+    cmd.set_target_param_id(0);
+    hibiki::handleModulationCmd(cmd, state);
+  }
+}
+
+TEST_F(CommandsTest, ModulationCmdGlobalLifecycleAndConfigurePreservesFields) {
+  // 1. ACTION_ADD_GLOBAL
+  {
+    hibiki::pb::commands::ModulationCmd cmd;
+    cmd.set_action(hibiki::pb::commands::ModulationCmd::ACTION_ADD_GLOBAL);
+    auto* gm = cmd.mutable_global_modulator();
+    gm->set_type(hibiki::pb::core::MOD_TYPE_LFO);
+    gm->set_enabled(true);
+    gm->set_rate_hz(3.0f);
+    hibiki::handleModulationCmd(cmd, state);
+  }
+  ASSERT_EQ(state.global_modulators.size(), 1u);
+  const uint64_t mid = state.global_modulators[0].modifier_id;
+  EXPECT_GT(mid, 0u);
+  EXPECT_EQ(state.global_modulators[0].name, "Modifier 1");
+
+  // 2. ACTION_ADD_DESTINATION (clamps depth)
+  {
+    hibiki::pb::commands::ModulationCmd cmd;
+    cmd.set_action(hibiki::pb::commands::ModulationCmd::ACTION_ADD_DESTINATION);
+    cmd.set_modifier_id(mid);
+    auto* dst = cmd.mutable_destination();
+    dst->set_track_index(1);
+    dst->set_plugin_index(0);
+    dst->set_param_id(4);
+    dst->set_depth(1.75f);
+    dst->set_bipolar(true);
+    dst->set_param_name("Cutoff");
+    hibiki::handleModulationCmd(cmd, state);
+  }
+  ASSERT_EQ(state.global_modulators[0].destinations.size(), 1u);
+  EXPECT_FLOAT_EQ(state.global_modulators[0].destinations[0].depth, 1.0f);
+
+  // 3. ACTION_CONFIGURE_GLOBAL updating rate without resending name/dests
+  //    must preserve existing name and destinations!
+  {
+    hibiki::pb::commands::ModulationCmd cmd;
+    cmd.set_action(
+        hibiki::pb::commands::ModulationCmd::ACTION_CONFIGURE_GLOBAL);
+    cmd.set_modifier_id(mid);
+    auto* gm = cmd.mutable_global_modulator();
+    gm->set_type(hibiki::pb::core::MOD_TYPE_LFO);
+    gm->set_enabled(true);
+    gm->set_rate_hz(6.0f);
+    hibiki::handleModulationCmd(cmd, state);
+  }
+  EXPECT_FLOAT_EQ(state.global_modulators[0].rate_hz, 6.0f);
+  EXPECT_EQ(state.global_modulators[0].name, "Modifier 1");
+  ASSERT_EQ(state.global_modulators[0].destinations.size(), 1u);
+
+  // 4. ACTION_REMOVE_DESTINATION (out-of-range is rejected, valid succeeds)
+  {
+    hibiki::pb::commands::ModulationCmd cmd;
+    cmd.set_action(
+        hibiki::pb::commands::ModulationCmd::ACTION_REMOVE_DESTINATION);
+    cmd.set_modifier_id(mid);
+    cmd.set_destination_index(99);
+    hibiki::handleModulationCmd(cmd, state);
+  }
+  EXPECT_EQ(state.global_modulators[0].destinations.size(), 1u);
+  {
+    hibiki::pb::commands::ModulationCmd cmd;
+    cmd.set_action(
+        hibiki::pb::commands::ModulationCmd::ACTION_REMOVE_DESTINATION);
+    cmd.set_modifier_id(mid);
+    cmd.set_destination_index(0);
+    hibiki::handleModulationCmd(cmd, state);
+  }
+  EXPECT_TRUE(state.global_modulators[0].destinations.empty());
+
+  // 5. ACTION_REMOVE_GLOBAL (missing id is no-op, valid removes)
+  {
+    hibiki::pb::commands::ModulationCmd cmd;
+    cmd.set_action(hibiki::pb::commands::ModulationCmd::ACTION_REMOVE_GLOBAL);
+    cmd.set_modifier_id(999999);
+    hibiki::handleModulationCmd(cmd, state);
+  }
+  EXPECT_EQ(state.global_modulators.size(), 1u);
+  {
+    hibiki::pb::commands::ModulationCmd cmd;
+    cmd.set_action(hibiki::pb::commands::ModulationCmd::ACTION_REMOVE_GLOBAL);
+    cmd.set_modifier_id(mid);
+    hibiki::handleModulationCmd(cmd, state);
+  }
+  EXPECT_TRUE(state.global_modulators.empty());
+}
+
 }  // namespace hibiki

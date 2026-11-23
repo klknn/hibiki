@@ -92,7 +92,7 @@ bool PluginProxy::spawnLocalWorker() {
 
 bool PluginProxy::isWorkerAlive() const {
   if (is_remote_) return channel_ != nullptr;
-  if (!worker_handle_) return false;
+  if (!worker_handle_) return channel_ != nullptr;
   DWORD exitCode;
   if (!GetExitCodeProcess(worker_handle_, &exitCode)) return false;
   return exitCode == STILL_ACTIVE;

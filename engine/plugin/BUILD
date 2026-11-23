@@ -47,6 +47,18 @@ cc_library(
     ],
 )
 
+cc_test(
+    name = "plugin_proxy_test",
+    srcs = ["plugin_proxy_test.cpp"],
+    linkstatic = True,
+    deps = [
+        ":plugin_proxy",
+        "//engine/ipc:worker_channel",
+        "//pb:plugin_worker_cc_proto",
+        "@googletest//:gtest_main",
+    ],
+)
+
 cc_library(
     name = "mock_plugin",
     testonly = True,

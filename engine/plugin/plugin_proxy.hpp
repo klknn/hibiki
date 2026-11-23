@@ -25,6 +25,9 @@ class PluginProxy : public IPlugin {
   // Create a proxy for remote mode (TCP to host:port).
   PluginProxy(const std::string& remote_host, int remote_port);
 
+  // Create a proxy over an existing WorkerChannel (for testing).
+  PluginProxy(std::unique_ptr<WorkerChannel> channel, bool is_remote);
+
   ~PluginProxy() override;
 
   bool load(const std::string& path, int plugin_index = 0,

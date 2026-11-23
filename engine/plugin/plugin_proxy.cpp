@@ -32,6 +32,8 @@ int hbk_worker_encode_process(int numSamples, bool hasInputs, double sampleRate,
                               double projectTimeMusic,
                               const HbkWorkerMidiEvent* events, int numEvents,
                               const uint8_t* inputAudio, int inputAudioLen,
+                              const float* sidechainL, const float* sidechainR,
+                              int sidechainLen, bool hasSidechain,
                               uint8_t* outBuf, int cap);
 int hbk_worker_encode_set_param(uint32_t paramId, double value, uint8_t* outBuf,
                                 int cap);
@@ -114,6 +116,10 @@ PluginProxy::PluginProxy() : is_remote_(false) {}
 // Remote mode
 PluginProxy::PluginProxy(const std::string& remote_host, int remote_port)
     : is_remote_(true), remote_host_(remote_host), remote_port_(remote_port) {}
+
+// Injected channel (testing)
+PluginProxy::PluginProxy(std::unique_ptr<WorkerChannel> channel, bool is_remote)
+    : channel_(std::move(channel)), is_remote_(is_remote) {}
 
 PluginProxy::~PluginProxy() {
   if (channel_) {
@@ -203,7 +209,7 @@ bool PluginProxy::load(const std::string& path, int plugin_index,
 void PluginProxy::process(float** inputs, float** outputs, int num_samples,
                           const HostProcessContext& context,
                           const std::vector<MidiNoteEvent>& events,
-                          float** /*sidechain*/) {
+                          float** sidechain) {
   if (!channel_ || !isWorkerAlive()) return;
 
   std::vector<HbkWorkerMidiEvent> midi_buf;
@@ -237,6 +243,12 @@ void PluginProxy::process(float** inputs, float** outputs, int num_samples,
     }
   }
 
+  const bool has_sidechain =
+      sidechain != nullptr &&
+      (sidechain[0] != nullptr || sidechain[1] != nullptr) && num_samples > 0;
+  const float* sc_l = has_sidechain ? sidechain[0] : nullptr;
+  const float* sc_r = has_sidechain ? sidechain[1] : nullptr;
+
   std::string resp_data;
   if (!sendEncodedRequest(
           channel_.get(),
@@ -249,7 +261,8 @@ void PluginProxy::process(float** inputs, float** outputs, int num_samples,
                 midi_buf.empty() ? nullptr : midi_buf.data(),
                 static_cast<int>(midi_buf.size()),
                 audio_bytes.empty() ? nullptr : audio_bytes.data(),
-                static_cast<int>(audio_bytes.size()), b, cap);
+                static_cast<int>(audio_bytes.size()), sc_l, sc_r,
+                has_sidechain ? num_samples : 0, has_sidechain, b, cap);
           },
           resp_data)) {
     return;

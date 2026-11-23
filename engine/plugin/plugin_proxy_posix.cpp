@@ -84,7 +84,7 @@ bool PluginProxy::spawnLocalWorker() {
 
 bool PluginProxy::isWorkerAlive() const {
   if (is_remote_) return channel_ != nullptr;
-  if (worker_pid_ <= 0) return false;
+  if (worker_pid_ <= 0) return channel_ != nullptr;
   int status;
   int result = waitpid(worker_pid_, &status, WNOHANG);
   return result == 0;

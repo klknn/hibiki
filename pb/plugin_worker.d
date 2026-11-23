@@ -22,6 +22,9 @@ struct ProcessAudio {
   @ProtoField(8) double project_time_music = 0.0;
   @ProtoField(9) bool has_inputs = false;
   @ProtoField(10) ubyte[] input_audio;
+  @ProtoField(11) float[] sidechain_l;
+  @ProtoField(12) float[] sidechain_r;
+  @ProtoField(13) bool has_sidechain = false;
 }
 
 struct MidiEvent {

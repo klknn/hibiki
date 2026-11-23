@@ -93,7 +93,9 @@ int hbk_worker_encode_process(int numSamples, bool hasInputs, double sampleRate,
     double tempo, int timeSigNum, int timeSigDenom,
     long continuousTimeSamples,
     double projectTimeMusic, const(HbkWorkerMidiEvent)* events, int numEvents,
-    const(ubyte)* inputAudio, int inputAudioLen, ubyte* outBuf, int cap) {
+    const(ubyte)* inputAudio,
+    int inputAudioLen, const(float)* sidechainL, const(float)* sidechainR,
+    int sidechainLen, bool hasSidechain, ubyte* outBuf, int cap) {
   WorkerRequest req;
   ProcessAudio cmd;
   cmd.num_samples = numSamples;
@@ -106,6 +108,15 @@ int hbk_worker_encode_process(int numSamples, bool hasInputs, double sampleRate,
   cmd.project_time_music = projectTimeMusic;
   if (inputAudio !is null && inputAudioLen > 0) {
     cmd.input_audio = cast(ubyte[])inputAudio[0 .. inputAudioLen];
+  }
+  cmd.has_sidechain = hasSidechain;
+  if (hasSidechain && sidechainLen > 0) {
+    if (sidechainL !is null) {
+      cmd.sidechain_l = cast(float[])sidechainL[0 .. sidechainLen];
+    }
+    if (sidechainR !is null) {
+      cmd.sidechain_r = cast(float[])sidechainR[0 .. sidechainLen];
+    }
   }
 
   MidiEvent[64] stackEvents;
@@ -364,11 +375,15 @@ unittest {
     HbkWorkerMidiEvent(120, 0, 60, 0.0f, false),
   ];
   ubyte[8] audio = [1, 2, 3, 4, 5, 6, 7, 8];
+  float[4] scL = [0.25f, -0.5f, 0.75f, -1.0f];
+  float[4] scR = [-0.1f, 0.2f, -0.3f, 0.4f];
   int tooSmall = hbk_worker_encode_process(512, true, 44100.0, 128.0, 4, 4,
-      1024, 2.5, evs.ptr, 2, audio.ptr, cast(int)audio.length, buf.ptr, 4);
+      1024, 2.5, evs.ptr, 2, audio.ptr, cast(int)audio.length, scL.ptr,
+      scR.ptr, cast(int)scL.length, true, buf.ptr, 4);
   assert(tooSmall < 0);
   n = hbk_worker_encode_process(512, true, 44100.0, 128.0, 4, 4, 1024, 2.5,
-      evs.ptr, 2, audio.ptr, cast(int)audio.length, buf.ptr, cast(int)buf.length);
+      evs.ptr, 2, audio.ptr, cast(int)audio.length, scL.ptr, scR.ptr,
+      cast(int)scL.length, true, buf.ptr, cast(int)buf.length);
   assert(n == -tooSmall);
   WorkerRequest procReq;
   assert(decodeProto(buf[0 .. n], procReq));
@@ -376,6 +391,9 @@ unittest {
   assert(procReq.process.value.midi_events.length == 2);
   assert(procReq.process.value.midi_events[0].pitch == 60);
   assert(procReq.process.value.input_audio == audio[]);
+  assert(procReq.process.value.has_sidechain);
+  assert(procReq.process.value.sidechain_l == scL[]);
+  assert(procReq.process.value.sidechain_r == scR[]);
 
   // 3. Encode/decode WorkerResponse variants
   WorkerResponse resp;

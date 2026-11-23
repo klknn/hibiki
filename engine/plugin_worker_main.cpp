@@ -123,8 +123,24 @@ int main(int argc, char** argv) {
         float* inputs[] = {inL, inR};
         float* outputs[] = {outL, outR};
 
+        std::vector<float> sc_l;
+        std::vector<float> sc_r;
+        float* sc_ptrs[2] = {nullptr, nullptr};
+        float** sc_ptr = nullptr;
+        if (cmd.has_sidechain() && num_samples > 0) {
+          sc_l.assign(static_cast<size_t>(num_samples), 0.0f);
+          sc_r.assign(static_cast<size_t>(num_samples), 0.0f);
+          int n_l = std::min(num_samples, cmd.sidechain_l_size());
+          int n_r = std::min(num_samples, cmd.sidechain_r_size());
+          for (int i = 0; i < n_l; ++i) sc_l[i] = cmd.sidechain_l(i);
+          for (int i = 0; i < n_r; ++i) sc_r[i] = cmd.sidechain_r(i);
+          sc_ptrs[0] = sc_l.data();
+          sc_ptrs[1] = sc_r.data();
+          sc_ptr = sc_ptrs;
+        }
+
         plugin->process(cmd.has_inputs() ? inputs : nullptr, outputs,
-                        num_samples, ctx, events);
+                        num_samples, ctx, events, sc_ptr);
 
         resp.mutable_process_done()->set_latency_samples(
             plugin->getLatencySamples());

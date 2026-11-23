@@ -38,6 +38,12 @@ message ProcessAudio {
   // Inline audio for remote mode (interleaved float32, little-endian).
   // Empty when using shared memory (local mode).
   bytes input_audio = 10;
+
+  // Optional stereo sidechain audio buffers (length == num_samples when
+  // has_sidechain is true).
+  repeated float sidechain_l = 11;
+  repeated float sidechain_r = 12;
+  bool has_sidechain = 13;
 }
 
 message MidiEvent {

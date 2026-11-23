@@ -238,6 +238,12 @@ class Track {
     int source_track_index = -1;  // -1 = disabled
   };
   std::map<int, SidechainRoute> plugin_sidechain;  // key = plugin_index
+  // MIDI-to-FX routing: per-plugin MIDI source track index (absent/-1 = own
+  // track)
+  std::map<int, int> plugin_midi_source;  // key = plugin_index
+  // Per-block collected/processed MIDI events (populated in Pass 0 for
+  // instruments & MIDI-to-FX)
+  std::vector<MidiNoteEvent> rt_block_midi_events;
   std::map<int, bool> plugin_bypass;  // key = plugin_index, true = bypassed
   std::map<int, float> plugin_mix;  // key = plugin_index, default = 1.0f (wet)
   float GetPluginMix(int pidx) const {

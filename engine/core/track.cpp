@@ -108,6 +108,10 @@ Track::LoadResult Track::InsertLoadedPlugin(std::unique_ptr<IPlugin> plugin) {
     for (auto& [idx, val] : plugin_sidechain) new_sc[idx + 1] = val;
     plugin_sidechain = std::move(new_sc);
 
+    std::map<int, int> new_midi_src;
+    for (auto& [idx, val] : plugin_midi_source) new_midi_src[idx + 1] = val;
+    plugin_midi_source = std::move(new_midi_src);
+
     std::map<int, PluginModulation> new_mods;
     for (auto& [idx, val] : modulations) {
       for (auto& slot : val.slots) slot.plugin_idx = idx + 1;
@@ -284,6 +288,15 @@ std::unique_ptr<IPlugin> Track::RemovePlugin(size_t pidx) {
   }
   plugin_sidechain = std::move(new_sc);
 
+  std::map<int, int> new_midi_src;
+  for (auto& [idx, val] : plugin_midi_source) {
+    if (idx < ipidx)
+      new_midi_src[idx] = val;
+    else if (idx > ipidx)
+      new_midi_src[idx - 1] = val;
+  }
+  plugin_midi_source = std::move(new_midi_src);
+
   std::map<int, PluginModulation> new_mods;
   for (auto& [idx, val] : modulations) {
     if (idx < ipidx) {
@@ -341,6 +354,10 @@ void Track::ReorderPlugin(int from_index, int to_index) {
   std::map<int, SidechainRoute> new_sidechain;
   for (auto& [idx, val] : plugin_sidechain) new_sidechain[remap(idx)] = val;
   plugin_sidechain = std::move(new_sidechain);
+
+  std::map<int, int> new_midi_src;
+  for (auto& [idx, val] : plugin_midi_source) new_midi_src[remap(idx)] = val;
+  plugin_midi_source = std::move(new_midi_src);
 
   std::map<int, PluginModulation> new_mods;
   for (auto& [idx, val] : modulations) {

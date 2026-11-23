@@ -173,6 +173,13 @@ absl::Status applyTrackPropState(ProjectState& state, uint32_t track_index,
         track->plugin_sidechain[pidx] = {prop.plugin_sidechain_track_index()};
       }
     }
+    if (prop.has_plugin_midi_source_track_index()) {
+      if (prop.plugin_midi_source_track_index() < 0) {
+        track->plugin_midi_source.erase(pidx);
+      } else {
+        track->plugin_midi_source[pidx] = prop.plugin_midi_source_track_index();
+      }
+    }
   }
 
   return absl::OkStatus();

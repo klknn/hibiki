@@ -113,6 +113,7 @@ struct PluginCmd {
     ACTION_SET_BYPASS = 11,
     ACTION_REORDER_PLUGIN = 12,
     ACTION_SET_MIX = 13,
+    ACTION_SET_MIDI_SOURCE = 14,
   }
 
   @ProtoField(1) Action action = Action.ACTION_UNSPECIFIED;
@@ -132,6 +133,7 @@ struct PluginCmd {
   @ProtoField(15) int sidechain_track_index = 0;
   @ProtoField(16) bool flag = false;
   @ProtoField(17) int target_plugin_index = 0;
+  @ProtoField(18) int midi_source_track_index = 0;
 }
 
 struct AutomationCmd {

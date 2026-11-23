@@ -98,6 +98,7 @@ struct Plugin {
   @ProtoField(9) ubyte[] state;
   @ProtoField(10) ProtoOptional!(DrumMachineState) drum_machine_state;
   @ProtoField(11) ulong plugin_id = 0;
+  @ProtoField(12) ProtoOptional!(int) midi_source_track_index;
 }
 
 struct PadEffectState {

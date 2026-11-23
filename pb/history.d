@@ -37,6 +37,7 @@ struct TrackPropState {
   @ProtoField(18) ProtoOptional!(bool) plugin_bypassed;
   @ProtoField(19) ProtoOptional!(float) plugin_mix;
   @ProtoField(20) ProtoOptional!(int) plugin_sidechain_track_index;
+  @ProtoField(21) ProtoOptional!(int) plugin_midi_source_track_index;
 }
 
 struct SetTrackPropDelta {

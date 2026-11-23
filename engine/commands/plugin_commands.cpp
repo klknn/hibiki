@@ -485,6 +485,41 @@ void handlePluginCmd(const pb::commands::PluginCmd& cmd, ProjectState& state,
       }
       break;
     }
+    case pb::commands::PluginCmd::ACTION_SET_MIDI_SOURCE: {
+      int pidx = cmd.target().plugin_index();
+      int midi_tidx = cmd.midi_source_track_index();
+      std::lock_guard<std::mutex> lock(state.tracks_mutex);
+      if (state.tracks.count(tidx)) {
+        auto& track = state.tracks[tidx];
+        auto ms_it = track->plugin_midi_source.find(pidx);
+        int old_ms =
+            (ms_it != track->plugin_midi_source.end()) ? ms_it->second : -1;
+        if (midi_tidx < 0) {
+          track->plugin_midi_source.erase(pidx);
+        } else {
+          track->plugin_midi_source[pidx] = midi_tidx;
+        }
+
+        pb::history::UndoTransaction tx;
+        tx.set_label("Set Plugin MIDI Source");
+        tx.set_timestamp_ms(currentTimestampMs());
+        auto* op = tx.add_ops()->mutable_set_track_prop();
+        op->set_track_index(static_cast<uint32_t>(tidx));
+        op->set_track_id(track->track_id);
+        op->set_track_existed_before(true);
+        op->mutable_old_state()->set_plugin_index(static_cast<uint32_t>(pidx));
+        op->mutable_old_state()->set_plugin_midi_source_track_index(old_ms);
+        op->mutable_new_state()->set_plugin_index(static_cast<uint32_t>(pidx));
+        op->mutable_new_state()->set_plugin_midi_source_track_index(midi_tidx);
+        history.pushTransaction(std::move(tx));
+
+        commitTrackDiff(state, tidx);
+        sendAck("SET_MIDI_SOURCE", true);
+      } else {
+        sendAck("SET_MIDI_SOURCE", false);
+      }
+      break;
+    }
     case pb::commands::PluginCmd::ACTION_SET_BYPASS: {
       int pidx = cmd.target().plugin_index();
       bool bypassed = !cmd.flag();  // flag=true means "on", so bypassed = !on

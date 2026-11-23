@@ -163,6 +163,8 @@ struct PluginSlotState {
   bool enabled = true;
   float mix = 1.0f;
   bool isInstrument = false;
+  int sidechainTrackIndex = -1; // -1 = disabled, >= 0 = source track index
+  int midiSourceTrackIndex = -1; // -1 = own track, >= 0 = cross-track MIDI source
   int presetIndex = 0;
   string[] presets;
   ParamItemState[] params;
@@ -1179,6 +1181,10 @@ struct TransportModel {
     slot.isInstrument = pbPlug.is_instrument;
     slot.enabled = !bypassed;
     slot.mix = mix;
+    slot.sidechainTrackIndex = pbPlug.sidechain_track_index.hasValue ?
+      pbPlug.sidechain_track_index.value : -1;
+    slot.midiSourceTrackIndex = pbPlug.midi_source_track_index.hasValue ?
+      pbPlug.midi_source_track_index.value : -1;
     if (slot.uri == "builtin://sylph") {
       slot.presets = [
         "Trance Lead", "Hard Kick", "909 Punch", "Pluck", "Hive Pad", "Psy Bass"

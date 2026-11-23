@@ -3219,4 +3219,178 @@ TEST_F(ProjectTest,
   EXPECT_NEAR(plug_ptr->getParameterValue(0), 0.5, 0.02);
 }
 
+TEST_F(ProjectTest, VocodeyReceivesOwnTrackMidiInRenderBlock) {
+  hibiki::ProjectState state;
+  state.bpm = 120.0;
+  state.sample_rate = 48000.0;
+
+  auto* trk = hibiki::GetOrCreateTrack(state, 0);
+  trk->track_id = state.allocEntityId();
+  ASSERT_GE(trk->LoadPlugin("builtin://vocodey", 0, 48000.0).index, 0);
+  ASSERT_EQ(trk->plugins.size(), 1u);
+  // Wet = 1.0, Dry = 0.0, Volume = 1.0, Attack fast, Noise Bleed = 0.0
+  trk->plugins[0]->setParameterValue(0, 0.0);  // PARAM_ATTACK (fast)
+  trk->plugins[0]->setParameterValue(3, 0.0);  // PARAM_NOISE_BLEED
+  trk->plugins[0]->setParameterValue(5, 0.0);  // PARAM_DRY
+  trk->plugins[0]->setParameterValue(6, 1.0);  // PARAM_WET
+  trk->plugins[0]->setParameterValue(7, 1.0);  // PARAM_VOLUME
+
+  // Add a broadband modulator audio clip on Track 0 (noise/sawtooth at 220 Hz)
+  auto audio_clip = std::make_unique<hibiki::Clip>();
+  audio_clip->type = hibiki::Clip::Type::AUDIO;
+  audio_clip->num_channels = 2;
+  audio_clip->sample_rate = 48000;
+  audio_clip->duration_sec = 2.0;
+  audio_clip->audio_data.resize(48000 * 2 * 2, 0.0f);
+  for (int i = 0; i < 48000 * 2; ++i) {
+    float phase = std::fmod(i * 220.0f / 48000.0f, 1.0f);
+    float s = (2.0f * phase - 1.0f) * 0.8f;
+    audio_clip->audio_data[i * 2] = s;
+    audio_clip->audio_data[i * 2 + 1] = s;
+  }
+  auto tc_audio = std::make_unique<hibiki::TimelineClip>();
+  tc_audio->clip = std::move(audio_clip);
+  tc_audio->start_time_sec = 0.0;
+  tc_audio->duration_sec = 2.0;
+  trk->timeline_clips.push_back(std::move(tc_audio));
+
+  // Add a MIDI clip on Track 0 playing A3 (pitch 57) from beat 0 to beat 2
+  auto midi_clip = std::make_unique<hibiki::Clip>();
+  midi_clip->type = hibiki::Clip::Type::MIDI;
+  midi_clip->duration_beats = 4.0;
+  hibiki::MidiEvent on{};
+  on.beats = 0.0;
+  on.type = 0x90;
+  on.channel = 0;
+  on.note = 57;
+  on.velocity = 120;
+  hibiki::MidiEvent off{};
+  off.beats = 2.0;
+  off.type = 0x80;
+  off.channel = 0;
+  off.note = 57;
+  off.velocity = 0;
+  midi_clip->midi_events = {on, off};
+  auto tc_midi = std::make_unique<hibiki::TimelineClip>();
+  tc_midi->clip = std::move(midi_clip);
+  tc_midi->start_time_sec = 0.0;
+  tc_midi->duration_beats = 4.0;
+  trk->timeline_clips.push_back(std::move(tc_midi));
+
+  const int bs = 480;
+  hibiki::RenderProjectWorkspace ws;
+  ws.reserve(bs);
+  hibiki::HostProcessContext ctx{};
+  ctx.sampleRate = 48000.0;
+  ctx.tempo = 120.0;
+  hibiki::RenderBlockOptions opts;
+  opts.cur_bpm = 120.0;
+  opts.sample_rate = 48000.0f;
+  opts.cur_playing = true;
+
+  double max_abs = 0.0;
+  for (int blk = 0; blk < 10; ++blk) {
+    opts.cur_playhead_sec = blk * (bs / 48000.0);
+    hibiki::RenderProjectAudioBlock(state, ctx, ws, bs, opts);
+    for (int i = 0; i < bs; ++i) {
+      max_abs = std::max(max_abs, std::abs(ws.mixBufferL[i]));
+    }
+  }
+  EXPECT_GT(max_abs, 0.02)
+      << "BuiltinVocodey insert FX must receive track MIDI notes and produce "
+         "non-silent vocoded carrier output";
+}
+
+TEST_F(ProjectTest, VocodeyReceivesCrossTrackMidiSourceAndRoundTrips) {
+  hibiki::ProjectState state;
+  state.bpm = 120.0;
+  state.sample_rate = 48000.0;
+
+  // Track 0: modulator audio + BuiltinVocodey, NO MIDI clip on Track 0
+  auto* trk0 = hibiki::GetOrCreateTrack(state, 0);
+  trk0->track_id = state.allocEntityId();
+  ASSERT_GE(trk0->LoadPlugin("builtin://vocodey", 0, 48000.0).index, 0);
+  trk0->plugins[0]->setParameterValue(0, 0.0);  // fast attack
+  trk0->plugins[0]->setParameterValue(3, 0.0);  // no noise bleed
+  trk0->plugins[0]->setParameterValue(5, 0.0);  // dry = 0
+  trk0->plugins[0]->setParameterValue(6, 1.0);  // wet = 1
+  trk0->plugins[0]->setParameterValue(7, 1.0);  // vol = 1
+  trk0->plugin_midi_source[0] = 1;              // MIDI-to-FX from Track 1
+
+  auto audio_clip = std::make_unique<hibiki::Clip>();
+  audio_clip->type = hibiki::Clip::Type::AUDIO;
+  audio_clip->num_channels = 2;
+  audio_clip->sample_rate = 48000;
+  audio_clip->duration_sec = 2.0;
+  audio_clip->audio_data.resize(48000 * 2 * 2, 0.0f);
+  for (int i = 0; i < 48000 * 2; ++i) {
+    float phase = std::fmod(i * 220.0f / 48000.0f, 1.0f);
+    float s = (2.0f * phase - 1.0f) * 0.8f;
+    audio_clip->audio_data[i * 2] = s;
+    audio_clip->audio_data[i * 2 + 1] = s;
+  }
+  auto tc_audio = std::make_unique<hibiki::TimelineClip>();
+  tc_audio->clip = std::move(audio_clip);
+  tc_audio->start_time_sec = 0.0;
+  tc_audio->duration_sec = 2.0;
+  trk0->timeline_clips.push_back(std::move(tc_audio));
+
+  // Track 1: MIDI source track playing C4 (pitch 60)
+  auto* trk1 = hibiki::GetOrCreateTrack(state, 1);
+  trk1->track_id = state.allocEntityId();
+  auto midi_clip = std::make_unique<hibiki::Clip>();
+  midi_clip->type = hibiki::Clip::Type::MIDI;
+  midi_clip->duration_beats = 4.0;
+  hibiki::MidiEvent on{};
+  on.beats = 0.0;
+  on.type = 0x90;
+  on.channel = 0;
+  on.note = 60;
+  on.velocity = 120;
+  hibiki::MidiEvent off{};
+  off.beats = 2.0;
+  off.type = 0x80;
+  off.channel = 0;
+  off.note = 60;
+  off.velocity = 0;
+  midi_clip->midi_events = {on, off};
+  auto tc_midi = std::make_unique<hibiki::TimelineClip>();
+  tc_midi->clip = std::move(midi_clip);
+  tc_midi->start_time_sec = 0.0;
+  tc_midi->duration_beats = 4.0;
+  trk1->timeline_clips.push_back(std::move(tc_midi));
+
+  // Verify CaptureProjectState / ApplyProjectState round-trips
+  // midi_source_track_index
+  auto snap = hibiki::CaptureProjectState(state);
+  hibiki::ProjectState restored;
+  restored.bpm = 120.0;
+  restored.sample_rate = 48000.0;
+  ASSERT_TRUE(hibiki::ApplyProjectState(restored, snap).ok());
+  ASSERT_EQ(restored.tracks[0]->plugin_midi_source.count(0), 1u);
+  EXPECT_EQ(restored.tracks[0]->plugin_midi_source[0], 1);
+
+  const int bs = 480;
+  hibiki::RenderProjectWorkspace ws;
+  ws.reserve(bs);
+  hibiki::HostProcessContext ctx{};
+  ctx.sampleRate = 48000.0;
+  ctx.tempo = 120.0;
+  hibiki::RenderBlockOptions opts;
+  opts.cur_bpm = 120.0;
+  opts.sample_rate = 48000.0f;
+  opts.cur_playing = true;
+
+  double max_abs = 0.0;
+  for (int blk = 0; blk < 10; ++blk) {
+    opts.cur_playhead_sec = blk * (bs / 48000.0);
+    hibiki::RenderProjectAudioBlock(state, ctx, ws, bs, opts);
+    for (int i = 0; i < bs; ++i) {
+      max_abs = std::max(max_abs, std::abs(ws.mixBufferL[i]));
+    }
+  }
+  EXPECT_GT(max_abs, 0.02)
+      << "BuiltinVocodey on Track 0 must receive cross-track MIDI from Track 1";
+}
+
 }  // namespace hibiki

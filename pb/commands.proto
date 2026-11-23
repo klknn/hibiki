@@ -122,6 +122,8 @@ message PluginCmd {
     ACTION_SET_BYPASS = 11;      // Enable/disable (bypass) a plugin
     ACTION_REORDER_PLUGIN = 12;  // Reorder plugin in signal chain
     ACTION_SET_MIX = 13;         // Set wet/dry mix [0, 1] for an FX slot
+    ACTION_SET_MIDI_SOURCE =
+        14;  // Set/clear MIDI-to-FX source track (-1 = own track)
   }
   Action action = 1;
   hibiki.pb.core.EntityRef target = 2;
@@ -143,6 +145,8 @@ message PluginCmd {
   bool flag = 16;  // Generic boolean flag (e.g. bypass on/off)
   int32 target_plugin_index =
       17;  // Destination index for ACTION_REORDER_PLUGIN
+  int32 midi_source_track_index =
+      18;  // Source track index for ACTION_SET_MIDI_SOURCE (-1 = own track)
 }
 
 message AutomationCmd {

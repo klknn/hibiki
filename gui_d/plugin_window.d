@@ -37,6 +37,8 @@ struct PluginWrapperMetrics {
   Rect prevRc;
   Rect presRc;
   Rect nextRc;
+  Rect scRc;
+  Rect midiRc;
   Rect guiRc;
   Rect bypRc;
   Rect scopeRc;
@@ -46,7 +48,7 @@ struct PluginWrapperMetrics {
   int gridH;
 }
 
-PluginWrapperMetrics computePluginWrapperMetrics(Rect rc) nothrow @safe {
+PluginWrapperMetrics computePluginWrapperMetrics(Rect rc, bool showRouting = false) nothrow @safe {
   PluginWrapperMetrics m;
   m.hdrH = dp(WRAP_HDR_H);
   m.scopeH = dp(SCOPE_H);
@@ -55,17 +57,43 @@ PluginWrapperMetrics computePluginWrapperMetrics(Rect rc) nothrow @safe {
       m.hdrRc.right - dp(28), m.hdrRc.bottom - dp(5));
   m.bypRc = Rect(m.hdrRc.right - dp(28), m.hdrRc.top + dp(5),
       m.hdrRc.right - dp(8), m.hdrRc.bottom - dp(5));
-  if (rc.width >= dp(410)) {
-    m.prevRc = Rect(m.hdrRc.left + dp(150), m.hdrRc.top + dp(5),
-        m.hdrRc.left + dp(172), m.hdrRc.bottom - dp(5));
-    m.presRc = Rect(m.hdrRc.left + dp(172), m.hdrRc.top + dp(5),
-        m.hdrRc.left + dp(288), m.hdrRc.bottom - dp(5));
-    m.nextRc = Rect(m.hdrRc.left + dp(288), m.hdrRc.top + dp(5),
-        m.hdrRc.left + dp(310), m.hdrRc.bottom - dp(5));
+  m.midiRc = Rect(m.guiRc.left - dp(44), m.hdrRc.top + dp(5),
+      m.guiRc.left - dp(4), m.hdrRc.bottom - dp(5));
+  m.scRc = Rect(m.midiRc.left - dp(42), m.hdrRc.top + dp(5),
+      m.midiRc.left - dp(2), m.hdrRc.bottom - dp(5));
+  if (!showRouting) {
+    if (rc.width >= dp(410)) {
+      m.prevRc = Rect(m.hdrRc.left + dp(150), m.hdrRc.top + dp(5),
+          m.hdrRc.left + dp(172), m.hdrRc.bottom - dp(5));
+      m.presRc = Rect(m.hdrRc.left + dp(172), m.hdrRc.top + dp(5),
+          m.hdrRc.left + dp(288), m.hdrRc.bottom - dp(5));
+      m.nextRc = Rect(m.hdrRc.left + dp(288), m.hdrRc.top + dp(5),
+          m.hdrRc.left + dp(310), m.hdrRc.bottom - dp(5));
+    } else {
+      const int nextR = m.guiRc.left - dp(6);
+      const int btnW = dp(18);
+      const int presW = (rc.width >= dp(300)) ? dp(76) : dp(48);
+      m.nextRc = Rect(nextR - btnW, m.hdrRc.top + dp(5), nextR, m.hdrRc.bottom - dp(
+          5));
+      m.presRc = Rect(m.nextRc.left - presW, m.hdrRc.top + dp(5), m.nextRc.left,
+          m.hdrRc.bottom - dp(5));
+      m.prevRc = Rect(m.presRc.left - btnW, m.hdrRc.top + dp(5), m.presRc.left,
+          m.hdrRc.bottom - dp(5));
+    }
+  } else if (rc.width >= dp(410)) {
+    m.prevRc = Rect(m.hdrRc.left + dp(148), m.hdrRc.top + dp(5),
+        m.hdrRc.left + dp(166), m.hdrRc.bottom - dp(5));
+    const int presRight = m.scRc.left - dp(22);
+    const int safePresRight = (presRight > m.prevRc.right + dp(40)) ? presRight : m
+      .prevRc.right + dp(80);
+    m.presRc = Rect(m.prevRc.right, m.hdrRc.top + dp(5), safePresRight, m.hdrRc
+        .bottom - dp(5));
+    m.nextRc = Rect(m.presRc.right, m.hdrRc.top + dp(5), m.presRc.right + dp(18),
+        m.hdrRc.bottom - dp(5));
   } else {
-    const int nextR = m.guiRc.left - dp(6);
-    const int btnW = dp(18);
-    const int presW = (rc.width >= dp(300)) ? dp(76) : dp(48);
+    const int nextR = m.scRc.left - dp(4);
+    const int btnW = dp(16);
+    const int presW = (rc.width >= dp(320)) ? dp(58) : dp(38);
     m.nextRc = Rect(nextR - btnW, m.hdrRc.top + dp(5), nextR, m.hdrRc.bottom - dp(
         5));
     m.presRc = Rect(m.nextRc.left - presW, m.hdrRc.top + dp(5), m.nextRc.left,
@@ -243,7 +271,7 @@ void drawPluginWrapperCanvas(DrawBuf buf, Rect rc, const(TransportModel)* model,
   if (rc.width < dp(180) || rc.height < dp(140))
     return;
 
-  const m = computePluginWrapperMetrics(rc);
+  const m = computePluginWrapperMetrics(rc, plug !is null && !plug.isInstrument);
   FontRef boldFnt = getDawFont(11, fnt, FontWeight.Normal);
   FontRef uiFnt = getDawFont(10, fnt, FontWeight.Normal);
   FontRef valFnt = getDawMonoFont(10, fnt, FontWeight.Normal);
@@ -280,6 +308,23 @@ void drawPluginWrapperCanvas(DrawBuf buf, Rect rc, const(TransportModel)* model,
   drawDawIcon(buf, Rect(m.nextRc.left + dp(3), m.nextRc.top + dp(3),
       m.nextRc.right - dp(3), m.nextRc.bottom - dp(3)), DawIcon.CHEVRON_RIGHT, pal
       .fgText);
+
+  // Sidechain (SC) and MIDI-to-FX (MIDI) source selectors for insert FX plugins
+  if (plug && !plug.isInstrument) {
+    const bool scActive = plug.sidechainTrackIndex >= 0;
+    const string scLbl = scActive ? format("SC:%d", plug.sidechainTrackIndex) : "SC:--";
+    drawThemeCard(buf, m.scRc, scActive ? pal.accentCyan : pal.bgControl,
+        COLOR_TRANSPARENT, pal, 1.5f, false);
+    drawCenteredText(buf, uiFnt, m.scRc, toUTF32(scLbl), scActive ? pal.bgWindow : pal
+        .fgMuted);
+
+    const bool midiActive = plug.midiSourceTrackIndex >= 0;
+    const string midiLbl = midiActive ? format("M:%d", plug.midiSourceTrackIndex) : "M:In";
+    drawThemeCard(buf, m.midiRc, midiActive ? pal.accentGreen : pal.bgControl,
+        COLOR_TRANSPARENT, pal, 1.5f, false);
+    drawCenteredText(buf, uiFnt, m.midiRc, toUTF32(midiLbl), midiActive ?
+        pal.bgWindow : pal.fgMuted);
+  }
 
   // Unified flush VST3 EDITOR / PARAMS + Bypass strip
   const bool customBuiltin = hasCustomBuiltinDeviceUi(plug);
@@ -532,6 +577,8 @@ class PluginWrapperWidget : Widget {
 
   void delegate(int trackIdx, int pluginIdx, uint paramId, float value) onSetParam;
   void delegate(int trackIdx, int pluginIdx, bool enabled) onSetBypass;
+  void delegate(int trackIdx, int pluginIdx, int sidechainTrackIdx) onSetSidechain;
+  void delegate(int trackIdx, int pluginIdx, int midiSourceTrackIdx) onSetMidiSource;
   void delegate(int trackIdx, int pluginIdx) onShowNativeGui;
   void delegate(int trackIdx, int pluginIdx, bool open) onToggleRemoteEditor;
   void delegate(int trackIdx, int pluginIdx, int inputType, int x, int y, int btn,
@@ -633,7 +680,8 @@ class PluginWrapperWidget : Widget {
       int wx, int wy, int btn, int delta) {
     if (!plug || plug.editorW <= 0 || plug.editorH <= 0 || onEditorInput is null)
       return;
-    const m = computePluginWrapperMetrics(_pos);
+    const m = computePluginWrapperMetrics(_pos, plug !is null && !plug
+        .isInstrument);
     const dstFit = computeRemoteEditorFitRect(m.editorDstRc, plug.editorW, plug
         .editorH);
     if (dstFit.width <= 0 || dstFit.height <= 0)
@@ -700,7 +748,8 @@ class PluginWrapperWidget : Widget {
     if (!plug)
       return super.onMouseEvent(event);
 
-    const m = computePluginWrapperMetrics(_pos);
+    const m = computePluginWrapperMetrics(_pos, plug !is null && !plug
+        .isInstrument);
 
     if (event.action == MouseAction.ButtonDown) {
       activateParentWindow(this);
@@ -781,6 +830,58 @@ class PluginWrapperWidget : Widget {
           } else if (nextOpen && onShowNativeGui !is null) {
             onShowNativeGui(trk, plug.pluginIndex);
           }
+          invalidate();
+          return true;
+        }
+        if (!plug.isInstrument && m.scRc.isPointInside(event.x, event.y)) {
+          int nextSc = -1;
+          if (event.button != MouseButton.Right && model_.tracks.length > 0) {
+            if (plug.sidechainTrackIndex < 0) {
+              nextSc = model_.tracks[0].index;
+            } else {
+              bool foundCur = false;
+              foreach (const ref t; model_.tracks) {
+                if (foundCur) {
+                  nextSc = t.index;
+                  break;
+                }
+                if (t.index == plug.sidechainTrackIndex)
+                  foundCur = true;
+              }
+            }
+          }
+          if (!model_.engineConnected)
+            plug.sidechainTrackIndex = nextSc;
+          if (onSetSidechain !is null)
+            onSetSidechain(trk, plug.pluginIndex, nextSc);
+          model_.hintText = (nextSc >= 0) ? format("%s Sidechain: Track %d",
+              plug.name, nextSc) : format("%s Sidechain: Off", plug.name);
+          invalidate();
+          return true;
+        }
+        if (!plug.isInstrument && m.midiRc.isPointInside(event.x, event.y)) {
+          int nextMidi = -1;
+          if (event.button != MouseButton.Right && model_.tracks.length > 0) {
+            if (plug.midiSourceTrackIndex < 0) {
+              nextMidi = model_.tracks[0].index;
+            } else {
+              bool foundCur = false;
+              foreach (const ref t; model_.tracks) {
+                if (foundCur) {
+                  nextMidi = t.index;
+                  break;
+                }
+                if (t.index == plug.midiSourceTrackIndex)
+                  foundCur = true;
+              }
+            }
+          }
+          if (!model_.engineConnected)
+            plug.midiSourceTrackIndex = nextMidi;
+          if (onSetMidiSource !is null)
+            onSetMidiSource(trk, plug.pluginIndex, nextMidi);
+          model_.hintText = (nextMidi >= 0) ? format("%s MIDI In: Track %d",
+              plug.name, nextMidi) : format("%s MIDI In: Own Track", plug.name);
           invalidate();
           return true;
         }
@@ -1096,4 +1197,40 @@ unittest {
   pw.onSetParam = (int t, int p, uint pid, float v) { ++sylphUpdates; };
   pw.applySelectedPreset(&sylphSlot, 100, 1);
   assert(sylphSlot.presetIndex == 1 && sylphUpdates == 71, "Expected unified wrapper preset selector to apply all 71 Sylph preset parameters");
+
+  // v2.1 Phase 1: Sidechain (SC) and MIDI-to-FX (M) selectors on Mixer FX slot
+  model.engineConnected = false;
+  auto fxSlot = TransportModel.makeDefaultPluginSlot("Vocodey", "builtin://vocodey",
+      false, 0);
+  model.tracks[1].plugins = [fxSlot];
+  pw.setTargetMixerFx(model.tracks[1].index, 0);
+  const auto mFx = computePluginWrapperMetrics(Rect(0, 0, 440, 280));
+  int lastScTrack = -99;
+  int lastMidiTrack = -99;
+  pw.onSetSidechain = (int trkIdx, int pIdx, int scIdx) { lastScTrack = scIdx; };
+  pw.onSetMidiSource = (int trkIdx, int pIdx, int midiIdx) {
+    lastMidiTrack = midiIdx;
+  };
+
+  // Left-click SC cycles from -1 to first track index; right-click resets to -1
+  const short scX = cast(short)((mFx.scRc.left + mFx.scRc.right) / 2);
+  const short scY = cast(short)((mFx.scRc.top + mFx.scRc.bottom) / 2);
+  pw.onMouseEvent(new MouseEvent(MouseAction.ButtonDown, MouseButton.Left,
+      MouseFlag.LButton, scX, scY));
+  assert(lastScTrack == model.tracks[0].index &&
+      model.tracks[1].plugins[0].sidechainTrackIndex == model.tracks[0].index);
+  pw.onMouseEvent(new MouseEvent(MouseAction.ButtonDown, MouseButton.Right,
+      MouseFlag.RButton, scX, scY));
+  assert(lastScTrack == -1 && model.tracks[1].plugins[0].sidechainTrackIndex == -1);
+
+  // Left-click MIDI cycles from -1 to first track index; right-click resets to -1
+  const short miX = cast(short)((mFx.midiRc.left + mFx.midiRc.right) / 2);
+  const short miY = cast(short)((mFx.midiRc.top + mFx.midiRc.bottom) / 2);
+  pw.onMouseEvent(new MouseEvent(MouseAction.ButtonDown, MouseButton.Left,
+      MouseFlag.LButton, miX, miY));
+  assert(lastMidiTrack == model.tracks[0].index &&
+      model.tracks[1].plugins[0].midiSourceTrackIndex == model.tracks[0].index);
+  pw.onMouseEvent(new MouseEvent(MouseAction.ButtonDown, MouseButton.Right,
+      MouseFlag.RButton, miX, miY));
+  assert(lastMidiTrack == -1 && model.tracks[1].plugins[0].midiSourceTrackIndex == -1);
 }

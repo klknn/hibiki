@@ -1803,6 +1803,14 @@ extern (C) int UIAppMain(string[] args) {
     client.sendRequest(makePluginBypassRequest(trackIdx, plugIdx, enabled));
     refreshUi();
   };
+  pluginWrapper.onSetSidechain = (int trackIdx, int plugIdx, int scTrackIdx) {
+    client.sendRequest(makePluginSetSidechainRequest(trackIdx, plugIdx, scTrackIdx));
+    refreshUi();
+  };
+  pluginWrapper.onSetMidiSource = (int trackIdx, int plugIdx, int midiTrackIdx) {
+    client.sendRequest(makePluginSetMidiSourceRequest(trackIdx, plugIdx, midiTrackIdx));
+    refreshUi();
+  };
   pluginWrapper.onShowNativeGui = (int trackIdx, int plugIdx) {
     client.sendRequest(makePluginShowGuiRequest(trackIdx, plugIdx));
     model.hintText = format("Requested native editor GUI for track %d slot %d", trackIdx,

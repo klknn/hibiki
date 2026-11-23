@@ -47,6 +47,7 @@ message TrackPropState {
   optional bool plugin_bypassed = 18;
   optional float plugin_mix = 19;
   optional int32 plugin_sidechain_track_index = 20;
+  optional int32 plugin_midi_source_track_index = 21;
 }
 
 // Reversible track/mixer property change (volume, pan, mute, solo, EQ,

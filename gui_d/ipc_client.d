@@ -374,6 +374,34 @@ Request makePluginBypassRequest(int trackIdx, int pluginIdx, bool enabled) @safe
   return req;
 }
 
+/// Sends `ACTION_SET_SIDECHAIN` to route `sidechainTrackIdx` (-1 = disable) into a plugin's sidechain bus.
+Request makePluginSetSidechainRequest(int trackIdx, int pluginIdx, int sidechainTrackIdx) @safe {
+  Request req;
+  PluginCmd cmd;
+  cmd.action = PluginCmd.Action.ACTION_SET_SIDECHAIN;
+  EntityRef target;
+  target.track_index = trackIdx;
+  target.plugin_index.set(cast(uint)pluginIdx);
+  cmd.target = target;
+  cmd.sidechain_track_index = sidechainTrackIdx;
+  req.plugin.set(cmd);
+  return req;
+}
+
+/// Sends `ACTION_SET_MIDI_SOURCE` to route `midiSourceTrackIdx` (-1 = own track) into an insert FX plugin.
+Request makePluginSetMidiSourceRequest(int trackIdx, int pluginIdx, int midiSourceTrackIdx) @safe {
+  Request req;
+  PluginCmd cmd;
+  cmd.action = PluginCmd.Action.ACTION_SET_MIDI_SOURCE;
+  EntityRef target;
+  target.track_index = trackIdx;
+  target.plugin_index.set(cast(uint)pluginIdx);
+  cmd.target = target;
+  cmd.midi_source_track_index = midiSourceTrackIdx;
+  req.plugin.set(cmd);
+  return req;
+}
+
 Request makePluginListRequest(string searchPath) @safe {
   Request req;
   PluginCmd cmd;
@@ -1329,6 +1357,24 @@ unittest {
   assert(bypDec.plugin.value.target.track_index == 3);
   assert(bypDec.plugin.value.target.plugin_index.value == 1);
   assert(!bypDec.plugin.value.flag);
+
+  auto scReq = makePluginSetSidechainRequest(2, 1, 0);
+  Request scDec;
+  assert(decodeProto(encodeLengthPrefixedRequest(scReq)[4 .. $], scDec));
+  assert(scDec.plugin.hasValue);
+  assert(scDec.plugin.value.action == PluginCmd.Action.ACTION_SET_SIDECHAIN);
+  assert(scDec.plugin.value.target.track_index == 2);
+  assert(scDec.plugin.value.target.plugin_index.value == 1);
+  assert(scDec.plugin.value.sidechain_track_index == 0);
+
+  auto msReq = makePluginSetMidiSourceRequest(2, 1, 3);
+  Request msDec;
+  assert(decodeProto(encodeLengthPrefixedRequest(msReq)[4 .. $], msDec));
+  assert(msDec.plugin.hasValue);
+  assert(msDec.plugin.value.action == PluginCmd.Action.ACTION_SET_MIDI_SOURCE);
+  assert(msDec.plugin.value.target.track_index == 2);
+  assert(msDec.plugin.value.target.plugin_index.value == 1);
+  assert(msDec.plugin.value.midi_source_track_index == 3);
 
   // 4. Test Metronome / Panic / Master Volume / Master Pitch round-trip
   auto rMetro = makeSetMetronomeRequest(true);

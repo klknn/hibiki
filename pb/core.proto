@@ -73,6 +73,8 @@ message Plugin {
   bytes state = 9;
   optional DrumMachineState drum_machine_state = 10;
   uint64 plugin_id = 11;  // Stable monotonically allocated plugin ID
+  optional int32 midi_source_track_index =
+      12;  // Source track for MIDI-to-FX (0-based, absent/-1 = own track)
 }
 
 message PadEffectState {

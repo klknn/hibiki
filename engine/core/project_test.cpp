@@ -2625,4 +2625,147 @@ TEST_F(ProjectTest, StateRevisionAndStableEntityIdsRoundTrip) {
   EXPECT_GT(fresh_id, pat.pattern_id);
 }
 
+TEST_F(ProjectTest, PostFaderAuxSendRespectsTrackVolumeAndMute) {
+  hibiki::ProjectState state;
+  state.bpm = 120.0;
+  state.sample_rate = 44100.0;
+  state.playback_mode = hibiki::SequencerPlaybackMode::SONG;
+  state.master_volume = 1.0f;
+
+  // Source track 1 sends to Aux track 2 (post-fader: pre_fader = false),
+  // while routing its direct output to a muted Group track 3 so only Aux track
+  // 2 reaches the Master output.
+  auto* src = hibiki::GetOrCreateTrack(state, 1);
+  src->track_type = hibiki::Track::TrackType::NORMAL;
+  src->output_track_index = 3;  // Direct output isolated to muted group
+  src->volume = 0.0f;           // Fader at 0 (or muted)
+  src->pan = 0.0f;
+  src->aux_sends.push_back({2, 1.0f, /*pre_fader=*/false});
+  src->AddTimelineClip(hibiki::find_test_file("testdata/loop140.wav"), 0.0,
+                       state.bpm, 0.0, state.sample_rate);
+
+  auto* aux = hibiki::GetOrCreateTrack(state, 2);
+  aux->track_type = hibiki::Track::TrackType::AUX;
+  aux->output_track_index = -1;  // To master
+  aux->volume = 1.0f;
+
+  auto* sink_group = hibiki::GetOrCreateTrack(state, 3);
+  sink_group->track_type = hibiki::Track::TrackType::GROUP;
+  sink_group->muted = true;
+
+  const int bs = 512;
+  hibiki::RenderProjectWorkspace ws;
+  ws.reserve(bs);
+  hibiki::HostProcessContext ctx{};
+  ctx.sampleRate = 44100.0;
+  ctx.tempo = state.bpm;
+
+  hibiki::RenderBlockOptions opts;
+  opts.cur_bpm = state.bpm;
+  opts.cur_playhead_sec = 0.1;
+  opts.sample_rate = 44100.0f;
+  opts.cur_playing = true;
+
+  // 1. With post-fader send and source track volume = 0.0f, aux output must be
+  // silent.
+  hibiki::RenderProjectAudioBlock(state, ctx, ws, bs, opts);
+  float peak_post_zero = 0.0f;
+  for (int i = 0; i < bs; ++i) {
+    peak_post_zero = std::max(peak_post_zero,
+                              static_cast<float>(std::abs(ws.mixBufferL[i])));
+  }
+  EXPECT_LT(peak_post_zero, 1e-6f)
+      << "Post-fader aux send must be silent when source track volume is 0";
+
+  // 2. With pre-fader send (pre_fader = true) and source track volume = 0.0f,
+  // aux send taps pre-fader signal and must be audible (unless source track is
+  // muted).
+  src->aux_sends[0].pre_fader = true;
+  hibiki::RenderProjectAudioBlock(state, ctx, ws, bs, opts);
+  float peak_pre_zero = 0.0f;
+  for (int i = 0; i < bs; ++i) {
+    peak_pre_zero =
+        std::max(peak_pre_zero, static_cast<float>(std::abs(ws.mixBufferL[i])));
+  }
+  EXPECT_GT(peak_pre_zero, 0.01f)
+      << "Pre-fader aux send must remain audible when source fader is at 0";
+}
+
+TEST_F(ProjectTest, BusSidechainOrderingWaitsForUpstreamBus) {
+  hibiki::ProjectState state;
+  state.bpm = 120.0;
+  state.sample_rate = 44100.0;
+  state.playback_mode = hibiki::SequencerPlaybackMode::SONG;
+  state.master_volume = 1.0f;
+
+  // Track 1 (NORMAL) feeds Group Bus 5 (higher index).
+  // Group Bus 2 (lower index!) has a plugin sidechained from Group Bus 5.
+  // Topological sort must execute Group Bus 5 BEFORE Group Bus 2 so Bus 5's
+  // rt_sc_valid is true when Bus 2 processes its sidechain input!
+  auto* t1 = hibiki::GetOrCreateTrack(state, 1);
+  t1->track_type = hibiki::Track::TrackType::NORMAL;
+  t1->output_track_index = 5;
+  t1->volume = 1.0f;
+  t1->AddTimelineClip(hibiki::find_test_file("testdata/loop140.wav"), 0.0,
+                      state.bpm, 0.0, state.sample_rate);
+
+  auto* bus5 = hibiki::GetOrCreateTrack(state, 5);
+  bus5->track_type = hibiki::Track::TrackType::GROUP;
+  bus5->output_track_index = -1;
+  bus5->volume = 1.0f;
+
+  // Custom mock effect on Bus 2 that records whether sidechain pointer was
+  // valid
+  class SidechainProbePlugin : public hibiki::MockPlugin {
+   public:
+    bool saw_valid_sidechain = false;
+    float max_sc_sample = 0.0f;
+    bool isInstrument() const override { return false; }
+    void process(float** /*inputs*/, float** outputs, int num_samples,
+                 const hibiki::HostProcessContext& /*context*/,
+                 const std::vector<hibiki::MidiNoteEvent>& /*events*/,
+                 float** sidechain) override {
+      if (sidechain && sidechain[0]) {
+        saw_valid_sidechain = true;
+        for (int i = 0; i < num_samples; ++i) {
+          max_sc_sample = std::max(max_sc_sample, std::abs(sidechain[0][i]));
+        }
+      }
+      for (int i = 0; i < num_samples; ++i) {
+        outputs[0][i] = 0.0f;
+        outputs[1][i] = 0.0f;
+      }
+    }
+  };
+
+  auto* bus2 = hibiki::GetOrCreateTrack(state, 2);
+  bus2->track_type = hibiki::Track::TrackType::GROUP;
+  bus2->output_track_index = -1;
+  bus2->volume = 1.0f;
+  auto probe = std::make_unique<SidechainProbePlugin>();
+  auto* probe_ptr = probe.get();
+  bus2->plugins.push_back(std::move(probe));
+  bus2->plugin_ids.push_back(state.allocEntityId());
+  bus2->plugin_sidechain[0] = {5};  // Sidechain from Group Bus 5
+
+  const int bs = 512;
+  hibiki::RenderProjectWorkspace ws;
+  ws.reserve(bs);
+  hibiki::HostProcessContext ctx{};
+  ctx.sampleRate = 44100.0;
+  ctx.tempo = state.bpm;
+
+  hibiki::RenderBlockOptions opts;
+  opts.cur_bpm = state.bpm;
+  opts.cur_playhead_sec = 0.1;
+  opts.sample_rate = 44100.0f;
+  opts.cur_playing = true;
+
+  hibiki::RenderProjectAudioBlock(state, ctx, ws, bs, opts);
+  EXPECT_TRUE(probe_ptr->saw_valid_sidechain)
+      << "Bus 2 must run after its sidechain source Bus 5 in topological order";
+  EXPECT_GT(probe_ptr->max_sc_sample, 0.01f)
+      << "Sidechain signal from Bus 5 into Bus 2 must contain rendered audio";
+}
+
 }  // namespace hibiki

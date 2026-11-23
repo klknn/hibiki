@@ -42,6 +42,14 @@ bool WouldCreateRoutingCycle(const ProjectState& state, int src_idx,
         stack.push_back(send.aux_track_index);
       }
     }
+    for (const auto& [d_idx, d_tr] : state.tracks) {
+      if (!d_tr) continue;
+      for (const auto& [pidx, sc] : d_tr->plugin_sidechain) {
+        if (sc.source_track_index == cur) {
+          stack.push_back(d_idx);
+        }
+      }
+    }
   }
   return false;
 }

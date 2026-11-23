@@ -2155,17 +2155,6 @@ void RenderProjectAudioBlock(ProjectState& state, HostProcessContext& context,
                              track->rt_sc_r.data(), bs);
     track->rt_sc_valid = true;
 
-    // 4c. Send to aux buses (pre-fader sends use pre-volume signal)
-    for (const auto& send : track->aux_sends) {
-      auto it = state.tracks.find(send.aux_track_index);
-      if (it == state.tracks.end() ||
-          it->second->track_type != Track::TrackType::AUX)
-        continue;
-      d_accumulate_aux_send(bufferL, bufferR, it->second->rt_bus_in_l.data(),
-                            it->second->rt_bus_in_r.data(), bs, send.level);
-    }
-
-    // 5. Apply volume, pan, and mute/solo scope
     const bool scope_soloed = (track->track_type == Track::TrackType::NORMAL)
                                   ? any_normal_soloed
                               : (track->track_type == Track::TrackType::GROUP ||
@@ -2173,9 +2162,37 @@ void RenderProjectAudioBlock(ProjectState& state, HostProcessContext& context,
                                   ? any_bus_soloed
                                   : false;
     bool is_silenced = track->muted || (scope_soloed && !track->soloed);
+
+    // 4c. Send pre-fader aux sends (use pre-volume signal when audible)
+    if (!is_silenced) {
+      for (const auto& send : track->aux_sends) {
+        if (!send.pre_fader) continue;
+        auto it = state.tracks.find(send.aux_track_index);
+        if (it == state.tracks.end() ||
+            it->second->track_type != Track::TrackType::AUX)
+          continue;
+        d_accumulate_aux_send(bufferL, bufferR, it->second->rt_bus_in_l.data(),
+                              it->second->rt_bus_in_r.data(), bs, send.level);
+      }
+    }
+
+    // 5. Apply volume, pan, and mute/solo scope
     float peakL = 0.0f, peakR = 0.0f;
     d_apply_track_gain_and_pan(bufferL, bufferR, bs, track->volume, track->pan,
                                !is_silenced, &peakL, &peakR);
+
+    // 5b. Send post-fader aux sends (use post-volume/pan signal)
+    if (!is_silenced) {
+      for (const auto& send : track->aux_sends) {
+        if (send.pre_fader) continue;
+        auto it = state.tracks.find(send.aux_track_index);
+        if (it == state.tracks.end() ||
+            it->second->track_type != Track::TrackType::AUX)
+          continue;
+        d_accumulate_aux_send(bufferL, bufferR, it->second->rt_bus_in_l.data(),
+                              it->second->rt_bus_in_r.data(), bs, send.level);
+      }
+    }
 
     if (!use_double) {
       for (int i = 0; i < bs; ++i) {
@@ -2250,6 +2267,11 @@ void RenderProjectAudioBlock(ProjectState& state, HostProcessContext& context,
       int av = findBusSlot(send.aux_track_index);
       if (av >= 0 && av != u) ws.bus_indeg[av]++;
     }
+    for (const auto& [pidx, sc] : tr->plugin_sidechain) {
+      if (sc.source_track_index < 0) continue;
+      int su = findBusSlot(sc.source_track_index);
+      if (su >= 0 && su != u) ws.bus_indeg[u]++;
+    }
   }
   int q_head = 0;
   int q_tail = 0;
@@ -2280,6 +2302,17 @@ void RenderProjectAudioBlock(ProjectState& state, HostProcessContext& context,
       if (av >= 0 && av != u && !ws.bus_visited[av]) {
         if (--ws.bus_indeg[av] == 0) {
           ws.bus_queue[q_tail++] = av;
+        }
+      }
+    }
+    for (int dv = 0; dv < bus_count; ++dv) {
+      if (dv == u || ws.bus_visited[dv]) continue;
+      const Track* dtr = state.tracks[ws.bus_indices[dv]].get();
+      for (const auto& [pidx, sc] : dtr->plugin_sidechain) {
+        if (sc.source_track_index == tid) {
+          if (--ws.bus_indeg[dv] == 0) {
+            ws.bus_queue[q_tail++] = dv;
+          }
         }
       }
     }

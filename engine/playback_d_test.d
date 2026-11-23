@@ -14,6 +14,18 @@ import engine.playback_mixer;
   double p2 = advancePlayhead(4.99, 0.02, true, 1.0, 5.0);
   assert(fabs(p2 - 1.01) < 1e-6);
 
+  // 2b. Test playhead advancement when seeking before loopStart (excess < 0)
+  // Seeking to 0.5s with loop [2.0, 4.0] and advancing past 4.0s (e.g. step 3.6s -> 4.1s)
+  // or when currentPos < loopStart and nextPos >= loopEnd: wrapped position must stay in [loopStart, loopEnd)
+  double p2_neg = advancePlayhead(1.5, 2.6, true, 2.0, 4.0);
+  assert(p2_neg >= 2.0 && p2_neg < 4.0);
+  assert(fabs(p2_neg - 2.1) < 1e-6);
+
+  // Also test when currentPos is before loopStart and we use negative time step or wrap from < loopStart
+  double p2_before = advancePlayhead(0.5, 3.6, true, 2.0, 4.0);
+  assert(p2_before >= 2.0 && p2_before < 4.0);
+  assert(fabs(p2_before - 2.1) < 1e-6);
+
   // 3. Test applyTrackGainAndPan
   double[4] bufL = [1.0, -0.5, 0.25, 0.0];
   double[4] bufR = [0.5, 0.5, -0.5, 0.0];

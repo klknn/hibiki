@@ -11,6 +11,13 @@ proto_library(
 )
 
 proto_library(
+    name = "history_proto",
+    srcs = ["history.proto"],
+    visibility = ["//visibility:public"],
+    deps = [":core_proto"],
+)
+
+proto_library(
     name = "commands_proto",
     srcs = ["commands.proto"],
     visibility = ["//visibility:public"],
@@ -35,6 +42,12 @@ cc_proto_library(
 )
 
 cc_proto_library(
+    name = "history_cc_proto",
+    visibility = ["//visibility:public"],
+    deps = [":history_proto"],
+)
+
+cc_proto_library(
     name = "commands_cc_proto",
     visibility = ["//visibility:public"],
     deps = [":commands_proto"],
@@ -51,6 +64,12 @@ java_proto_library(
     name = "core_java_proto",
     visibility = ["//visibility:public"],
     deps = [":core_proto"],
+)
+
+java_proto_library(
+    name = "history_java_proto",
+    visibility = ["//visibility:public"],
+    deps = [":history_proto"],
 )
 
 java_proto_library(
@@ -92,6 +111,16 @@ d_library(
 )
 
 d_library(
+    name = "history_d_proto",
+    srcs = ["history.d"],
+    visibility = ["//visibility:public"],
+    deps = [
+        ":core_d_proto",
+        "//dproto",
+    ],
+)
+
+d_library(
     name = "commands_d_proto",
     srcs = ["commands.d"],
     visibility = ["//visibility:public"],
@@ -125,6 +154,7 @@ d_library(
     deps = [
         ":commands_d_proto",
         ":core_d_proto",
+        ":history_d_proto",
         ":notifications_d_proto",
         ":plugin_worker_d_proto",
         "//dproto",
@@ -138,6 +168,7 @@ cc_test(
     deps = [
         ":commands_cc_proto",
         ":core_cc_proto",
+        ":history_cc_proto",
         ":notifications_cc_proto",
         ":pb_d_bridge",
         ":plugin_worker_cc_proto",

@@ -7,6 +7,7 @@
 
 #include "pb/commands.pb.h"
 #include "pb/core.pb.h"
+#include "pb/history.pb.h"
 #include "pb/notifications.pb.h"
 #include "pb/plugin_worker.pb.h"
 
@@ -18,6 +19,8 @@ extern int d_roundtrip_request(const uint8_t* inData, int inLen,
                                uint8_t* outBuf, int outCapacity);
 extern int d_roundtrip_notification(const uint8_t* inData, int inLen,
                                     uint8_t* outBuf, int outCapacity);
+extern int d_roundtrip_undo_transaction(const uint8_t* inData, int inLen,
+                                        uint8_t* outBuf, int outCapacity);
 extern int d_encode_realtime_process_audio(int numSamples, double sampleRate,
                                            double tempo, const float* samples,
                                            int sampleCount, uint8_t* outBuf,
@@ -340,4 +343,62 @@ TEST_F(PbDInteropTest, StateSyncFullSnapshotAndRequestFullSyncRoundtrip) {
   ASSERT_TRUE(restoredNotif.state_sync().has_full_snapshot());
   EXPECT_EQ(restoredNotif.state_sync().full_snapshot().state_revision(), 25u);
   EXPECT_EQ(restoredNotif.state_sync().full_snapshot().next_entity_id(), 100u);
+}
+
+TEST_F(PbDInteropTest, UndoTransactionAndDeltaOpRoundtrip) {
+  hibiki::pb::history::UndoTransaction tx;
+  tx.set_node_id(7);
+  tx.set_parent_id(3);
+  tx.set_label("Sylph Cutoff");
+  tx.set_timestamp_ms(1700000123456LL);
+  tx.set_coalesce_key("param:100:0:9");
+  tx.add_children_ids(8);
+  tx.add_children_ids(9);
+
+  auto* op1 = tx.add_ops();
+  auto* spp = op1->mutable_set_plugin_param();
+  spp->set_track_index(100);
+  spp->set_track_id(1001);
+  spp->set_plugin_index(0);
+  spp->set_plugin_id(2001);
+  spp->set_param_id(9);
+  spp->set_old_value(0.25f);
+  spp->set_new_value(0.75f);
+
+  auto* op2 = tx.add_ops();
+  auto* stp = op2->mutable_set_track_prop();
+  stp->set_track_index(1);
+  stp->set_track_id(1002);
+  stp->set_track_existed_before(true);
+  stp->mutable_old_state()->set_volume(0.5f);
+  stp->mutable_new_state()->set_volume(0.8f);
+  stp->set_old_value(0.5f);
+  stp->set_new_value(0.8f);
+
+  std::string txBytes;
+  ASSERT_TRUE(tx.SerializeToString(&txBytes));
+  std::vector<uint8_t> outBuf(4096, 0);
+  int dLen = d_roundtrip_undo_transaction(
+      reinterpret_cast<const uint8_t*>(txBytes.data()),
+      static_cast<int>(txBytes.size()), outBuf.data(),
+      static_cast<int>(outBuf.size()));
+  ASSERT_GT(dLen, 0);
+
+  hibiki::pb::history::UndoTransaction restored;
+  ASSERT_TRUE(restored.ParseFromArray(outBuf.data(), dLen));
+  EXPECT_EQ(restored.node_id(), 7u);
+  EXPECT_EQ(restored.parent_id(), 3u);
+  EXPECT_EQ(restored.label(), "Sylph Cutoff");
+  EXPECT_EQ(restored.timestamp_ms(), 1700000123456LL);
+  EXPECT_EQ(restored.coalesce_key(), "param:100:0:9");
+  ASSERT_EQ(restored.children_ids_size(), 2);
+  EXPECT_EQ(restored.children_ids(0), 8u);
+  EXPECT_EQ(restored.children_ids(1), 9u);
+  ASSERT_EQ(restored.ops_size(), 2);
+  ASSERT_TRUE(restored.ops(0).has_set_plugin_param());
+  EXPECT_FLOAT_EQ(restored.ops(0).set_plugin_param().old_value(), 0.25f);
+  EXPECT_FLOAT_EQ(restored.ops(0).set_plugin_param().new_value(), 0.75f);
+  ASSERT_TRUE(restored.ops(1).has_set_track_prop());
+  EXPECT_FLOAT_EQ(restored.ops(1).set_track_prop().old_state().volume(), 0.5f);
+  EXPECT_FLOAT_EQ(restored.ops(1).set_track_prop().new_state().volume(), 0.8f);
 }

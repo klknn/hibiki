@@ -5,6 +5,7 @@ import dproto.proto : Arena, computeProtoSize, decodeProto, encodeProto;
 import dproto.wire : RealtimeAudioPacket, encodeRealtimeProcessAudio;
 import pb.commands : Request;
 import pb.core : Project;
+import pb.history : UndoTransaction;
 import pb.notifications : Notification;
 
 extern (C++) int hibiki_d_rt_init() {
@@ -71,6 +72,26 @@ extern (C++) int d_roundtrip_notification(const(ubyte)* inData, int inLen,
   }
   size_t written = encodeProto(notif, outBuf[0 .. outCapacity]);
   if (written == 0 && computeProtoSize(notif) > 0) {
+    return -1;
+  }
+  return cast(int)written;
+}
+
+/// Decodes a C++-serialized UndoTransaction in D using Arena and re-encodes it directly into outBuf without GC.
+extern (C++) int d_roundtrip_undo_transaction(const(ubyte)* inData, int inLen,
+    ubyte* outBuf, int outCapacity) @nogc nothrow {
+  if (inData is null || inLen < 0 || outBuf is null || outCapacity <= 0) {
+    return -1;
+  }
+  const(ubyte)[] slice = inData[0 .. inLen];
+  UndoTransaction tx;
+  ubyte[65536] scratch;
+  Arena arena = Arena(scratch[]);
+  if (!decodeProto(slice, tx, arena)) {
+    return -1;
+  }
+  size_t written = encodeProto(tx, outBuf[0 .. outCapacity]);
+  if (written == 0 && computeProtoSize(tx) > 0) {
     return -1;
   }
   return cast(int)written;

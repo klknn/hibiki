@@ -93,12 +93,21 @@ cc_library(
 d_library(
     name = "history_d",
     srcs = ["history.d"],
+    deps = [
+        "//dproto",
+        "//pb:core_d_proto",
+        "//pb:history_d_proto",
+    ],
 )
 
 cc_library(
     name = "history",
     srcs = ["history.cpp"],
     hdrs = ["history.hpp"],
+    deps = [
+        "//pb:core_cc_proto",
+        "//pb:history_cc_proto",
+    ],
 )
 
 d_library(

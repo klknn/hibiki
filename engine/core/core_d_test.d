@@ -12,6 +12,7 @@ import engine.core.resample;
 import engine.instruments.adsr;
 import engine.instruments.multi_point_envelope;
 import pb.core : AutomationPoint;
+import pb.history : DeltaOp, SetPluginParamDelta, UndoTransaction;
 
 @nogc nothrow unittest {
   // 1. Math utilities
@@ -73,6 +74,66 @@ import pb.core : AutomationPoint;
   assert(outState == [4]);
   assert(hist.redo([4], outState));
   assert(outState == [5]);
+
+  // 6b. HistoryManagerD Undo Tree branching, switchToNode, and 50-event coalescing
+  HistoryManagerD treeHist;
+  treeHist.pushState([10], "Init->A", 100);
+  // Undo from node 1 (recording state [20] at node 1) back to root node 0
+  assert(treeHist.undo([20], outState));
+  assert(outState == [10]);
+  // Push sibling branch B from root node 0
+  treeHist.pushState([10], "Init->B", 200);
+  assert(treeHist.currentNodeId() == 2);
+  assert(treeHist.childrenIds(0).length == 2);
+  assert(treeHist.childrenIds(0)[0] == 1);
+  assert(treeHist.childrenIds(0)[1] == 2);
+
+  // Switch directly from branch B (node 2, state [30]) to sibling branch A (node 1)
+  assert(treeHist.switchToNode(1, [30], outState));
+  assert(treeHist.currentNodeId() == 1);
+  assert(outState == [20]);
+
+  // Switch back to branch B (node 2)
+  assert(treeHist.switchToNode(2, [20], outState));
+  assert(treeHist.currentNodeId() == 2);
+  assert(outState == [30]);
+
+  // Coalesce 50 rapid parameter events (10ms apart, <= 400ms) into 1 UndoTransaction
+  HistoryManagerD coalHist;
+  float initVal = 0.1f;
+  float prevVal = initVal;
+  ulong coalNodeId = 0;
+  foreach (i; 1 .. 51) {
+    float nextVal = initVal + (0.8f * cast(float)i / 50.0f);
+    UndoTransaction tx;
+    tx.label = "Sylph Cutoff";
+    tx.timestamp_ms = 1000 + i * 10;
+    tx.coalesce_key = "param:100:0:9";
+    DeltaOp op;
+    SetPluginParamDelta spd;
+    spd.track_index = 100;
+    spd.plugin_index = 0;
+    spd.param_id = 9;
+    spd.old_value = prevVal;
+    spd.new_value = nextVal;
+    op.set_plugin_param.set(spd);
+    tx.ops = [op];
+    ulong nid = coalHist.pushTransaction(tx);
+    if (i == 1) {
+      coalNodeId = nid;
+    } else {
+      assert(nid == coalNodeId);
+    }
+    prevVal = nextVal;
+  }
+  assert(coalHist.undoCount() == 1);
+  assert(coalHist.nodeCount() == 2);
+  UndoTransaction undoneCoal;
+  assert(coalHist.undoTransaction(undoneCoal));
+  assert(undoneCoal.ops.length == 1);
+  assert(undoneCoal.ops[0].set_plugin_param.hasValue);
+  assert(fabs(undoneCoal.ops[0].set_plugin_param.value.old_value - 0.1f) < 1e-6f);
+  assert(fabs(undoneCoal.ops[0].set_plugin_param.value.new_value - 0.9f) < 1e-6f);
 
   // 7. ProjectStateD & automation tests
   assert(beatsToSec(4.0, 120.0) == 2.0);

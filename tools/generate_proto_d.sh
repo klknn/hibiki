@@ -16,6 +16,7 @@ PLUGIN_PATH="bazel-bin/tools/protoc-gen-d/protoc-gen-d"
   --d_out=. \
   -I. \
   pb/core.proto \
+  pb/history.proto \
   pb/commands.proto \
   pb/notifications.proto \
   pb/plugin_worker.proto

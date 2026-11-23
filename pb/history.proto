@@ -1,0 +1,214 @@
+// Delta Transaction Log & Undo Tree schema for Hibiki DAW (Phase 2).
+//
+// Models every document mutation as a reversible `(before, after)` DeltaOp
+// grouped into tree-structured UndoTransactions (with parent_id, children_ids,
+// timestamp_ms, and coalesce_key for continuous parameter/drag merging).
+
+syntax = "proto3";
+
+package hibiki.pb.history;
+
+option java_package = "hibiki.pb.history";
+option java_outer_classname = "HistoryProto";
+option java_multiple_files = true;
+
+import "pb/core.proto";
+
+// Reversible plugin parameter change (O(1) undo/redo, coalescable).
+message SetPluginParamDelta {
+  uint32 track_index = 1;
+  uint64 track_id = 2;
+  uint32 plugin_index = 3;
+  uint64 plugin_id = 4;
+  uint32 param_id = 5;
+  float old_value = 6;
+  float new_value = 7;
+}
+
+// Snapshot of mutable track/mixer/project properties for SetTrackPropDelta.
+message TrackPropState {
+  optional float volume = 1;
+  optional float pan = 2;
+  optional bool muted = 3;
+  optional bool soloed = 4;
+  optional float eq_low = 5;
+  optional float eq_mid = 6;
+  optional float eq_high = 7;
+  optional float stereo_sep = 8;
+  optional hibiki.pb.core.TrackType track_type = 9;
+  optional int32 output_track_index = 10;
+  optional int32 group_parent_index = 11;
+  repeated hibiki.pb.core.AuxSend aux_sends = 12;
+  bool update_aux_sends = 13;
+  optional string name = 14;
+  optional bool record_armed = 15;
+  optional float project_bpm = 16;
+  optional uint32 plugin_index = 17;
+  optional bool plugin_bypassed = 18;
+  optional float plugin_mix = 19;
+  optional int32 plugin_sidechain_track_index = 20;
+}
+
+// Reversible track/mixer property change (volume, pan, mute, solo, EQ,
+// stereo_sep, routing, name, arm, plugin bypass/mix/sidechain, project BPM).
+message SetTrackPropDelta {
+  uint32 track_index = 1;
+  uint64 track_id = 2;
+  bool track_existed_before = 3;
+  TrackPropState old_state = 4;
+  TrackPropState new_state = 5;
+  float old_value = 6;
+  float new_value = 7;
+}
+
+// Reversible Piano Roll MIDI note batch edit on a timeline or session clip.
+message MidiNoteDelta {
+  uint32 track_index = 1;
+  uint64 track_id = 2;
+  int32 session_slot = 3;         // >= 0 for session slot, -1 for timeline clip
+  int32 timeline_clip_index = 4;  // >= 0 for timeline clip, -1 for session slot
+  uint64 clip_id = 5;
+  uint32 resolution = 6;
+  repeated hibiki.pb.core.MidiEvent old_events = 7;
+  repeated hibiki.pb.core.MidiEvent new_events = 8;
+  float old_duration_beats = 9;
+  float new_duration_beats = 10;
+}
+
+// Reversible Channel Rack / Step Sequencer / Pattern edit.
+message StepSequencerDelta {
+  uint32 pattern_index = 1;
+  uint64 pattern_id = 2;
+  uint32 channel_index = 3;
+  uint64 channel_id = 4;
+  int32 step_index = 5;   // -1 if not a single-step edit
+  int32 graph_param = 6;  // -1=step toggle, 0=vel, 1=pitch, 2=pan, 3=shift
+  bool old_step_enabled = 7;
+  bool new_step_enabled = 8;
+  float old_value = 9;
+  float new_value = 10;
+  bool update_notes = 11;
+  repeated hibiki.pb.core.MidiEvent old_notes = 12;
+  repeated hibiki.pb.core.MidiEvent new_notes = 13;
+  bool pattern_existed_before = 14;
+  optional hibiki.pb.core.SequencerPattern old_pattern = 15;
+  optional hibiki.pb.core.SequencerPattern new_pattern = 16;
+  bool channel_existed_before = 17;
+  optional hibiki.pb.core.SequencerChannel old_channel = 18;
+  optional hibiki.pb.core.SequencerChannel new_channel = 19;
+}
+
+// Snapshot of a clip's timeline/session/automation transform attributes.
+message ClipTransformState {
+  uint32 track_index = 1;
+  uint64 track_id = 2;
+  int32 lane_index = 3;    // -1 for timeline/session, >= 0 for automation lane
+  int32 session_slot = 4;  // -1 for timeline/automation, >= 0 for session slot
+  uint32 clip_index = 5;
+  float start_time_sec = 6;
+  float duration_beats = 7;
+  float duration_sec = 8;
+  float trim_start_beats = 9;
+  float fade_in_sec = 10;
+  float fade_out_sec = 11;
+  float gain = 12;
+  bool is_loop = 13;
+  float loop_interval_beats = 14;
+  bool muted = 15;
+  string name = 16;
+}
+
+// Reversible clip transform (move, cross-track move, resize, trim, fade, gain,
+// loop, mute, rename).
+message ClipTransformDelta {
+  uint64 clip_id = 1;
+  ClipTransformState old_state = 2;
+  ClipTransformState new_state = 3;
+}
+
+// Reversible automation breakpoint curve edit.
+message AutomationPointDelta {
+  uint32 track_index = 1;
+  uint64 track_id = 2;
+  uint32 lane_index = 3;
+  uint32 clip_index = 4;
+  uint64 clip_id = 5;
+  repeated hibiki.pb.core.AutomationPoint old_points = 6;
+  repeated hibiki.pb.core.AutomationPoint new_points = 7;
+}
+
+// Reversible structural insert/remove/update of a Track or AutomationLane.
+message TrackEntityDelta {
+  uint32 track_index = 1;
+  uint64 track_id = 2;
+  bool existed_before = 3;
+  bool exists_after = 4;
+  optional hibiki.pb.core.Track old_track = 5;
+  optional hibiki.pb.core.Track new_track = 6;
+  int32 lane_index = 7;  // >= 0 when adding/removing a single AutomationLane
+  optional hibiki.pb.core.AutomationLane old_lane = 8;
+  optional hibiki.pb.core.AutomationLane new_lane = 9;
+}
+
+// Reversible structural insert/remove/replace/reorder of a Plugin on a Track.
+message PluginEntityDelta {
+  enum OpType {
+    OP_INSERT_OR_REPLACE = 0;
+    OP_REMOVE = 1;
+    OP_REORDER = 2;
+  }
+  OpType op_type = 1;
+  uint32 track_index = 2;
+  uint64 track_id = 3;
+  uint32 plugin_index = 4;
+  uint64 plugin_id = 5;
+  uint32 target_plugin_index = 6;  // Destination index for OP_REORDER
+  optional hibiki.pb.core.Plugin old_plugin = 7;
+  optional hibiki.pb.core.Plugin new_plugin = 8;
+  bool old_bypassed = 9;
+  bool new_bypassed = 10;
+  float old_mix = 11;
+  float new_mix = 12;
+}
+
+// Reversible structural insert/remove/replace of a Timeline, Session, or
+// Automation Clip.
+message ClipEntityDelta {
+  uint32 track_index = 1;
+  uint64 track_id = 2;
+  int32 session_slot = 3;  // >= 0 for session slot clip, -1 otherwise
+  int32 lane_index = 4;    // >= 0 for automation lane clip, -1 otherwise
+  uint32 clip_index = 5;
+  uint64 clip_id = 6;
+  optional hibiki.pb.core.TimelineClip old_timeline_clip = 7;
+  optional hibiki.pb.core.TimelineClip new_timeline_clip = 8;
+  optional hibiki.pb.core.Clip old_session_clip = 9;
+  optional hibiki.pb.core.Clip new_session_clip = 10;
+}
+
+// Atomic reversible operation within an UndoTransaction.
+message DeltaOp {
+  oneof op {
+    SetPluginParamDelta set_plugin_param = 1;
+    SetTrackPropDelta set_track_prop = 2;
+    MidiNoteDelta midi_note = 3;
+    StepSequencerDelta step_seq = 4;
+    ClipTransformDelta clip_transform = 5;
+    AutomationPointDelta automation_point = 6;
+    TrackEntityDelta track_entity = 7;
+    PluginEntityDelta plugin_entity = 8;
+    ClipEntityDelta clip_entity = 9;
+    bytes full_snapshot_fallback = 99;
+  }
+}
+
+// Node in the Undo Tree representing one user-visible or coalesced transaction.
+message UndoTransaction {
+  uint64 node_id = 1;
+  uint64 parent_id = 2;
+  string label = 3;
+  int64 timestamp_ms = 4;
+  string coalesce_key = 5;
+  repeated DeltaOp ops = 6;
+  repeated uint64 children_ids = 7;
+}

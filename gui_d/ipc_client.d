@@ -4,9 +4,9 @@ import core.stdc.string : memcpy;
 import dproto.proto : Arena, computeProtoSize, decodeProto, encodeProto;
 import pb.commands : AudioEditorCmd, AutomationCmd, DrumPadCmd, ListAudioInputs,
   ListMidiInputs, MidiCmd, PluginCmd, PluginHostMode,
-  ProjectCmd, Request, ScanRemotePlugins,
-  SendVirtualMidi, SequencerCmd, SetAudioBufferSize, SetPluginHostMode,
-  SetProcessingPrecision, TrackCmd, TransportCmd;
+  ProjectCmd, Request, RequestFullSync,
+  ScanRemotePlugins, SendVirtualMidi, SequencerCmd, SetAudioBufferSize,
+  SetPluginHostMode, SetProcessingPrecision, TrackCmd, TransportCmd;
 import pb.core : Clip, EntityRef, MidiEvent, PbAutoPoint = AutomationPoint,
   PbPlaybackMode = PlaybackMode, TrackType;
 import pb.notifications : Notification;
@@ -916,6 +916,14 @@ Request makeClearHistoryRequest() @safe {
   return req;
 }
 
+Request makeRequestFullSyncRequest(ulong lastAppliedRevision = 0) @safe {
+  Request req;
+  RequestFullSync cmd;
+  cmd.last_applied_revision = lastAppliedRevision;
+  req.request_full_sync.set(cmd);
+  return req;
+}
+
 Request makeSequencerPatternLengthRequest(int patIdx, int lengthSteps) @safe {
   Request req;
   SequencerCmd cmd;
@@ -1482,4 +1490,11 @@ unittest {
   idleClient.stop();
   idleClient.stop();
   assert(!idleErr && !idleClient.isRunning(), "Expected idempotent stop() on unstarted client");
+
+  // 11. Test RequestFullSync round-trip encoding
+  auto rSync = makeRequestFullSyncRequest(42);
+  Request syncDec;
+  assert(decodeProto(encodeLengthPrefixedRequest(rSync)[4 .. $], syncDec));
+  assert(syncDec.request_full_sync.hasValue);
+  assert(syncDec.request_full_sync.value.last_applied_revision == 42);
 }

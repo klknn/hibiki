@@ -2,8 +2,14 @@ module gui_d.transport_model;
 
 import core.stdc.math : expf, sinf;
 import gui_d.theme : FlPalette, FlThemeId, getFlPalette;
-import pb.core : MidiEvent, PbPlaybackMode = PlaybackMode, TransportState;
-import pb.notifications : Notification, PluginDescription;
+import pb.core : MidiEvent, PbClipType = ClipType, PbPlaybackMode = PlaybackMode,
+  PbPlugin = Plugin, PbProject = Project,
+  PbSequencerChannel = SequencerChannel,
+  PbSequencerPattern = SequencerPattern, PbTimelineClip = TimelineClip,
+  PbTrack = Track, TransportState;
+import pb.notifications : ChannelDiff, ClipDiff, Notification, PatternDiff,
+  PluginDescription,
+  PluginParamDiff, ProjectMetaDiff, StateDiff, StateSync, TrackDiff;
 import std.conv : to;
 import std.format : format;
 
@@ -93,6 +99,8 @@ struct TimeMarkerState {
 
 /// Timeline / Playlist clip state for a track.
 struct TimelineClipState {
+  ulong clipId = 0;
+  ulong patternId = 0;
   int clipIndex = 0;
   int laneIndex = 0;
   int patternIndex = 0;
@@ -134,6 +142,7 @@ struct DrumPadSlotState {
 
 /// Loaded plugin slot on a Channel or Mixer Insert FX Rack.
 struct PluginSlotState {
+  ulong pluginId = 0;
   int pluginIndex = 0;
   string name = "Plugin";
   string uri;
@@ -172,6 +181,7 @@ struct PluginSlotState {
 
 /// Channel Rack generator/sampler row with 16-step sequencer, Graph Editor values, and mixer routing.
 struct ChannelState {
+  ulong channelId = 0;
   int index = 0;
   string name = "Channel";
   string uri = "builtin://3xosc";
@@ -210,6 +220,7 @@ struct ChannelPatternSteps {
   float[64] stepPans;
   float[64] stepShifts;
   MidiEvent[] notes;
+  ulong channelId = 0;
 
   void initDefaults() @safe {
     foreach (i; 0 .. 64) {
@@ -229,10 +240,12 @@ struct PatternState {
   uint color = 0x00385770;
   int lengthSteps = 16;
   ChannelPatternSteps[] channelSteps;
+  ulong patternId = 0;
 }
 
 /// Mixer Insert (Master + Inserts 1..12) and Playlist Track Lane state.
 struct TrackStripState {
+  ulong trackId = 0;
   int index = 0;
   string name = "Track";
   uint color = 0x00385770;
@@ -322,6 +335,20 @@ float[] generateSampleWaveform(size_t count = 768, uint seed = 1, bool isLoop = 
 /// UI-side FL Studio 2026 DAW state model synchronized with `hbk-play` notifications.
 struct TransportModel {
   FlThemeId themeId = FlThemeId.DEFAULT_DARK;
+
+  // Phase 1 SSOT & Revisioned State Sync tracking
+  ulong lastAppliedRevision = 0;
+  bool engineConnected = false;
+  bool pendingFullSync = false;
+
+  /// Returns true and clears the flag if a revision gap or drift requires `RequestFullSync`.
+  bool consumeFullSyncRequest(out ulong lastRev) @safe nothrow {
+    lastRev = lastAppliedRevision;
+    if (!pendingFullSync)
+      return false;
+    pendingFullSync = false;
+    return true;
+  }
 
   double playheadPosSec = 0.0;
   double bpm = 140.0;
@@ -448,7 +475,8 @@ struct TransportModel {
     return getFlPalette(themeId);
   }
 
-  /// Creates a rich built-in plugin slot template for generators or effects.
+  /// Creates a metadata-only plugin slot stub (no fabricated dummy parameters;
+  /// real parameters are populated exclusively by Engine `StateSync` / `ParamList`).
   static PluginSlotState makeDefaultPluginSlot(string name, string uri, bool isInst,
       int idx = 0) @safe {
     PluginSlotState slot;
@@ -458,34 +486,13 @@ struct TransportModel {
     slot.enabled = true;
     slot.mix = 1.0f;
     slot.isInstrument = isInst;
-    slot.presets = [
-      "Default", "Warm Analog", "Punchy Club", "Wide Stereo", "Init"
-    ];
     if (uri == "builtin://sylph") {
-      // Sylph exposes curated Trance/Kick presets & 71 parameters synced on load/selection.
       slot.presets = [
         "Trance Lead", "Hard Kick", "909 Punch", "Pluck", "Hive Pad", "Psy Bass"
       ];
-      return slot;
-    }
-    if (isInst) {
-      slot.params = [
-        ParamItemState(0, "Cutoff", 0.65f, 0.65f),
-        ParamItemState(1, "Resonance", 0.30f, 0.30f),
-        ParamItemState(2, "Env Mod", 0.48f, 0.48f),
-        ParamItemState(3, "Drive", 0.22f, 0.22f),
-        ParamItemState(4, "Attack", 0.05f, 0.05f),
-        ParamItemState(5, "Decay", 0.55f, 0.55f),
-        ParamItemState(6, "Sustain", 0.70f, 0.70f),
-        ParamItemState(7, "Release", 0.35f, 0.35f),
-      ];
     } else {
-      slot.params = [
-        ParamItemState(0, "Amount / Drive", 0.52f, 0.52f),
-        ParamItemState(1, "Tone / Freq", 0.60f, 0.60f),
-        ParamItemState(2, "Feedback / Time", 0.38f, 0.38f),
-        ParamItemState(3, "Stereo Width", 0.66f, 0.66f),
-        ParamItemState(4, "Output Gain", 0.75f, 0.75f),
+      slot.presets = [
+        "Default", "Warm Analog", "Punchy Club", "Wide Stereo", "Init"
       ];
     }
     return slot;
@@ -1021,6 +1028,654 @@ struct TransportModel {
     return null;
   }
 
+  /// Stable entity-ID lookup helpers (Phase 1 SSOT).
+  TrackStripState* findTrackById(ulong id) @trusted {
+    if (id == 0)
+      return null;
+    foreach (ref t; tracks) {
+      if (t.trackId == id)
+        return &t;
+    }
+    return null;
+  }
+
+  PluginSlotState* findPluginById(ulong id) @trusted {
+    if (id == 0)
+      return null;
+    foreach (ref ch; channels) {
+      if (ch.generatorPlugin.pluginId == id)
+        return &ch.generatorPlugin;
+    }
+    foreach (ref t; tracks) {
+      foreach (ref p; t.plugins) {
+        if (p.pluginId == id)
+          return &p;
+      }
+    }
+    return null;
+  }
+
+  TimelineClipState* findClipById(ulong id) @trusted {
+    if (id == 0)
+      return null;
+    foreach (ref t; tracks) {
+      foreach (ref c; t.clips) {
+        if (c.clipId == id)
+          return &c;
+      }
+    }
+    return null;
+  }
+
+  ChannelState* findChannelById(ulong id) @trusted {
+    if (id == 0)
+      return null;
+    foreach (ref ch; channels) {
+      if (ch.channelId == id)
+        return &ch;
+    }
+    return null;
+  }
+
+  PatternState* findPatternById(ulong id) @trusted {
+    if (id == 0)
+      return null;
+    foreach (ref pat; patterns) {
+      if (pat.patternId == id)
+        return &pat;
+    }
+    return null;
+  }
+
+  private PluginSlotState convertPbPlugin(ref const(PbPlugin) pbPlug,
+      bool bypassed, float mix,
+      bool hasExisting = false, PluginSlotState existing = PluginSlotState.init) const @safe {
+    PluginSlotState slot;
+    if (hasExisting) {
+      slot = existing;
+    }
+    slot.pluginId = pbPlug.plugin_id;
+    slot.pluginIndex = cast(int)pbPlug.plugin_index;
+    if (pbPlug.name.length > 0)
+      slot.name = pbPlug.name.idup;
+    else if (slot.name.length == 0)
+      slot.name = "Plugin";
+    if (pbPlug.path.length > 0)
+      slot.uri = pbPlug.path.idup;
+    slot.isInstrument = pbPlug.is_instrument;
+    slot.enabled = !bypassed;
+    slot.mix = mix;
+    if (slot.uri == "builtin://sylph") {
+      slot.presets = [
+        "Trance Lead", "Hard Kick", "909 Punch", "Pluck", "Hive Pad", "Psy Bass"
+      ];
+    } else if (slot.presets.length == 0) {
+      slot.presets = [
+        "Default", "Warm Analog", "Punchy Club", "Wide Stereo", "Init"
+      ];
+    }
+    if (pbPlug.params.length > 0) {
+      slot.params.length = 0;
+      foreach (const ref pm; pbPlug.params) {
+        ParamItemState item;
+        item.id = pm.id;
+        item.name = pm.name.idup;
+        item.defaultValue = pm.default_value;
+        item.currentValue = pm.current_value;
+        slot.params ~= item;
+      }
+    }
+    return slot;
+  }
+
+  private TimelineClipState convertPbTimelineClip(ref const(PbTimelineClip) tc) const @safe {
+    TimelineClipState c;
+    c.clipId = tc.clip_id;
+    c.clipIndex = cast(int)tc.clip_index;
+    c.patternId = tc.pattern_id;
+    const bool isPat = tc.pattern_index.hasValue && tc.pattern_index.value >= 0;
+    const int patIdx = isPat ? tc.pattern_index.value : 0;
+    c.patternIndex = patIdx;
+    c.startTimeSec = tc.start_time_sec;
+    const double secPerBeat = 60.0 / (bpm > 0.0 ? bpm : 140.0);
+    if (tc.duration_beats > 0.0f) {
+      c.durationSec = cast(double)tc.duration_beats * secPerBeat;
+    } else if (tc.clip.duration_sec > 0.0f) {
+      c.durationSec = tc.clip.duration_sec;
+    } else if (tc.clip.duration_beats > 0.0f) {
+      c.durationSec = cast(double)tc.clip.duration_beats * secPerBeat;
+    } else {
+      c.durationSec = 4.0 * secPerBeat;
+    }
+    c.trimStartBeats = tc.clip.trim_start_beats;
+    c.muted = tc.muted;
+    c.path = tc.clip.path.idup;
+    c.waveform = tc.clip.waveform_summary.dup;
+    if (isPat) {
+      c.kind = PlaylistClipKind.PATTERN;
+      if (patIdx >= 0 && patIdx < cast(int)patterns.length) {
+        c.name = patterns[patIdx].name.length > 0 ? patterns[patIdx].name : "Pattern";
+        c.color = patterns[patIdx].color;
+      } else {
+        c.name = tc.clip.name.length > 0 ? tc.clip.name.idup : "Pattern";
+        c.color = palette().clipPattern;
+      }
+    } else if (tc.clip.type == PbClipType.CLIP_TYPE_MIDI) {
+      c.kind = PlaylistClipKind.MIDI;
+      c.name = tc.clip.name.length > 0 ? tc.clip.name.idup : "MIDI Clip";
+      c.color = palette().clipPattern;
+    } else if (tc.clip.type == PbClipType.CLIP_TYPE_AUDIO) {
+      c.kind = PlaylistClipKind.AUDIO;
+      c.name = tc.clip.name.length > 0 ? tc.clip.name.idup : "Audio Clip";
+      c.color = palette().clipAudio;
+    } else if (tc.clip.type == PbClipType.CLIP_TYPE_AUTOMATION) {
+      c.kind = PlaylistClipKind.AUTOMATION;
+      c.name = tc.clip.name.length > 0 ? tc.clip.name.idup : "Automation";
+      c.color = palette().clipAutomation;
+    } else {
+      c.kind = tc.clip.waveform_summary.length > 0 ? PlaylistClipKind.AUDIO
+        : PlaylistClipKind.PATTERN;
+      c.name = tc.clip.name.length > 0 ? tc.clip.name.idup : "Clip";
+      c.color = c.kind == PlaylistClipKind.AUDIO ? palette().clipAudio : palette()
+        .clipPattern;
+    }
+    return c;
+  }
+
+  private void applyPbTrack(ref const(PbTrack) pbTrk) @safe {
+    const int trkIdx = cast(int)pbTrk.track_index;
+    if (trkIdx >= 100) {
+      const int chIdx = trkIdx - 100;
+      if (chIdx >= 0 && chIdx < cast(int)channels.length) {
+        if (pbTrk.name.length > 0)
+          channels[chIdx].name = pbTrk.name.idup;
+        if (pbTrk.volume.hasValue)
+          channels[chIdx].volume = pbTrk.volume.value;
+        if (pbTrk.pan.hasValue)
+          channels[chIdx].pan = pbTrk.pan.value;
+        channels[chIdx].muted = pbTrk.muted;
+        channels[chIdx].soloed = pbTrk.soloed;
+        if (pbTrk.output_track_index >= 0)
+          channels[chIdx].mixerInsert = pbTrk.output_track_index;
+        if (pbTrk.plugins.length > 0) {
+          bool byp = false;
+          foreach (b; pbTrk.bypassed_plugins) {
+            if (b == 0) {
+              byp = true;
+              break;
+            }
+          }
+          const float mix = pbTrk.plugin_mix.length > 0 ? pbTrk.plugin_mix[0] : 1.0f;
+          channels[chIdx].generatorPlugin = convertPbPlugin(pbTrk.plugins[0],
+              byp, mix, true, channels[chIdx].generatorPlugin);
+        }
+      }
+      return;
+    }
+
+    size_t arrIdx = size_t.max;
+    if (pbTrk.track_id != 0) {
+      foreach (i, ref t; tracks) {
+        if (t.trackId == pbTrk.track_id) {
+          arrIdx = i;
+          break;
+        }
+      }
+    }
+    if (arrIdx == size_t.max) {
+      arrIdx = ensureTrackIndex(trkIdx);
+    }
+    auto t = &tracks[arrIdx];
+    t.trackId = pbTrk.track_id;
+    t.index = trkIdx;
+    if (pbTrk.name.length > 0)
+      t.name = pbTrk.name.idup;
+    if (pbTrk.volume.hasValue)
+      t.volume = pbTrk.volume.value;
+    if (pbTrk.pan.hasValue)
+      t.pan = pbTrk.pan.value;
+    if (pbTrk.eq_low.hasValue)
+      t.eqLow = pbTrk.eq_low.value;
+    if (pbTrk.eq_mid.hasValue)
+      t.eqMid = pbTrk.eq_mid.value;
+    if (pbTrk.eq_high.hasValue)
+      t.eqHigh = pbTrk.eq_high.value;
+    if (pbTrk.stereo_sep.hasValue)
+      t.stereoSep = pbTrk.stereo_sep.value;
+    t.muted = pbTrk.muted;
+    t.soloed = pbTrk.soloed;
+    t.recordArmed = pbTrk.record_armed;
+    t.routedTo = pbTrk.output_track_index < 0 ? 0 : pbTrk.output_track_index;
+
+    PluginSlotState[] prevPlugins = t.plugins.dup;
+    t.plugins.length = 0;
+    foreach (pi, const ref pbPlug; pbTrk.plugins) {
+      bool byp = false;
+      foreach (b; pbTrk.bypassed_plugins) {
+        if (b == cast(int)pi || b == cast(int)pbPlug.plugin_index) {
+          byp = true;
+          break;
+        }
+      }
+      const float mix = (pi < pbTrk.plugin_mix.length) ? pbTrk.plugin_mix[pi] : 1.0f;
+      bool hasExisting = false;
+      PluginSlotState existingSlot;
+      foreach (ref prev; prevPlugins) {
+        if ((pbPlug.plugin_id != 0 && prev.pluginId == pbPlug.plugin_id) ||
+            prev.pluginIndex == cast(int)pbPlug.plugin_index) {
+          hasExisting = true;
+          existingSlot = prev;
+          break;
+        }
+      }
+      auto slot = convertPbPlugin(pbPlug, byp, mix, hasExisting, existingSlot);
+      slot.pluginIndex = cast(int)pi;
+      t.plugins ~= slot;
+    }
+
+    t.clips.length = 0;
+    foreach (const ref tc; pbTrk.timeline_clips) {
+      t.clips ~= convertPbTimelineClip(tc);
+    }
+    const double secPerBeat = 60.0 / (bpm > 0.0 ? bpm : 140.0);
+    foreach (const ref lane; pbTrk.automation_lanes) {
+      foreach (ci, const ref ptc; lane.clips) {
+        TimelineClipState ac;
+        ac.clipId = ptc.clip_id;
+        ac.clipIndex = cast(int)ci;
+        ac.laneIndex = cast(int)lane.lane_id;
+        ac.pluginIndex = cast(int)lane.plugin_index;
+        ac.paramId = lane.param_id;
+        ac.kind = PlaylistClipKind.AUTOMATION;
+        ac.color = palette().clipAutomation;
+        ac.name = ptc.clip.name.length > 0 ? ptc.clip.name.idup
+          : (lane.param_name.length > 0 ? lane.param_name.idup : "Automation");
+        ac.startTimeSec = ptc.start_time_sec;
+        const double durBeats = ptc.duration_beats > 0.0f ?
+          cast(double)ptc.duration_beats
+          : (ptc.clip.duration_beats > 0.0f ? cast(double)ptc.clip.duration_beats : 4.0);
+        ac.durationSec = durBeats * secPerBeat;
+        ac.muted = ptc.muted;
+        foreach (const ref pt; ptc.clip.automation_points) {
+          double nt = durBeats > 0.0 ? (cast(double)pt.time_beats / durBeats) : 0.0;
+          if (nt < 0.0)
+            nt = 0.0;
+          else if (nt > 1.0)
+            nt = 1.0;
+          float v = pt.value;
+          if (v < 0.0f)
+            v = 0.0f;
+          else if (v > 1.0f)
+            v = 1.0f;
+          ac.autoPoints ~= AutomationPoint(nt, v);
+        }
+        t.clips ~= ac;
+      }
+    }
+  }
+
+  private PatternState convertPbPattern(ref const(PbSequencerPattern) sp) const @safe {
+    PatternState pat;
+    pat.patternId = sp.pattern_id;
+    pat.index = cast(int)sp.pattern_index;
+    pat.name = sp.name.length > 0 ? sp.name.idup : format("Pattern %d", pat.index + 1);
+    pat.color = sp.color != 0 ? sp.color : palette().clipPattern;
+    pat.lengthSteps = sp.length_steps > 0 ? sp.length_steps : 16;
+    foreach (const ref cp; sp.channels) {
+      ChannelPatternSteps cpe;
+      cpe.channelId = cp.channel_id;
+      cpe.channelIndex = cast(int)cp.channel_index;
+      foreach (i; 0 .. 64) {
+        cpe.steps[i] = (i < cp.steps.length) ? cp.steps[i] : false;
+        cpe.stepVelocities[i] = (i < cp.step_velocities.length) ? cp
+          .step_velocities[i] : 0.78f;
+        cpe.stepPitches[i] = (i < cp.step_pitches.length) ? cp.step_pitches[i] : 0.0f;
+        cpe.stepPans[i] = (i < cp.step_pans.length) ? cp.step_pans[i] : 0.0f;
+        cpe.stepShifts[i] = (i < cp.step_shifts.length) ? cp.step_shifts[i] : 0.0f;
+      }
+      cpe.notes = cp.notes.dup;
+      pat.channelSteps ~= cpe;
+    }
+    return pat;
+  }
+
+  private ChannelState convertPbChannel(ref const(PbSequencerChannel) sc,
+      bool hasPrev = false, ChannelState prev = ChannelState.init) const @safe {
+    ChannelState ch;
+    ch.initDefaults();
+    ch.channelId = sc.channel_id;
+    ch.index = cast(int)sc.channel_index;
+    ch.name = sc.name.idup;
+    ch.uri = sc.uri.idup;
+    ch.category = sc.category.length > 0 ? sc.category.idup : "Synths";
+    ch.color = sc.color != 0 ? sc.color : palette().clipPattern;
+    ch.mixerInsert = sc.mixer_insert >= 0 ? sc.mixer_insert : 0;
+    ch.volume = sc.volume;
+    ch.pan = sc.pan;
+    ch.muted = sc.muted;
+    ch.soloed = sc.soloed;
+    if (hasPrev && prev.uri == ch.uri) {
+      ch.generatorPlugin = prev.generatorPlugin;
+      ch.steps = prev.steps;
+      ch.stepVelocities = prev.stepVelocities;
+      ch.stepPitches = prev.stepPitches;
+      ch.stepPans = prev.stepPans;
+      ch.stepShifts = prev.stepShifts;
+      ch.notes = prev.notes.dup;
+    } else {
+      ch.generatorPlugin = makeDefaultPluginSlot(ch.name, ch.uri, true, 0);
+    }
+    return ch;
+  }
+
+  /// Applies an authoritative full `pb.core.Project` snapshot from the Engine.
+  void applyFullProjectSnapshot(ref const(PbProject) proj) @safe {
+    if (proj.bpm > 0.0f)
+      bpm = proj.bpm;
+    playheadPosSec = proj.playhead_sec;
+    if (proj.transport_state != TransportState.TRANSPORT_STATE_UNSPECIFIED) {
+      isPlaying = (
+          proj.transport_state == TransportState.TRANSPORT_STATE_PLAYING ||
+          proj.transport_state == TransportState.TRANSPORT_STATE_RECORDING);
+      isRecording = (proj.transport_state == TransportState
+          .TRANSPORT_STATE_RECORDING);
+    }
+    if (proj.playback_mode != PbPlaybackMode.PLAYBACK_MODE_UNSPECIFIED) {
+      playbackMode = (proj.playback_mode == PbPlaybackMode.PLAYBACK_MODE_PAT) ? PlaybackMode
+        .PAT : PlaybackMode.SONG;
+    }
+    swingAmount = proj.swing_amount;
+    metronomeEnabled = proj.metronome_enabled;
+    if (proj.master_volume.hasValue)
+      masterVolume = proj.master_volume.value;
+    masterPitch = proj.master_pitch;
+    loopEnabled = proj.loop_enabled;
+    loopStartSec = proj.loop_start_sec;
+    loopEndSec = proj.loop_end_sec;
+
+    ChannelState[] prevChannels = channels.dup;
+    channels.length = 0;
+    foreach (const ref sc; proj.channels) {
+      bool hasPrev = false;
+      ChannelState prevCh;
+      foreach (ref pc; prevChannels) {
+        if ((sc.channel_id != 0 && pc.channelId == sc.channel_id) ||
+            pc.index == cast(int)sc.channel_index) {
+          hasPrev = true;
+          prevCh = pc;
+          break;
+        }
+      }
+      channels ~= convertPbChannel(sc, hasPrev, prevCh);
+    }
+
+    patterns.length = 0;
+    foreach (const ref sp; proj.patterns) {
+      patterns ~= convertPbPattern(sp);
+    }
+
+    // Rebuild mixer tracks cleanly while routing generator tracks (>=100) to channels
+    TrackStripState[] prevTracks = tracks.dup;
+    tracks.length = 0;
+    foreach (const ref pbTrk; proj.tracks) {
+      if (pbTrk.track_index >= 100) {
+        applyPbTrack(pbTrk);
+        continue;
+      }
+      // Preserve live peak meters if track existed
+      float pL = 0.0f;
+      float pR = 0.0f;
+      foreach (const ref pt; prevTracks) {
+        if ((pbTrk.track_id != 0 && pt.trackId == pbTrk.track_id) ||
+            pt.index == cast(int)pbTrk.track_index) {
+          pL = pt.peakL;
+          pR = pt.peakR;
+          break;
+        }
+      }
+      applyPbTrack(pbTrk);
+      if (tracks.length > 0) {
+        tracks[$ - 1].peakL = pL;
+        tracks[$ - 1].peakR = pR;
+      }
+    }
+
+    if (patterns.length > 0) {
+      int sel = proj.selected_pattern_index;
+      if (sel < 0 || sel >= cast(int)patterns.length)
+        sel = 0;
+      selectedPatternIndex = sel;
+      activePickerKind = PlaylistClipKind.PATTERN;
+      activePickerIndex = sel;
+      loadPatternFromStore(sel);
+    } else {
+      selectedPatternIndex = 0;
+    }
+    if (channels.length > 0) {
+      if (selectedChannelIndex < 0 || selectedChannelIndex >= cast(int)channels
+          .length) {
+        selectedChannelIndex = 0;
+      }
+      if (activeMidi.channelIndex >= cast(int)channels.length) {
+        activeMidi.channelIndex = selectedChannelIndex;
+      }
+      if (activeMidi.channelIndex >= 0) {
+        activeMidi.events = channels[activeMidi.channelIndex].notes.dup;
+      }
+    }
+  }
+
+  /// Applies an incremental `StateDiff` to `TransportModel`.
+  void applyStateDiff(ref const(StateDiff) diff) @safe {
+    if (diff.project_meta.hasValue) {
+      const pm = diff.project_meta.value;
+      if (pm.bpm.hasValue && pm.bpm.value > 0.0f)
+        bpm = pm.bpm.value;
+      if (pm.transport_state.hasValue &&
+          pm.transport_state.value != TransportState.TRANSPORT_STATE_UNSPECIFIED) {
+        isPlaying = (
+            pm.transport_state.value == TransportState.TRANSPORT_STATE_PLAYING ||
+            pm.transport_state.value == TransportState.TRANSPORT_STATE_RECORDING);
+        isRecording = (pm.transport_state.value == TransportState
+            .TRANSPORT_STATE_RECORDING);
+      }
+      if (pm.playback_mode.hasValue &&
+          pm.playback_mode.value != PbPlaybackMode.PLAYBACK_MODE_UNSPECIFIED) {
+        playbackMode = (pm.playback_mode.value == PbPlaybackMode
+            .PLAYBACK_MODE_PAT) ? PlaybackMode.PAT : PlaybackMode.SONG;
+      }
+      if (pm.swing_amount.hasValue)
+        swingAmount = pm.swing_amount.value;
+      if (pm.metronome_enabled.hasValue)
+        metronomeEnabled = pm.metronome_enabled.value;
+      if (pm.master_volume.hasValue)
+        masterVolume = pm.master_volume.value;
+      if (pm.master_pitch.hasValue)
+        masterPitch = pm.master_pitch.value;
+      if (pm.loop_enabled.hasValue)
+        loopEnabled = pm.loop_enabled.value;
+      if (pm.loop_start_sec.hasValue)
+        loopStartSec = pm.loop_start_sec.value;
+      if (pm.loop_end_sec.hasValue)
+        loopEndSec = pm.loop_end_sec.value;
+      if (pm.selected_pattern_id.hasValue && pm.selected_pattern_id.value != 0) {
+        foreach (i, const ref pat; patterns) {
+          if (pat.patternId == pm.selected_pattern_id.value) {
+            selectedPatternIndex = cast(int)i;
+            activePickerKind = PlaylistClipKind.PATTERN;
+            activePickerIndex = selectedPatternIndex;
+            loadPatternFromStore(selectedPatternIndex);
+            break;
+          }
+        }
+      } else if (pm.selected_pattern_index.hasValue) {
+        const int sel = pm.selected_pattern_index.value;
+        if (sel >= 0 && sel < cast(int)patterns.length) {
+          selectedPatternIndex = sel;
+          activePickerKind = PlaylistClipKind.PATTERN;
+          activePickerIndex = sel;
+          loadPatternFromStore(sel);
+        }
+      }
+    }
+
+    foreach (const ref cd; diff.channel_diffs) {
+      ptrdiff_t found = -1;
+      foreach (i, const ref ch; channels) {
+        if ((cd.channel_id != 0 && ch.channelId == cd.channel_id) ||
+            ch.index == cast(int)cd.channel_index) {
+          found = cast(ptrdiff_t)i;
+          break;
+        }
+      }
+      if (cd.removed) {
+        if (found >= 0) {
+          channels = channels[0 .. found] ~ channels[found + 1 .. $];
+        }
+      } else if (cd.channel.hasValue) {
+        auto updated = found >= 0 ? convertPbChannel(cd.channel.value, true, channels[found]) : convertPbChannel(
+            cd.channel.value);
+        if (found >= 0) {
+          channels[found] = updated;
+        } else {
+          channels ~= updated;
+        }
+      }
+    }
+
+    foreach (const ref pd; diff.pattern_diffs) {
+      ptrdiff_t found = -1;
+      foreach (i, const ref pat; patterns) {
+        if ((pd.pattern_id != 0 && pat.patternId == pd.pattern_id) ||
+            pat.index == cast(int)pd.pattern_index) {
+          found = cast(ptrdiff_t)i;
+          break;
+        }
+      }
+      if (pd.removed) {
+        if (found >= 0) {
+          patterns = patterns[0 .. found] ~ patterns[found + 1 .. $];
+        }
+      } else if (pd.pattern.hasValue) {
+        auto updated = convertPbPattern(pd.pattern.value);
+        if (found >= 0) {
+          patterns[found] = updated;
+          if (cast(int)found == selectedPatternIndex) {
+            loadPatternFromStore(selectedPatternIndex);
+          }
+        } else {
+          patterns ~= updated;
+        }
+      }
+    }
+
+    foreach (const ref td; diff.track_diffs) {
+      if (td.removed) {
+        TrackStripState[] kept;
+        foreach (ref t; tracks) {
+          if ((td.track_id != 0 && t.trackId == td.track_id) || t.index == cast(int)td
+              .track_index) {
+            continue;
+          }
+          kept ~= t;
+        }
+        tracks = kept;
+      } else if (td.track.hasValue) {
+        applyPbTrack(td.track.value);
+      }
+    }
+
+    foreach (const ref cld; diff.clip_diffs) {
+      size_t tArr = size_t.max;
+      if (cld.track_id != 0) {
+        foreach (i, const ref t; tracks) {
+          if (t.trackId == cld.track_id) {
+            tArr = i;
+            break;
+          }
+        }
+      }
+      if (tArr == size_t.max) {
+        tArr = ensureTrackIndex(cast(int)cld.track_index);
+      }
+      if (cld.removed) {
+        TimelineClipState[] kept;
+        foreach (ref c; tracks[tArr].clips) {
+          const bool idMatch = cld.clip_id != 0 && c.clipId == cld.clip_id;
+          const bool idxMatch = cld.clip_id == 0 &&
+            c.kind != PlaylistClipKind.AUTOMATION &&
+            c.clipIndex == cast(int)cld.clip_index;
+          if (idMatch || idxMatch)
+            continue;
+          kept ~= c;
+        }
+        tracks[tArr].clips = kept;
+      } else if (cld.clip.hasValue) {
+        auto nc = convertPbTimelineClip(cld.clip.value);
+        bool replaced = false;
+        foreach (ref c; tracks[tArr].clips) {
+          if ((nc.clipId != 0 && c.clipId == nc.clipId) || (nc.clipId == 0 &&
+              c.kind != PlaylistClipKind.AUTOMATION && c.clipIndex == nc
+              .clipIndex)) {
+            c = nc;
+            replaced = true;
+            break;
+          }
+        }
+        if (!replaced) {
+          tracks[tArr].clips ~= nc;
+        }
+      }
+    }
+
+    foreach (const ref ppd; diff.plugin_param_diffs) {
+      PluginSlotState* plug = null;
+      if (ppd.plugin_id != 0) {
+        plug = findPluginById(ppd.plugin_id);
+      }
+      if (plug is null) {
+        plug = findPlugin(cast(int)ppd.track_index, cast(int)ppd.plugin_index);
+      }
+      if (plug !is null) {
+        foreach (ref pm; plug.params) {
+          if (pm.id == ppd.param_id) {
+            pm.currentValue = ppd.value;
+            break;
+          }
+        }
+      }
+    }
+  }
+
+  /// Applies a revisioned `StateSync` notification, triggering `pendingFullSync` on any revision gap.
+  void applyStateSync(ref const(StateSync) ss) @safe {
+    if (ss.is_full_snapshot) {
+      if (ss.full_snapshot.hasValue) {
+        applyFullProjectSnapshot(ss.full_snapshot.value);
+      }
+      lastAppliedRevision = ss.revision;
+      pendingFullSync = false;
+      return;
+    }
+
+    // Ignore duplicate or stale diffs
+    if (ss.revision > 0 && ss.revision <= lastAppliedRevision) {
+      return;
+    }
+
+    // Gap detection: require contiguous revision (lastAppliedRevision + 1)
+    if (ss.revision != lastAppliedRevision + 1) {
+      pendingFullSync = true;
+      return;
+    }
+
+    if (ss.diff.hasValue) {
+      applyStateDiff(ss.diff.value);
+    }
+    lastAppliedRevision = ss.revision;
+    pendingFullSync = false;
+  }
+
   /// Current 16th-step index `[0..patLen-1]` for the Step Sequencer playhead indicator.
   int currentStepIndex() const pure nothrow @safe {
     if (!isPlaying)
@@ -1056,6 +1711,16 @@ struct TransportModel {
 
   /// Applies an engine `Notification` to update transport, mixer, timeline, MIDI, sequencer, and plugin state.
   void applyNotification(ref const(Notification) notif) @safe {
+    if (notif.state_sync.hasValue) {
+      applyStateSync(notif.state_sync.value);
+    }
+    if (notif.full_sync.hasValue) {
+      applyFullProjectSnapshot(notif.full_sync.value);
+      if (notif.full_sync.value.state_revision > 0) {
+        lastAppliedRevision = notif.full_sync.value.state_revision;
+      }
+      pendingFullSync = false;
+    }
     if (notif.playhead_info.hasValue) {
       const p = notif.playhead_info.value;
       playheadPosSec = p.position_sec;
@@ -1079,6 +1744,9 @@ struct TransportModel {
             p.selected_pattern_index != selectedPatternIndex) {
           selectPattern(p.selected_pattern_index);
         }
+      }
+      if (p.state_revision > 0 && p.state_revision > lastAppliedRevision) {
+        pendingFullSync = true;
       }
     }
     if (notif.track_levels.hasValue) {
@@ -1314,6 +1982,9 @@ struct TransportModel {
     }
     if (notif.sequencer_sync.hasValue) {
       const ss = notif.sequencer_sync.value;
+      if (ss.state_revision > 0 && ss.state_revision > lastAppliedRevision) {
+        lastAppliedRevision = ss.state_revision;
+      }
       if (ss.playback_mode != PbPlaybackMode.PLAYBACK_MODE_UNSPECIFIED) {
         playbackMode = (ss.playback_mode == PbPlaybackMode.PLAYBACK_MODE_PAT) ? PlaybackMode
           .PAT : PlaybackMode.SONG;
@@ -1325,6 +1996,7 @@ struct TransportModel {
       foreach (sc; ss.channels) {
         ChannelState ch;
         ch.initDefaults();
+        ch.channelId = sc.channel_id;
         ch.index = cast(int)sc.channel_index;
         ch.name = sc.name.idup;
         ch.uri = sc.uri.idup;
@@ -1348,6 +2020,7 @@ struct TransportModel {
       patterns.length = 0;
       foreach (sp; ss.patterns) {
         PatternState pat;
+        pat.patternId = sp.pattern_id;
         pat.index = cast(int)sp.pattern_index;
         pat.name = sp.name.length > 0 ? sp.name.idup : format("Pattern %d", pat
             .index + 1);
@@ -1355,6 +2028,7 @@ struct TransportModel {
         pat.lengthSteps = sp.length_steps > 0 ? sp.length_steps : 16;
         foreach (cp; sp.channels) {
           ChannelPatternSteps cpe;
+          cpe.channelId = cp.channel_id;
           cpe.channelIndex = cast(int)cp.channel_index;
           foreach (i; 0 .. 64) {
             cpe.steps[i] = (i < cp.steps.length) ? cp.steps[i] : false;
@@ -2108,5 +2782,178 @@ unittest {
     assert(clrModel.selectedFxSlot == 0);
     assert(clrModel.activePickerIndex == 0);
     assert(clrModel.timeMarkers.length == 0);
+  }
+
+  // Phase 1 SSOT: makeDefaultPluginSlot must NOT fabricate dummy parameters
+  {
+    auto instSlot = TransportModel.makeDefaultPluginSlot("Acid Bass",
+        "builtin://acid_bass", true, 0);
+    auto fxSlot = TransportModel.makeDefaultPluginSlot("EQ", "builtin://eq", false,
+        0);
+    assert(instSlot.params.length == 0,
+        "Expected makeDefaultPluginSlot not to fabricate dummy instrument params");
+    assert(fxSlot.params.length == 0,
+        "Expected makeDefaultPluginSlot not to fabricate dummy FX params");
+  }
+
+  // Phase 1 SSOT: StateSync full snapshot, contiguous StateDiff, stale ignore, and gap auto-resync
+  {
+    import pb.core : PbCoreParamInfo = ParamInfo, PbCoreClip = Clip;
+
+    TransportModel ssModel;
+    assert(ssModel.lastAppliedRevision == 0);
+
+    // 1. Full snapshot at revision 10 populates stable IDs, tracks, plugins, clips, channels, patterns
+    PbProject snap;
+    snap.state_revision = 10;
+    snap.bpm = 132.0f;
+    snap.swing_amount = 0.25f;
+    snap.playback_mode = PbPlaybackMode.PLAYBACK_MODE_SONG;
+    snap.selected_pattern_index = 0;
+    snap.metronome_enabled = true;
+    snap.master_volume.set(0.9f);
+
+    PbSequencerChannel ch0;
+    ch0.channel_id = 1001;
+    ch0.channel_index = 0;
+    ch0.name = "Sylph Lead";
+    ch0.uri = "builtin://sylph";
+    ch0.mixer_insert = 1;
+    ch0.volume = 0.8f;
+    snap.channels ~= ch0;
+
+    PbSequencerPattern pat0;
+    pat0.pattern_id = 2001;
+    pat0.pattern_index = 0;
+    pat0.name = "Main Hook";
+    pat0.length_steps = 16;
+    ChannelPatternData cpd0;
+    cpd0.channel_id = 1001;
+    cpd0.channel_index = 0;
+    cpd0.steps = [true, false, false, false];
+    pat0.channels ~= cpd0;
+    snap.patterns ~= pat0;
+
+    PbTrack t1;
+    t1.track_id = 3001;
+    t1.track_index = 1;
+    t1.name = "Lead Bus";
+    t1.volume.set(0.75f);
+    PbPlugin fx0;
+    fx0.plugin_id = 4001;
+    fx0.plugin_index = 0;
+    fx0.name = "Parametric EQ";
+    fx0.path = "builtin://eq";
+    fx0.params ~= PbCoreParamInfo(7, "High Shelf", 0.5f, 0.62f);
+    t1.plugins ~= fx0;
+    PbTimelineClip tc0;
+    tc0.clip_id = 5001;
+    tc0.clip_index = 0;
+    tc0.start_time_sec = 0.0f;
+    tc0.duration_beats = 8.0f;
+    tc0.pattern_index.set(0);
+    tc0.pattern_id = 2001;
+    t1.timeline_clips ~= tc0;
+    snap.tracks ~= t1;
+
+    StateSync syncSnap;
+    syncSnap.revision = 10;
+    syncSnap.is_full_snapshot = true;
+    syncSnap.full_snapshot.set(snap);
+    Notification nSnap;
+    nSnap.state_sync.set(syncSnap);
+    ssModel.applyNotification(nSnap);
+
+    assert(ssModel.lastAppliedRevision == 10);
+    assert(!ssModel.pendingFullSync);
+    assert(ssModel.bpm > 131.9 && ssModel.bpm < 132.1);
+    assert(ssModel.metronomeEnabled);
+    assert(ssModel.findChannelById(1001) !is null);
+    assert(ssModel.findPatternById(2001) !is null);
+    assert(ssModel.findTrackById(3001) !is null);
+    assert(ssModel.findPluginById(4001) !is null);
+    assert(ssModel.findClipById(5001) !is null);
+    assert(ssModel.findPluginById(4001).params.length == 1);
+    assert(ssModel.findPluginById(4001).params[0].currentValue > 0.61f);
+    assert(ssModel.channels[0].steps[0]);
+
+    // 2. Contiguous incremental StateDiff (rev 11) updates BPM and PluginParamDiff by plugin_id
+    StateDiff d11;
+    ProjectMetaDiff meta11;
+    meta11.bpm.set(138.0f);
+    d11.project_meta.set(meta11);
+    PluginParamDiff ppd11;
+    ppd11.track_id = 3001;
+    ppd11.track_index = 1;
+    ppd11.plugin_id = 4001;
+    ppd11.plugin_index = 0;
+    ppd11.param_id = 7;
+    ppd11.value = 0.91f;
+    d11.plugin_param_diffs ~= ppd11;
+
+    StateSync sync11;
+    sync11.revision = 11;
+    sync11.is_full_snapshot = false;
+    sync11.diff.set(d11);
+    Notification n11;
+    n11.state_sync.set(sync11);
+    ssModel.applyNotification(n11);
+
+    assert(ssModel.lastAppliedRevision == 11);
+    assert(!ssModel.pendingFullSync);
+    assert(ssModel.bpm > 137.9 && ssModel.bpm < 138.1);
+    assert(ssModel.findPluginById(4001).params[0].currentValue > 0.90f);
+
+    // 3. Stale/duplicate revision (rev 11 again) must be ignored
+    ProjectMetaDiff metaStale;
+    metaStale.bpm.set(99.0f);
+    StateDiff dStale;
+    dStale.project_meta.set(metaStale);
+    StateSync syncStale;
+    syncStale.revision = 11;
+    syncStale.diff.set(dStale);
+    Notification nStale;
+    nStale.state_sync.set(syncStale);
+    ssModel.applyNotification(nStale);
+    assert(ssModel.bpm > 137.9, "Duplicate/stale revision must not overwrite state");
+    assert(!ssModel.pendingFullSync);
+
+    // 4. Revision gap (rev 14 when lastAppliedRevision == 11) must NOT apply diff and MUST request full sync
+    ProjectMetaDiff metaGap;
+    metaGap.bpm.set(160.0f);
+    StateDiff dGap;
+    dGap.project_meta.set(metaGap);
+    StateSync syncGap;
+    syncGap.revision = 14;
+    syncGap.diff.set(dGap);
+    Notification nGap;
+    nGap.state_sync.set(syncGap);
+    ssModel.applyNotification(nGap);
+
+    assert(ssModel.lastAppliedRevision == 11, "Gapped diff must not advance lastAppliedRevision");
+    assert(ssModel.bpm < 140.0, "Gapped diff must not be applied before resync");
+    ulong reqRev = 0;
+    assert(ssModel.consumeFullSyncRequest(reqRev) && reqRev == 11, "Expected revision gap to trigger pendingFullSync with lastAppliedRevision=11");
+    assert(!ssModel.consumeFullSyncRequest(reqRev), "consumeFullSyncRequest must clear flag");
+
+    // 5. Passive PlayheadInfo heartbeat with higher state_revision triggers pendingFullSync
+    PlayheadInfo hb;
+    hb.state_revision = 15;
+    Notification nHb;
+    nHb.playhead_info.set(hb);
+    ssModel.applyNotification(nHb);
+    assert(ssModel.consumeFullSyncRequest(reqRev) && reqRev == 11,
+        "Expected PlayheadInfo revision drift to trigger pendingFullSync");
+
+    // 6. Full snapshot at rev 15 clears gap and brings model up to date
+    snap.state_revision = 15;
+    snap.bpm = 145.0f;
+    syncSnap.revision = 15;
+    syncSnap.full_snapshot.set(snap);
+    nSnap.state_sync.set(syncSnap);
+    ssModel.applyNotification(nSnap);
+    assert(ssModel.lastAppliedRevision == 15);
+    assert(!ssModel.pendingFullSync);
+    assert(ssModel.bpm > 144.9 && ssModel.bpm < 145.1);
   }
 }

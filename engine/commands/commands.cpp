@@ -501,6 +501,150 @@ absl::Status applyStepSequencerDelta(ProjectState& state,
   return absl::OkStatus();
 }
 
+void applyAttributesToTimelineClip(TimelineClip& tc,
+                                   const pb::history::ClipTransformState& s) {
+  tc.start_time_sec = s.start_time_sec();
+  tc.duration_beats = s.duration_beats();
+  tc.duration_sec = s.duration_sec();
+  tc.trim_start_beats = s.trim_start_beats();
+  tc.fade_in_sec = s.fade_in_sec();
+  tc.fade_out_sec = s.fade_out_sec();
+  tc.loop_interval_beats = s.loop_interval_beats();
+  tc.muted = s.muted();
+  if (tc.clip) {
+    tc.clip->is_loop = s.is_loop();
+    tc.clip->name = s.name();
+    if (tc.clip->type == Clip::Type::AUTOMATION) {
+      tc.clip->duration_beats = s.duration_beats();
+    }
+  }
+}
+
+TimelineClip* findTimelineClipInVector(
+    std::vector<std::unique_ptr<TimelineClip>>& vec, uint32_t hint_idx,
+    uint64_t clip_id, int* out_idx = nullptr) {
+  if (hint_idx < vec.size() && vec[hint_idx] &&
+      (clip_id == 0 || vec[hint_idx]->clip_id == clip_id)) {
+    if (out_idx) *out_idx = static_cast<int>(hint_idx);
+    return vec[hint_idx].get();
+  }
+  if (clip_id != 0) {
+    for (size_t i = 0; i < vec.size(); ++i) {
+      if (vec[i] && vec[i]->clip_id == clip_id) {
+        if (out_idx) *out_idx = static_cast<int>(i);
+        return vec[i].get();
+      }
+    }
+  }
+  if (hint_idx < vec.size() && vec[hint_idx]) {
+    if (out_idx) *out_idx = static_cast<int>(hint_idx);
+    return vec[hint_idx].get();
+  }
+  return nullptr;
+}
+
+absl::Status applyClipTransformDelta(
+    ProjectState& state, uint64_t clip_id,
+    const pb::history::ClipTransformState& from_s,
+    const pb::history::ClipTransformState& to_s) {
+  if (to_s.session_slot() >= 0) {
+    Track* track =
+        findTrackForDelta(state, to_s.track_index(), to_s.track_id());
+    if (!track) {
+      return absl::NotFoundError("Track not found for session clip transform");
+    }
+    auto it = track->clips.find(to_s.session_slot());
+    if (it == track->clips.end() || !it->second) {
+      return absl::NotFoundError("Session clip not found");
+    }
+    it->second->is_loop = to_s.is_loop();
+    it->second->name = to_s.name();
+    it->second->duration_beats = to_s.duration_beats();
+    it->second->duration_sec = to_s.duration_sec();
+    return absl::OkStatus();
+  }
+
+  if (to_s.lane_index() >= 0) {
+    Track* track =
+        findTrackForDelta(state, to_s.track_index(), to_s.track_id());
+    if (!track ||
+        to_s.lane_index() >= static_cast<int>(track->automation_lanes.size())) {
+      return absl::NotFoundError(
+          "Automation lane not found for ClipTransformDelta");
+    }
+    auto& lane = track->automation_lanes[to_s.lane_index()];
+    TimelineClip* tc =
+        findTimelineClipInVector(lane.clips, to_s.clip_index(), clip_id);
+    if (!tc) {
+      return absl::NotFoundError("Automation clip not found");
+    }
+    applyAttributesToTimelineClip(*tc, to_s);
+    return absl::OkStatus();
+  }
+
+  if (from_s.track_index() != to_s.track_index()) {
+    Track* src_track =
+        findTrackForDelta(state, from_s.track_index(), from_s.track_id());
+    if (!src_track) {
+      return absl::NotFoundError(
+          "Source track not found for cross-track ClipTransformDelta");
+    }
+    int src_idx = -1;
+    TimelineClip* tc_ptr = findTimelineClipInVector(
+        src_track->timeline_clips, from_s.clip_index(), clip_id, &src_idx);
+    if (!tc_ptr || src_idx < 0) {
+      return absl::NotFoundError("Source timeline clip not found");
+    }
+    auto moved = std::move(src_track->timeline_clips[src_idx]);
+    src_track->timeline_clips.erase(src_track->timeline_clips.begin() +
+                                    src_idx);
+
+    Track* dst_track =
+        findTrackForDelta(state, to_s.track_index(), to_s.track_id());
+    if (!dst_track) {
+      dst_track = GetOrCreateTrack(state, static_cast<int>(to_s.track_index()));
+      if (to_s.track_id() != 0) dst_track->track_id = to_s.track_id();
+    }
+    applyAttributesToTimelineClip(*moved, to_s);
+    const size_t insert_pos =
+        std::min<size_t>(to_s.clip_index(), dst_track->timeline_clips.size());
+    dst_track->timeline_clips.insert(
+        dst_track->timeline_clips.begin() + insert_pos, std::move(moved));
+    return absl::OkStatus();
+  }
+
+  Track* track = findTrackForDelta(state, to_s.track_index(), to_s.track_id());
+  if (!track) {
+    return absl::NotFoundError("Track not found for ClipTransformDelta");
+  }
+  TimelineClip* tc = findTimelineClipInVector(track->timeline_clips,
+                                              to_s.clip_index(), clip_id);
+  if (!tc) {
+    return absl::NotFoundError("Timeline clip not found");
+  }
+  applyAttributesToTimelineClip(*tc, to_s);
+  return absl::OkStatus();
+}
+
+absl::Status applyAutomationPointDelta(
+    ProjectState& state, const pb::history::AutomationPointDelta& d,
+    const google::protobuf::RepeatedPtrField<pb::core::AutomationPoint>&
+        points) {
+  Track* track = findTrackForDelta(state, d.track_index(), d.track_id());
+  if (!track || d.lane_index() >= track->automation_lanes.size()) {
+    return absl::NotFoundError(
+        "Automation lane not found for AutomationPointDelta");
+  }
+  auto& lane = track->automation_lanes[d.lane_index()];
+  TimelineClip* tc =
+      findTimelineClipInVector(lane.clips, d.clip_index(), d.clip_id());
+  if (!tc || !tc->clip) {
+    return absl::NotFoundError("Automation clip not found");
+  }
+  tc->clip->automation_points.assign(points.begin(), points.end());
+  return absl::OkStatus();
+}
+
 bool transactionUsesSnapshotFallback(const pb::history::UndoTransaction& tx) {
   for (const auto& op : tx.ops()) {
     if (op.has_full_snapshot_fallback()) return true;
@@ -537,6 +681,15 @@ absl::Status applyDeltaOpUndo(ProjectState& state,
     }
     case pb::history::DeltaOp::kStepSeq:
       return applyStepSequencerDelta(state, op.step_seq(), /*is_undo=*/true);
+    case pb::history::DeltaOp::kClipTransform: {
+      const auto& d = op.clip_transform();
+      return applyClipTransformDelta(state, d.clip_id(), d.new_state(),
+                                     d.old_state());
+    }
+    case pb::history::DeltaOp::kAutomationPoint: {
+      const auto& d = op.automation_point();
+      return applyAutomationPointDelta(state, d, d.old_points());
+    }
     case pb::history::DeltaOp::kFullSnapshotFallback: {
       const auto& raw = op.full_snapshot_fallback();
       std::vector<uint8_t> bytes(raw.begin(), raw.end());
@@ -565,6 +718,15 @@ absl::Status applyDeltaOpRedo(ProjectState& state,
     }
     case pb::history::DeltaOp::kStepSeq:
       return applyStepSequencerDelta(state, op.step_seq(), /*is_undo=*/false);
+    case pb::history::DeltaOp::kClipTransform: {
+      const auto& d = op.clip_transform();
+      return applyClipTransformDelta(state, d.clip_id(), d.old_state(),
+                                     d.new_state());
+    }
+    case pb::history::DeltaOp::kAutomationPoint: {
+      const auto& d = op.automation_point();
+      return applyAutomationPointDelta(state, d, d.new_points());
+    }
     case pb::history::DeltaOp::kFullSnapshotFallback: {
       const auto& raw = op.full_snapshot_fallback();
       std::vector<uint8_t> bytes(raw.begin(), raw.end());

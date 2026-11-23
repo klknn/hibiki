@@ -1861,4 +1861,192 @@ TEST_F(CommandsTest, DeltaRoundTrip_StepSequencerDelta) {
   });
 }
 
+TEST_F(CommandsTest, DeltaRoundTrip_ClipTransformAndAutomationPointDelta) {
+  history.setCoalesceWindowMs(0);
+
+  auto* t0 = hibiki::GetOrCreateTrack(state, 0);
+  auto* t1 = hibiki::GetOrCreateTrack(state, 1);
+  t0->AddTimelineClip("", 1.0, state.bpm, 4.0, state.sample_rate);
+  ASSERT_EQ(t0->timeline_clips.size(), 1u);
+  t0->timeline_clips[0]->clip_id = state.allocEntityId();
+  TimelineClip* orig_tc_ptr = t0->timeline_clips[0].get();
+
+  // Also add an automation lane + clip on track 0
+  t0->AddAutomationLane(0, 1);
+  {
+    auto atc = std::make_unique<TimelineClip>();
+    atc->clip_id = state.allocEntityId();
+    atc->start_time_sec = 0.0;
+    atc->duration_beats = 4.0;
+    atc->clip = std::make_unique<Clip>();
+    atc->clip->type = Clip::Type::AUTOMATION;
+    atc->clip->name = "Filter Curve";
+    atc->clip->duration_beats = 4.0;
+    pb::core::AutomationPoint p0;
+    p0.set_time_beats(0.0f);
+    p0.set_value(0.2f);
+    atc->clip->automation_points.push_back(p0);
+    t0->automation_lanes[0].clips.push_back(std::move(atc));
+  }
+
+  auto verifyClipTransformRoundTrip = [&](const std::string& label,
+                                          auto&& mutateFn) {
+    const auto before = hibiki::BuildProjectSnapshot(state);
+    mutateFn();
+    const auto after = hibiki::BuildProjectSnapshot(state);
+
+    const auto* head = history.getNode(history.currentNodeId());
+    ASSERT_NE(head, nullptr) << label;
+    ASSERT_GT(head->ops_size(), 0) << label;
+    EXPECT_TRUE(head->ops(0).has_clip_transform())
+        << label << " must record ClipTransformDelta";
+
+    hibiki::pb::commands::ProjectCmd undo_cmd;
+    undo_cmd.set_action(hibiki::pb::commands::ProjectCmd::ACTION_UNDO);
+    hibiki::handleProjectCmd(undo_cmd, state, history);
+    ExpectProjectSnapshotsEqual(hibiki::BuildProjectSnapshot(state), before,
+                                label + " undo");
+
+    hibiki::pb::commands::ProjectCmd redo_cmd;
+    redo_cmd.set_action(hibiki::pb::commands::ProjectCmd::ACTION_REDO);
+    hibiki::handleProjectCmd(redo_cmd, state, history);
+    ExpectProjectSnapshotsEqual(hibiki::BuildProjectSnapshot(state), after,
+                                label + " redo");
+  };
+
+  verifyClipTransformRoundTrip("MOVE_TIMELINE_CLIP_SAME_TRACK", [&]() {
+    hibiki::pb::commands::TrackCmd cmd;
+    cmd.set_action(hibiki::pb::commands::TrackCmd::ACTION_MOVE_TIMELINE_CLIP);
+    cmd.mutable_target()->set_track_index(0);
+    cmd.mutable_target()->set_timeline_clip(0);
+    cmd.set_target_track_index(0);
+    cmd.set_value(3.5f);
+    hibiki::handleTrackCmd(cmd, state, history);
+  });
+  EXPECT_EQ(t0->timeline_clips[0].get(), orig_tc_ptr);
+
+  verifyClipTransformRoundTrip("RESIZE_AND_TRIM_TIMELINE_CLIP", [&]() {
+    hibiki::pb::commands::TrackCmd cmd;
+    cmd.set_action(hibiki::pb::commands::TrackCmd::ACTION_RESIZE_TIMELINE_CLIP);
+    cmd.mutable_target()->set_track_index(0);
+    cmd.mutable_target()->set_timeline_clip(0);
+    cmd.mutable_clip_data()->set_duration_beats(8.0f);
+    cmd.mutable_clip_data()->set_trim_start_beats(1.25f);
+    hibiki::handleTrackCmd(cmd, state, history);
+  });
+
+  verifyClipTransformRoundTrip("SET_CLIP_FADE", [&]() {
+    hibiki::pb::commands::TrackCmd cmd;
+    cmd.set_action(hibiki::pb::commands::TrackCmd::ACTION_SET_CLIP_FADE);
+    cmd.mutable_target()->set_track_index(0);
+    cmd.mutable_target()->set_timeline_clip(0);
+    cmd.set_value(0.25f);
+    cmd.set_fade_out_sec(0.5f);
+    hibiki::handleTrackCmd(cmd, state, history);
+  });
+
+  verifyClipTransformRoundTrip("SET_CLIP_LOOP", [&]() {
+    hibiki::pb::commands::TrackCmd cmd;
+    cmd.set_action(hibiki::pb::commands::TrackCmd::ACTION_SET_CLIP_LOOP);
+    cmd.mutable_target()->set_track_index(0);
+    cmd.mutable_target()->set_timeline_clip(0);
+    cmd.set_flag(true);
+    cmd.set_value(4.0f);
+    hibiki::handleTrackCmd(cmd, state, history);
+  });
+
+  verifyClipTransformRoundTrip("SET_CLIP_MUTED", [&]() {
+    hibiki::pb::commands::TrackCmd cmd;
+    cmd.set_action(hibiki::pb::commands::TrackCmd::ACTION_SET_CLIP_MUTED);
+    cmd.mutable_target()->set_track_index(0);
+    cmd.mutable_target()->set_timeline_clip(0);
+    cmd.set_flag(true);
+    hibiki::handleTrackCmd(cmd, state, history);
+  });
+
+  verifyClipTransformRoundTrip("MOVE_TIMELINE_CLIP_CROSS_TRACK", [&]() {
+    hibiki::pb::commands::TrackCmd cmd;
+    cmd.set_action(hibiki::pb::commands::TrackCmd::ACTION_MOVE_TIMELINE_CLIP);
+    cmd.mutable_target()->set_track_index(0);
+    cmd.mutable_target()->set_timeline_clip(0);
+    cmd.set_target_track_index(1);
+    cmd.set_value(6.0f);
+    hibiki::handleTrackCmd(cmd, state, history);
+  });
+  ASSERT_EQ(t1->timeline_clips.size(), 1u);
+  EXPECT_EQ(t1->timeline_clips[0].get(), orig_tc_ptr)
+      << "Cross-track ClipTransformDelta must transfer TimelineClip pointer in "
+         "O(1)";
+
+  verifyClipTransformRoundTrip("AUTOMATION_MOVE_CLIP", [&]() {
+    hibiki::pb::commands::AutomationCmd cmd;
+    cmd.set_action(hibiki::pb::commands::AutomationCmd::ACTION_MOVE_CLIP);
+    cmd.mutable_target()->set_track_index(0);
+    cmd.mutable_target()->set_lane_index(0);
+    cmd.set_clip_index(0);
+    cmd.set_start_time_sec(2.5f);
+    hibiki::handleAutomationCmd(cmd, state, history);
+  });
+
+  verifyClipTransformRoundTrip("AUTOMATION_RESIZE_CLIP", [&]() {
+    hibiki::pb::commands::AutomationCmd cmd;
+    cmd.set_action(hibiki::pb::commands::AutomationCmd::ACTION_RESIZE_CLIP);
+    cmd.mutable_target()->set_track_index(0);
+    cmd.mutable_target()->set_lane_index(0);
+    cmd.set_clip_index(0);
+    cmd.set_duration_beats(12.0f);
+    hibiki::handleAutomationCmd(cmd, state, history);
+  });
+
+  verifyClipTransformRoundTrip("AUTOMATION_RENAME_CLIP", [&]() {
+    hibiki::pb::commands::AutomationCmd cmd;
+    cmd.set_action(hibiki::pb::commands::AutomationCmd::ACTION_RENAME_CLIP);
+    cmd.mutable_target()->set_track_index(0);
+    cmd.mutable_target()->set_lane_index(0);
+    cmd.set_clip_index(0);
+    cmd.set_clip_name("Resonance Sweep");
+    hibiki::handleAutomationCmd(cmd, state, history);
+  });
+
+  // Verify AutomationPointDelta round-trip
+  {
+    const auto before = hibiki::BuildProjectSnapshot(state);
+    hibiki::pb::commands::AutomationCmd cmd;
+    cmd.set_action(hibiki::pb::commands::AutomationCmd::ACTION_UPDATE_POINTS);
+    cmd.mutable_target()->set_track_index(0);
+    cmd.mutable_target()->set_lane_index(0);
+    cmd.set_clip_index(0);
+    auto* pt1 = cmd.add_points();
+    pt1->set_time_beats(0.0f);
+    pt1->set_value(0.1f);
+    pt1->set_tension(0.0f);
+    auto* pt2 = cmd.add_points();
+    pt2->set_time_beats(4.0f);
+    pt2->set_value(0.9f);
+    pt2->set_tension(0.35f);
+    hibiki::handleAutomationCmd(cmd, state, history);
+
+    const auto* head = history.getNode(history.currentNodeId());
+    ASSERT_NE(head, nullptr);
+    ASSERT_EQ(head->ops_size(), 1);
+    EXPECT_TRUE(head->ops(0).has_automation_point())
+        << "AutomationCmd::ACTION_UPDATE_POINTS must record "
+           "AutomationPointDelta";
+
+    const auto after = hibiki::BuildProjectSnapshot(state);
+
+    hibiki::pb::commands::ProjectCmd undo_cmd;
+    undo_cmd.set_action(hibiki::pb::commands::ProjectCmd::ACTION_UNDO);
+    hibiki::handleProjectCmd(undo_cmd, state, history);
+    ExpectProjectSnapshotsEqual(hibiki::BuildProjectSnapshot(state), before,
+                                "AutomationPointDelta undo");
+
+    hibiki::pb::commands::ProjectCmd redo_cmd;
+    redo_cmd.set_action(hibiki::pb::commands::ProjectCmd::ACTION_REDO);
+    hibiki::handleProjectCmd(redo_cmd, state, history);
+    ExpectProjectSnapshotsEqual(hibiki::BuildProjectSnapshot(state), after,
+                                "AutomationPointDelta redo");
+  }
+}
+
 }  // namespace hibiki

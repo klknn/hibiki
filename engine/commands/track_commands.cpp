@@ -46,6 +46,44 @@ bool WouldCreateRoutingCycle(const ProjectState& state, int src_idx,
   return false;
 }
 
+pb::history::ClipTransformState captureTimelineClipTransformState(
+    int track_index, uint64_t track_id, int clip_index,
+    const TimelineClip& tc) {
+  pb::history::ClipTransformState s;
+  s.set_track_index(static_cast<uint32_t>(track_index));
+  s.set_track_id(track_id);
+  s.set_lane_index(-1);
+  s.set_session_slot(-1);
+  s.set_clip_index(static_cast<uint32_t>(clip_index));
+  s.set_start_time_sec(static_cast<float>(tc.start_time_sec));
+  s.set_duration_beats(static_cast<float>(tc.duration_beats));
+  s.set_duration_sec(static_cast<float>(tc.duration_sec));
+  s.set_trim_start_beats(static_cast<float>(tc.trim_start_beats));
+  s.set_fade_in_sec(static_cast<float>(tc.fade_in_sec));
+  s.set_fade_out_sec(static_cast<float>(tc.fade_out_sec));
+  s.set_gain(1.0f);
+  s.set_is_loop(tc.clip ? tc.clip->is_loop : false);
+  s.set_loop_interval_beats(static_cast<float>(tc.loop_interval_beats));
+  s.set_muted(tc.muted);
+  s.set_name(tc.clip ? tc.clip->name : "");
+  return s;
+}
+
+pb::history::ClipTransformState captureSessionClipTransformState(
+    int track_index, uint64_t track_id, int slot_index, const Clip& clip) {
+  pb::history::ClipTransformState s;
+  s.set_track_index(static_cast<uint32_t>(track_index));
+  s.set_track_id(track_id);
+  s.set_lane_index(-1);
+  s.set_session_slot(slot_index);
+  s.set_clip_index(0);
+  s.set_duration_beats(static_cast<float>(clip.duration_beats));
+  s.set_duration_sec(static_cast<float>(clip.duration_sec));
+  s.set_is_loop(clip.is_loop);
+  s.set_name(clip.name);
+  return s;
+}
+
 }  // namespace
 
 void handleTrackCmd(const pb::commands::TrackCmd& cmd, ProjectState& state,
@@ -121,8 +159,10 @@ void handleTrackCmd(const pb::commands::TrackCmd& cmd, ProjectState& state,
         int tcidx = cmd.target().timeline_clip();
         if (tcidx >= 0 && tcidx < (int)track->timeline_clips.size()) {
           auto& tc = track->timeline_clips[tcidx];
-          if (tc->clip) {
-            history.pushState(CaptureProjectState(state));
+          if (tc && tc->clip) {
+            if (tc->clip_id == 0) tc->clip_id = state.allocEntityId();
+            auto old_s = captureTimelineClipTransformState(
+                tidx, track->track_id, tcidx, *tc);
             tc->clip->is_loop = cmd.flag();
             // Store loop interval from cmd.value() (in beats)
             if (cmd.flag() && cmd.value() > 0) {
@@ -130,6 +170,18 @@ void handleTrackCmd(const pb::commands::TrackCmd& cmd, ProjectState& state,
             } else if (!cmd.flag()) {
               tc->loop_interval_beats = 0.0;
             }
+            auto new_s = captureTimelineClipTransformState(
+                tidx, track->track_id, tcidx, *tc);
+
+            pb::history::UndoTransaction tx;
+            tx.set_label("Set Clip Loop");
+            tx.set_timestamp_ms(currentTimestampMs());
+            auto* op = tx.add_ops()->mutable_clip_transform();
+            op->set_clip_id(tc->clip_id);
+            *op->mutable_old_state() = std::move(old_s);
+            *op->mutable_new_state() = std::move(new_s);
+            history.pushTransaction(std::move(tx));
+
             // Notify GUI of the change
             std::string clipname = tc->clip->path;
             if (clipname.empty())
@@ -157,9 +209,21 @@ void handleTrackCmd(const pb::commands::TrackCmd& cmd, ProjectState& state,
       } else {
         // Session clip loop
         int sidx = cmd.target().session_slot();
-        if (track->clips.count(sidx)) {
-          history.pushState(CaptureProjectState(state));
+        if (track->clips.count(sidx) && track->clips[sidx]) {
+          auto old_s = captureSessionClipTransformState(
+              tidx, track->track_id, sidx, *track->clips[sidx]);
           track->SetClipLoop(sidx, cmd.flag());
+          auto new_s = captureSessionClipTransformState(
+              tidx, track->track_id, sidx, *track->clips[sidx]);
+
+          pb::history::UndoTransaction tx;
+          tx.set_label("Set Session Clip Loop");
+          tx.set_timestamp_ms(currentTimestampMs());
+          auto* op = tx.add_ops()->mutable_clip_transform();
+          *op->mutable_old_state() = std::move(old_s);
+          *op->mutable_new_state() = std::move(new_s);
+          history.pushTransaction(std::move(tx));
+
           commitTrackDiff(state, tidx);
         }
       }
@@ -223,12 +287,27 @@ void handleTrackCmd(const pb::commands::TrackCmd& cmd, ProjectState& state,
         auto& track = state.tracks[tidx];
         if (cidx >= 0 && cidx < (int)track->timeline_clips.size() &&
             track->timeline_clips[cidx]) {
-          history.pushState(CaptureProjectState(state));
           auto& tc = track->timeline_clips[cidx];
+          if (tc->clip_id == 0) tc->clip_id = state.allocEntityId();
+          auto old_s = captureTimelineClipTransformState(tidx, track->track_id,
+                                                         cidx, *tc);
           if (dur_beats > 0) {
             tc->duration_beats = dur_beats;
           }
           tc->trim_start_beats = trim_start;
+          auto new_s = captureTimelineClipTransformState(tidx, track->track_id,
+                                                         cidx, *tc);
+
+          pb::history::UndoTransaction tx;
+          tx.set_label("Resize Timeline Clip");
+          tx.set_timestamp_ms(currentTimestampMs());
+          tx.set_coalesce_key("clip_resize:" + std::to_string(tc->clip_id));
+          auto* op = tx.add_ops()->mutable_clip_transform();
+          op->set_clip_id(tc->clip_id);
+          *op->mutable_old_state() = std::move(old_s);
+          *op->mutable_new_state() = std::move(new_s);
+          history.pushTransaction(std::move(tx));
+
           CHECK_GT(state.bpm, 0);
           float duration_for_gui =
               (float)beatsToSec(tc->duration_beats, state.bpm);
@@ -262,10 +341,28 @@ void handleTrackCmd(const pb::commands::TrackCmd& cmd, ProjectState& state,
         auto& src_track = state.tracks[tidx];
         if (cidx >= 0 && cidx < (int)src_track->timeline_clips.size() &&
             src_track->timeline_clips[cidx]) {
-          history.pushState(CaptureProjectState(state));
+          auto& src_tc = src_track->timeline_clips[cidx];
+          if (src_tc->clip_id == 0) src_tc->clip_id = state.allocEntityId();
+          const uint64_t moved_clip_id = src_tc->clip_id;
+          auto old_s = captureTimelineClipTransformState(
+              tidx, src_track->track_id, cidx, *src_tc);
+
           if (target_tidx == tidx || !state.tracks.count(target_tidx)) {
             // Same-track move: just update start time
-            src_track->timeline_clips[cidx]->start_time_sec = new_start_sec;
+            src_tc->start_time_sec = new_start_sec;
+            auto new_s = captureTimelineClipTransformState(
+                tidx, src_track->track_id, cidx, *src_tc);
+
+            pb::history::UndoTransaction tx;
+            tx.set_label("Move Timeline Clip");
+            tx.set_timestamp_ms(currentTimestampMs());
+            tx.set_coalesce_key("clip_move:" + std::to_string(moved_clip_id));
+            auto* op = tx.add_ops()->mutable_clip_transform();
+            op->set_clip_id(moved_clip_id);
+            *op->mutable_old_state() = std::move(old_s);
+            *op->mutable_new_state() = std::move(new_s);
+            history.pushTransaction(std::move(tx));
+
             commitClipDiff(state, tidx, cidx);
           } else {
             // Cross-track move: transfer clip to target track
@@ -273,12 +370,24 @@ void handleTrackCmd(const pb::commands::TrackCmd& cmd, ProjectState& state,
             src_track->timeline_clips.erase(src_track->timeline_clips.begin() +
                                             cidx);
             tc->start_time_sec = new_start_sec;
-            if (tc->clip_id == 0) tc->clip_id = state.allocEntityId();
-            const uint64_t moved_clip_id = tc->clip_id;
             auto& dst_track = state.tracks[target_tidx];
             dst_track->timeline_clips.push_back(std::move(tc));
             int dst_cidx =
                 static_cast<int>(dst_track->timeline_clips.size()) - 1;
+
+            auto new_s = captureTimelineClipTransformState(
+                target_tidx, dst_track->track_id, dst_cidx,
+                *dst_track->timeline_clips[dst_cidx]);
+
+            pb::history::UndoTransaction tx;
+            tx.set_label("Move Timeline Clip");
+            tx.set_timestamp_ms(currentTimestampMs());
+            tx.set_coalesce_key("clip_move:" + std::to_string(moved_clip_id));
+            auto* op = tx.add_ops()->mutable_clip_transform();
+            op->set_clip_id(moved_clip_id);
+            *op->mutable_old_state() = std::move(old_s);
+            *op->mutable_new_state() = std::move(new_s);
+            history.pushTransaction(std::move(tx));
 
             pb::notifications::StateDiff diff;
             auto* rm_cd = diff.add_clip_diffs();
@@ -382,10 +491,25 @@ void handleTrackCmd(const pb::commands::TrackCmd& cmd, ProjectState& state,
         auto& track = state.tracks[tidx];
         if (cidx >= 0 && cidx < (int)track->timeline_clips.size() &&
             track->timeline_clips[cidx]) {
-          history.pushState(CaptureProjectState(state));
           auto& tc = track->timeline_clips[cidx];
+          if (tc->clip_id == 0) tc->clip_id = state.allocEntityId();
+          auto old_s = captureTimelineClipTransformState(tidx, track->track_id,
+                                                         cidx, *tc);
           tc->fade_in_sec = std::max(0.0, (double)fade_in);
           tc->fade_out_sec = std::max(0.0, (double)fade_out);
+          auto new_s = captureTimelineClipTransformState(tidx, track->track_id,
+                                                         cidx, *tc);
+
+          pb::history::UndoTransaction tx;
+          tx.set_label("Set Clip Fade");
+          tx.set_timestamp_ms(currentTimestampMs());
+          tx.set_coalesce_key("clip_fade:" + std::to_string(tc->clip_id));
+          auto* op = tx.add_ops()->mutable_clip_transform();
+          op->set_clip_id(tc->clip_id);
+          *op->mutable_old_state() = std::move(old_s);
+          *op->mutable_new_state() = std::move(new_s);
+          history.pushTransaction(std::move(tx));
+
           CHECK_GT(state.bpm, 0);
           float duration_for_gui =
               (tc->duration_beats > 0)
@@ -565,9 +689,23 @@ void handleTrackCmd(const pb::commands::TrackCmd& cmd, ProjectState& state,
         auto& track = state.tracks[tidx];
         if (cidx >= 0 && cidx < (int)track->timeline_clips.size() &&
             track->timeline_clips[cidx]) {
-          history.pushState(CaptureProjectState(state));
           auto& tc = track->timeline_clips[cidx];
+          if (tc->clip_id == 0) tc->clip_id = state.allocEntityId();
+          auto old_s = captureTimelineClipTransformState(tidx, track->track_id,
+                                                         cidx, *tc);
           tc->muted = muted;
+          auto new_s = captureTimelineClipTransformState(tidx, track->track_id,
+                                                         cidx, *tc);
+
+          pb::history::UndoTransaction tx;
+          tx.set_label("Set Clip Muted");
+          tx.set_timestamp_ms(currentTimestampMs());
+          auto* op = tx.add_ops()->mutable_clip_transform();
+          op->set_clip_id(tc->clip_id);
+          *op->mutable_old_state() = std::move(old_s);
+          *op->mutable_new_state() = std::move(new_s);
+          history.pushTransaction(std::move(tx));
+
           std::string clipname = tc->clip ? tc->clip->path : "";
           if (clipname.empty()) clipname = "Clip";
           clipname = pathBasename(clipname);

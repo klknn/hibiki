@@ -9,6 +9,7 @@
 #include "absl/status/status.h"
 #include "engine/audio/graph.hpp"
 #include "engine/audio/ring_buffer.hpp"
+#include "engine/core/tempo_sequence.hpp"
 #include "engine/core/track.hpp"
 #include "engine/plugin/iplugin.hpp"
 
@@ -121,6 +122,43 @@ struct ProjectState {
   AudioGraphRcuHandle audio_graph_rcu;
   std::atomic<uint64_t> compiled_graph_revision{0};
   std::atomic<int> total_pdc_latency_samples{0};
+
+  // Phase 4: Musical Time (TempoSequence with stepped/ramped BPM & time sigs)
+  TempoSequenceHandle tempo_sequence{120.0, 4, 4};
+
+  Seconds beatToSeconds(BeatPos b) const {
+    if (tempo_sequence.tempoCount() > 1) {
+      return tempo_sequence.beatToSeconds(b);
+    }
+    double cur = bpm.load();
+    if (!std::isnan(cur) && cur > 0.0) {
+      return Seconds(b.value * 60.0 / cur);
+    }
+    return tempo_sequence.beatToSeconds(b);
+  }
+
+  BeatPos secondsToBeat(Seconds s) const {
+    if (tempo_sequence.tempoCount() > 1) {
+      return tempo_sequence.secondsToBeat(s);
+    }
+    double cur = bpm.load();
+    if (!std::isnan(cur) && cur > 0.0) {
+      return BeatPos(s.value * cur / 60.0);
+    }
+    return tempo_sequence.secondsToBeat(s);
+  }
+
+  SamplePos beatToSample(BeatPos b) const {
+    double sr = sample_rate.load();
+    if (std::isnan(sr) || sr <= 0.0) sr = 44100.0;
+    return SamplePos(beatToSeconds(b).value * sr);
+  }
+
+  BeatPos sampleToBeat(SamplePos s) const {
+    double sr = sample_rate.load();
+    if (std::isnan(sr) || sr <= 0.0) sr = 44100.0;
+    return secondsToBeat(Seconds(s.value / sr));
+  }
 };
 
 // Recompiles and publishes a new immutable @nogc AudioGraph via atomic RCU swap

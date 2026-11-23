@@ -206,6 +206,18 @@ struct SequencerChannel {
   @ProtoField(11) ulong channel_id = 0;
 }
 
+struct TempoEvent {
+  @ProtoField(1) double beat = 0.0;
+  @ProtoField(2) double bpm = 0.0;
+  @ProtoField(3) bool is_ramp = false;
+}
+
+struct TimeSigEvent {
+  @ProtoField(1) double beat = 0.0;
+  @ProtoField(2) int num = 0;
+  @ProtoField(3) int denom = 0;
+}
+
 struct Project {
   @ProtoField(1) float bpm = 0.0f;
   @ProtoField(2) float playhead_sec = 0.0f;
@@ -226,6 +238,8 @@ struct Project {
   @ProtoField(15) double loop_end_sec = 0.0;
   @ProtoField(16) ulong state_revision = 0;
   @ProtoField(17) ulong next_entity_id = 0;
+  @ProtoField(18) TempoEvent[] tempo_events;
+  @ProtoField(19) TimeSigEvent[] time_sig_events;
 }
 
 struct EntityRef {

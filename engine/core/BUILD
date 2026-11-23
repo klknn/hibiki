@@ -18,6 +18,35 @@ d_library(
     betterc = True,
 )
 
+d_library(
+    name = "tempo_sequence_d",
+    srcs = ["tempo_sequence.d"],
+    betterc = True,
+)
+
+d_test(
+    name = "tempo_sequence_d_test",
+    srcs = ["tempo_sequence.d"],
+)
+
+cc_library(
+    name = "tempo_sequence",
+    hdrs = ["tempo_sequence.hpp"],
+    deps = [":tempo_sequence_d"],
+)
+
+cc_test(
+    name = "tempo_sequence_test",
+    srcs = ["tempo_sequence_test.cpp"],
+    linkstatic = True,
+    deps = [
+        ":project",
+        ":tempo_sequence",
+        "//engine/vst3:vst3_host_stub",
+        "@googletest//:gtest_main",
+    ],
+)
+
 cc_library(
     name = "math",
     hdrs = ["math.hpp"],
@@ -190,6 +219,7 @@ cc_library(
     deps = [
         ":audio_file",
         ":status",
+        ":tempo_sequence",
         ":track",
         "//engine:playback_mixer_d",
         "//engine/ipc",

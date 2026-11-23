@@ -249,6 +249,20 @@ message SequencerChannel {
   uint64 channel_id = 11;  // Stable monotonically allocated channel ID
 }
 
+// A tempo map event at a specific musical beat position.
+message TempoEvent {
+  double beat = 1;   // Position in quarter-note beats (>= 0)
+  double bpm = 2;    // Tempo in beats per minute (> 0)
+  bool is_ramp = 3;  // true = linear BPM ramp to next event; false = stepped
+}
+
+// A time signature change event at a specific musical beat position.
+message TimeSigEvent {
+  double beat = 1;  // Position in quarter-note beats (>= 0)
+  int32 num = 2;    // Numerator (e.g. 3, 4, 7)
+  int32 denom = 3;  // Denominator (power of 2, e.g. 4, 8)
+}
+
 // Full project state.
 // Used for save/load (.hbk files) AND full-state sync after undo/redo.
 message Project {
@@ -269,6 +283,8 @@ message Project {
   double loop_end_sec = 15;
   uint64 state_revision = 16;  // Monotonic revision counter (SSOT)
   uint64 next_entity_id = 17;  // Monotonic entity ID allocator watermark
+  repeated TempoEvent tempo_events = 18;
+  repeated TimeSigEvent time_sig_events = 19;
 }
 
 // Generic entity reference — replaces per-message track_index/slot_index.

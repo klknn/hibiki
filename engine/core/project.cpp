@@ -505,6 +505,26 @@ hibiki::pb::core::Project BuildProjectSnapshot(const ProjectState& state) {
   for (const auto& pat : state.sequencer_patterns) {
     *project.add_patterns() = BuildSequencerPatternProto(state, pat);
   }
+  const size_t n_tempo = state.tempo_sequence.tempoCount();
+  for (size_t i = 0; i < n_tempo; ++i) {
+    TempoEventData ev;
+    if (state.tempo_sequence.getTempoEvent(i, ev)) {
+      auto* pe = project.add_tempo_events();
+      pe->set_beat(ev.beat.value);
+      pe->set_bpm(ev.bpm);
+      pe->set_is_ramp(ev.is_ramp);
+    }
+  }
+  const size_t n_ts = state.tempo_sequence.timeSigCount();
+  for (size_t i = 0; i < n_ts; ++i) {
+    TimeSigEventData ev;
+    if (state.tempo_sequence.getTimeSigEvent(i, ev)) {
+      auto* pe = project.add_time_sig_events();
+      pe->set_beat(ev.beat.value);
+      pe->set_num(ev.num);
+      pe->set_denom(ev.denom);
+    }
+  }
   return project;
 }
 
@@ -1174,6 +1194,26 @@ static void LoadTracksFromProto(ProjectState& state,
   state.loop_enabled = project.loop_enabled();
   state.loop_start_sec = project.loop_start_sec();
   state.loop_end_sec = project.loop_end_sec();
+
+  double fallback_bpm = project.bpm() > 0.0f ? project.bpm() : 120.0;
+  state.tempo_sequence.clearTempoEvents();
+  if (project.tempo_events_size() > 0) {
+    for (const auto& te : project.tempo_events()) {
+      state.tempo_sequence.addTempoEvent(BeatPos(te.beat()), te.bpm(),
+                                         te.is_ramp());
+    }
+  } else {
+    state.tempo_sequence.addTempoEvent(BeatPos(0.0), fallback_bpm, false);
+  }
+  state.tempo_sequence.clearTimeSigEvents();
+  if (project.time_sig_events_size() > 0) {
+    for (const auto& tse : project.time_sig_events()) {
+      state.tempo_sequence.addTimeSigEvent(BeatPos(tse.beat()), tse.num(),
+                                           tse.denom());
+    }
+  } else {
+    state.tempo_sequence.addTimeSigEvent(BeatPos(0.0), 4, 4);
+  }
   state.sequencer_channels.clear();
   for (const auto& sc : project.channels()) {
     SequencerChannel ch;

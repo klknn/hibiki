@@ -26,13 +26,22 @@ void d_3xosc_process(ThreeXOscDspState& state, float* out_l, float* out_r,
                      int num_samples, double sample_rate,
                      const ThreeXOscMidiEvent* events, int num_events);
 
+extern "C" void d_3xosc_process_with_param_events(
+    ThreeXOscDspState* state, float* out_l, float* out_r, int num_samples,
+    double sample_rate, const ThreeXOscMidiEvent* events, int num_events,
+    const ParamAutomationEvent* param_events, int num_param_events);
+
 struct Builtin3xOsc::Impl {
   ThreeXOscDspState* state = nullptr;
   double sample_rate = 44100.0;
+  std::vector<ParamAutomationEvent> pending_param_events;
 
   Impl() : state(d_3xosc_create()) {}
   ~Impl() { d_3xosc_destroy(state); }
-  void reset() { d_3xosc_reset(state); }
+  void reset() {
+    d_3xosc_reset(state);
+    pending_param_events.clear();
+  }
 };
 
 Builtin3xOsc::Builtin3xOsc() : impl_(std::make_unique<Impl>()) {
@@ -65,9 +74,18 @@ void Builtin3xOsc::process(float** /*inputs*/, float** outputs, int num_samples,
     midi_events.push_back(mev);
   }
 
-  d_3xosc_process(*impl_->state, outputs[0], outputs[1], num_samples,
-                  impl_->sample_rate, midi_events.data(),
-                  (int)midi_events.size());
+  d_3xosc_process_with_param_events(impl_->state, outputs[0], outputs[1],
+                                    num_samples, impl_->sample_rate,
+                                    midi_events.data(), (int)midi_events.size(),
+                                    impl_->pending_param_events.data(),
+                                    (int)impl_->pending_param_events.size());
+  impl_->pending_param_events.clear();
+}
+
+void Builtin3xOsc::queueParamEvents(
+    const std::vector<ParamAutomationEvent>& events) {
+  impl_->pending_param_events.insert(impl_->pending_param_events.end(),
+                                     events.begin(), events.end());
 }
 
 int Builtin3xOsc::getParameterCount() const { return kTotalParams; }

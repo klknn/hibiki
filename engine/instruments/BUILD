@@ -38,6 +38,7 @@ d_library(
         ":adsr_d",
         "//engine/core:biquad_filter_d",
         "//engine/core:math_d",
+        "//engine/core:param_smoother_d",
     ],
 )
 

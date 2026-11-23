@@ -11,6 +11,7 @@
 #include "engine/builtin_registry.hpp"
 #include "engine/core/audio_file.hpp"
 #include "engine/core/history.hpp"
+#include "engine/instruments/builtin_3xosc.hpp"
 #include "engine/ipc/ipc.hpp"
 #include "engine/plugin/mock_plugin.hpp"
 #include "engine/test_utils.hpp"
@@ -3060,6 +3061,73 @@ TEST_F(ProjectTest, EnvelopeFollowerCrossTrackModulationAndReleaseCurve) {
   // After ~120 ms (2x release time constant) it should have decayed
   // substantially
   EXPECT_LT(prev_cutoff, 0.35);
+}
+
+// Mandatory Phase 5 Verification Test: Zipper-noise test.
+// Sweep a Builtin3xOsc sine oscillator's gain and filter cutoff from 0.0 -> 1.0
+// across 8 blocks using ParamRamp / sample-accurate ParamAutomationEvent
+// delivery and assert maximum sample-to-sample derivative stays strictly
+// bounded (no block-boundary step discontinuities).
+TEST_F(ProjectTest, ZipperNoiseSineSweepBoundedDerivative) {
+  hibiki::Builtin3xOsc synth;
+  synth.load(hibiki::Builtin3xOsc::kPath, 0, 48000.0);
+  // Configure pure sine wave on Osc1 with instant attack / full sustain
+  synth.setParameterValue(hibiki::Builtin3xOsc::P_WAVEFORM, 0.0);  // SINE
+  synth.setParameterValue(hibiki::Builtin3xOsc::P_VOL, 1.0);
+  synth.setParameterValue(hibiki::Builtin3xOsc::P_GAIN_A, 0.0);
+  synth.setParameterValue(hibiki::Builtin3xOsc::P_GAIN_S, 1.0);
+  synth.setParameterValue(hibiki::Builtin3xOsc::P_FILT_TYPE, 0.25);  // LP
+  synth.setParameterValue(hibiki::Builtin3xOsc::P_FILT_DEPTH, 0.5);  // neutral
+  synth.setParameterValue(hibiki::Builtin3xOsc::P_VOLUME, 0.0);
+  synth.setParameterValue(hibiki::Builtin3xOsc::P_FILT_CUT, 0.0);
+
+  const int kBlocks = 8;
+  const int kBlockSize = 512;
+  std::vector<float> bufL(kBlockSize, 0.0f);
+  std::vector<float> bufR(kBlockSize, 0.0f);
+  float* outs[2] = {bufL.data(), bufR.data()};
+
+  hibiki::HostProcessContext ctx{};
+  ctx.sampleRate = 48000.0;
+  ctx.tempo = 120.0;
+
+  // Trigger A4 (440 Hz) and warm up 1 silent block so initial gain/cutoff ramps
+  // settle at 0.0 cleanly before the 8-block sweep.
+  hibiki::MidiNoteEvent note_on{};
+  note_on.sampleOffset = 0;
+  note_on.pitch = 69;
+  note_on.velocity = 1.0f;
+  note_on.isNoteOn = true;
+  synth.process(nullptr, outs, kBlockSize, ctx, {note_on});
+
+  float prev_sample = bufL[kBlockSize - 1];
+  float max_derivative = 0.0f;
+  float peak_output = 0.0f;
+
+  for (int blk = 0; blk < kBlocks; ++blk) {
+    float target = static_cast<float>(blk + 1) / static_cast<float>(kBlocks);
+    synth.queueParamEvents({
+        {0, hibiki::Builtin3xOsc::P_VOLUME, target},
+        {0, hibiki::Builtin3xOsc::P_FILT_CUT, target},
+    });
+    synth.process(nullptr, outs, kBlockSize, ctx, {});
+    for (int i = 0; i < kBlockSize; ++i) {
+      float deriv = std::abs(bufL[i] - prev_sample);
+      max_derivative = std::max(max_derivative, deriv);
+      peak_output = std::max(peak_output, std::abs(bufL[i]));
+      prev_sample = bufL[i];
+    }
+  }
+
+  // Output must actually reach significant amplitude by block 8
+  EXPECT_GT(peak_output, 0.15f);
+  // Theoretical max derivative of 440 Hz sine at peak ~0.2 and 48 kHz is
+  // ~0.012. With smooth ParamRamp, max sample-to-sample derivative stays
+  // strictly bounded below 0.03 (no zipper step discontinuities at block
+  // boundaries).
+  EXPECT_LT(max_derivative, 0.03f)
+      << "Detected zipper-noise step discontinuity during 8-block gain/cutoff "
+         "sweep";
 }
 
 }  // namespace hibiki

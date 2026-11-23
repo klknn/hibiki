@@ -24,6 +24,8 @@ class Vst3Plugin : public IPlugin {
                const HostProcessContext& context,
                const std::vector<MidiNoteEvent>& events,
                float** sidechain = nullptr) override;
+  void queueParamEvents(
+      const std::vector<ParamAutomationEvent>& events) override;
 
   int getParameterCount() const override;
   bool getParameterInfo(int index, VstParamInfo& info) const override;
@@ -50,6 +52,7 @@ class Vst3Plugin : public IPlugin {
 
  private:
   std::unique_ptr<Vst3PluginImpl> impl;
+  std::vector<ParamAutomationEvent> pending_param_events_;
 };
 
 }  // namespace hibiki

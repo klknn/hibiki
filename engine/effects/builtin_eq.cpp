@@ -14,10 +14,14 @@ static constexpr float defaultFreqs_[BuiltinEq::kNumBands] = {
 struct BuiltinEq::Impl {
   EqDspState* state = nullptr;
   double sample_rate = 44100.0;
+  std::vector<ParamAutomationEvent> pending_param_events;
 
   Impl() : state(d_eq_create()) {}
   ~Impl() { d_eq_destroy(state); }
-  void reset() { d_eq_reset(state); }
+  void reset() {
+    d_eq_reset(state);
+    pending_param_events.clear();
+  }
 };
 
 BuiltinEq::BuiltinEq() : impl_(std::make_unique<Impl>()) { reset(); }
@@ -52,13 +56,23 @@ void BuiltinEq::process(float** inputs, float** outputs, int num_samples,
   // Accumulate input spectrum (before EQ processing)
   spectrum_analyzer_.accumulateToRing(outL, outR, num_samples, input_ring_);
 
-  d_eq_process(impl_->state, outL, outR, num_samples, context.sampleRate);
+  d_eq_process_with_param_events(
+      impl_->state, outL, outR, num_samples, context.sampleRate,
+      impl_->pending_param_events.data(),
+      static_cast<int>(impl_->pending_param_events.size()));
+  impl_->pending_param_events.clear();
 
   // Accumulate output spectrum (after EQ processing)
   spectrum_analyzer_.accumulateToRing(outL, outR, num_samples, output_ring_);
   spectrum_analyzer_.advanceRingPos(num_samples);
   spectrum_sample_count_ += num_samples;
   maybeUpdateSpectrum();
+}
+
+void BuiltinEq::queueParamEvents(
+    const std::vector<ParamAutomationEvent>& events) {
+  impl_->pending_param_events.insert(impl_->pending_param_events.end(),
+                                     events.begin(), events.end());
 }
 
 int BuiltinEq::getParameterCount() const { return kTotalParams; }

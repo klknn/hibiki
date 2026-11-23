@@ -111,6 +111,25 @@ d_library(
 )
 
 d_library(
+    name = "param_smoother_d",
+    srcs = ["param_smoother.d"],
+    betterc = True,
+    deps = [":math_d"],
+)
+
+d_test(
+    name = "param_smoother_d_test",
+    srcs = ["param_smoother.d"],
+    deps = [":math_d"],
+)
+
+cc_library(
+    name = "param_smoother",
+    hdrs = ["param_smoother.hpp"],
+    deps = [":param_smoother_d"],
+)
+
+d_library(
     name = "resample_d",
     srcs = ["resample.d"],
     betterc = True,
@@ -228,6 +247,7 @@ cc_library(
         ":audio_file",
         ":clip",
         ":modulator_d",
+        ":param_smoother",
         ":status",
         ":time_stretch",
         "//engine:builtin_registry",
@@ -329,6 +349,7 @@ cc_test(
         "//engine:builtin_registry",
         "//engine:test_utils",
         "//engine:test_utils_state",
+        "//engine/instruments:builtin_3xosc",
         "//engine/plugin:mock_plugin",
         "//engine/vst3:vst3_host_stub",
         "@abseil-cpp//absl/log",

@@ -12,7 +12,10 @@ d_library(
     srcs = ["playback_mixer.d"],
     betterc = True,
     visibility = ["//visibility:public"],
-    deps = ["//engine/core:math_d"],
+    deps = [
+        "//engine/core:math_d",
+        "//engine/core:param_smoother_d",
+    ],
 )
 
 d_test(

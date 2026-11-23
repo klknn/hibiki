@@ -39,6 +39,12 @@ extern void d_render_session_audio_clip_block(const float* audioData,
                                               int blockSize);
 
 extern "C" {
+void d_apply_track_gain_and_pan_smoothed(double* bufferL, double* bufferR,
+                                         int blockSize, float volume, float pan,
+                                         bool audible, double sampleRate,
+                                         ParamSmootherD* volSmoother,
+                                         ParamSmootherD* panSmoother,
+                                         float* outPeakL, float* outPeakR);
 void d_apply_track_eq_and_stereo_sep(double* bufL, double* bufR, int blockSize,
                                      double sampleRate, float eqLow,
                                      float eqMid, float eqHigh, float stereoSep,
@@ -2315,15 +2321,50 @@ void RenderProjectAudioBlock(ProjectState& state, HostProcessContext& context,
     // cumulative drift.
     if (cur_playing) {
       double current_beats = cur_playhead * bps;
+      double end_beats = (cur_playhead + time_per_block) * bps;
+      std::map<int, std::vector<ParamAutomationEvent>> per_plugin_events;
       for (const auto& lane : track->automation_lanes) {
         if (!lane.clips.empty() && lane.plugin_idx >= 0 &&
             lane.plugin_idx < static_cast<int>(track->plugins.size()) &&
             track->plugins[lane.plugin_idx]) {
-          float val = GetAutomationValue(lane, current_beats, cur_bpm);
-          track->setBaseParam(lane.plugin_idx, lane.param_id, val);
-          track->plugins[lane.plugin_idx]->setParameterValue(lane.param_id,
-                                                             val);
+          float start_val = GetAutomationValue(lane, current_beats, cur_bpm);
+          auto& evs = per_plugin_events[lane.plugin_idx];
+          evs.push_back({0, lane.param_id, start_val});
+
+          // Emit interior automation breakpoints falling inside this block for
+          // sample-accurate delivery.
+          for (const auto& tc : lane.clips) {
+            if (!tc || !tc->clip || tc->clip->type != Clip::AUTOMATION)
+              continue;
+            double clip_start_b = tc->start_time_sec * bps;
+            double clip_end_b = clip_start_b + tc->duration_beats;
+            if (clip_end_b <= current_beats || clip_start_b >= end_beats)
+              continue;
+            for (const auto& pt : tc->clip->automation_points) {
+              double pt_beats = clip_start_b + pt.time_beats();
+              if (pt_beats > current_beats && pt_beats < end_beats) {
+                int off = static_cast<int>(((pt_beats - current_beats) / bps) *
+                                           sample_rate);
+                off = std::clamp(off, 1, std::max(1, bs - 1));
+                evs.push_back({off, lane.param_id, pt.value()});
+              }
+            }
+          }
+
+          float end_val = GetAutomationValue(lane, end_beats, cur_bpm);
+          if (bs > 1 && std::abs(end_val - start_val) > 1e-6f) {
+            evs.push_back({bs - 1, lane.param_id, end_val});
+          }
+          track->setBaseParam(lane.plugin_idx, lane.param_id, end_val);
         }
+      }
+      for (auto& [pidx, evs] : per_plugin_events) {
+        std::stable_sort(
+            evs.begin(), evs.end(),
+            [](const ParamAutomationEvent& a, const ParamAutomationEvent& b) {
+              return a.sample_offset < b.sample_offset;
+            });
+        track->plugins[pidx]->queueParamEvents(evs);
       }
     }
 
@@ -2829,10 +2870,12 @@ void RenderProjectAudioBlock(ProjectState& state, HostProcessContext& context,
       }
     }
 
-    // 5. Apply volume, pan, mute/solo scope, and optional phase inversion
+    // 5. Apply zipper-free smoothed volume, pan, mute/solo scope, and phase inv
     float peakL = 0.0f, peakR = 0.0f;
-    d_apply_track_gain_and_pan(bufferL, bufferR, bs, track->volume, track->pan,
-                               !is_silenced, &peakL, &peakR);
+    d_apply_track_gain_and_pan_smoothed(
+        bufferL, bufferR, bs, track->volume, track->pan, !is_silenced,
+        sample_rate, &track->rt_vol_smoother, &track->rt_pan_smoother, &peakL,
+        &peakR);
     if (track->invert_phase) {
       for (int i = 0; i < bs; ++i) {
         bufferL[i] = -bufferL[i];

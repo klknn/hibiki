@@ -12,6 +12,7 @@
 #include "engine/audio/sound.hpp"
 #include "engine/core/clip.hpp"
 #include "engine/core/modulator.hpp"
+#include "engine/core/param_smoother.hpp"
 #include "engine/core/time_stretch.hpp"
 #include "engine/plugin/iplugin.hpp"
 #include "engine/plugin/plugin_proxy.hpp"
@@ -230,6 +231,9 @@ class Track {
   float eq_high = 0.5f;       // [0..1] 0.5 = 0 dB flat
   float stereo_sep = 0.0f;    // [-1..1] -1 = mono, 0 = default, +1 = wide
   double eq_filter_state[48] = {0.0};
+  // Phase 5: Zipper-free per-sample mixer fader & pan smoothers
+  ParamSmootherD rt_vol_smoother;
+  ParamSmootherD rt_pan_smoother;
 
   // Automatic Plugin Delay Compensation (PDC) state per track
   int rt_self_latency_samples = 0;

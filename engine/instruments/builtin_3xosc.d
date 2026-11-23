@@ -3,6 +3,7 @@ module engine.instruments.builtin_3xosc;
 import core.stdc.math : cos, pow, sin;
 import engine.core.biquad_filter : BiquadFilter;
 import engine.core.math : pi;
+import engine.core.param_smoother : ParamAutomationEvent, ParamRamp, d_sort_param_events;
 import engine.instruments.adsr : Adsr;
 
 extern (C++,"hibiki") {
@@ -69,12 +70,16 @@ extern (C++,"hibiki") {
     ulong voice_counter = 0;
     double sample_rate = 44100.0;
     bool enabled = true;
+    ParamRamp volume_ramp;
+    ParamRamp cutoff_ramp;
 
     void reset() nothrow @nogc @safe {
       foreach (i; 0 .. kTotal3xOscParams) {
         params[i] = cast(float)d_3xosc_get_default_value(cast(int)i);
       }
       enabled = true;
+      volume_ramp.jumpTo(params[ThreeXOscParamId.P_VOLUME]);
+      cutoff_ramp.jumpTo(params[ThreeXOscParamId.P_FILT_CUT]);
       foreach (ref v; voices) {
         v.active = false;
         v.note = -1;
@@ -215,6 +220,12 @@ extern (C++,"hibiki") {
     state.params[id] = value;
     if (id == ThreeXOscParamId.P_ENABLE)
       state.enabled = value >= 0.5f;
+    if (id == ThreeXOscParamId.P_VOLUME) {
+      state.volume_ramp.rampMs(value, 7.0f, cast(float)state.sample_rate);
+    }
+    if (id == ThreeXOscParamId.P_FILT_CUT) {
+      state.cutoff_ramp.rampMs(value, 7.0f, cast(float)state.sample_rate);
+    }
 
     if (id >= ThreeXOscParamId.P_GAIN_A && id <= ThreeXOscParamId.P_GAIN_R) {
       foreach (ref v; state.voices) {
@@ -269,34 +280,63 @@ extern (C++,"hibiki") {
   void d_3xosc_process(ref ThreeXOscDspState state, float* out_l, float* out_r,
       int num_samples,
       double sample_rate, const(ThreeXOscMidiEvent)* events, int num_events) nothrow @nogc @trusted {
-    state.sample_rate = sample_rate;
+    d_3xosc_process_with_param_events(&state, out_l, out_r, num_samples,
+        sample_rate, events, num_events, null, 0);
+  }
+}
 
-    foreach (e; 0 .. num_events) {
-      const ev = events[e];
-      if (ev.is_note_on && ev.velocity > 0) {
-        d_3xosc_note_on(state, ev.pitch, ev.velocity, ev.pan);
-      } else {
-        d_3xosc_note_off(state, ev.pitch);
-      }
+extern (C) void d_3xosc_process_with_param_events(ThreeXOscDspState* statePtr,
+    float* out_l, float* out_r, int num_samples,
+    double sample_rate,
+    const(ThreeXOscMidiEvent)* events, int num_events,
+    const(ParamAutomationEvent)* param_events, int num_param_events) nothrow @nogc @trusted {
+  if (statePtr is null)
+    return;
+  auto state = statePtr;
+  state.sample_rate = sample_rate;
+  if (!state.volume_ramp.initialized) {
+    state.volume_ramp.jumpTo(state.params[ThreeXOscParamId.P_VOLUME]);
+  }
+  if (!state.cutoff_ramp.initialized) {
+    state.cutoff_ramp.jumpTo(state.params[ThreeXOscParamId.P_FILT_CUT]);
+  }
+
+  foreach (e; 0 .. num_events) {
+    const ev = events[e];
+    if (ev.is_note_on && ev.velocity > 0) {
+      d_3xosc_note_on(*state, ev.pitch, ev.velocity, ev.pan);
+    } else {
+      d_3xosc_note_off(*state, ev.pitch);
+    }
+  }
+
+  foreach (i; 0 .. num_samples) {
+    out_l[i] = 0.0f;
+    out_r[i] = 0.0f;
+  }
+
+  if (!state.enabled)
+    return;
+
+  float sr_f = cast(float)sample_rate;
+  int param_ev_idx = 0;
+
+  foreach (i; 0 .. num_samples) {
+    // Deliver sample-accurate parameter automation events at exact sample_offset
+    while (param_ev_idx < num_param_events && param_events[param_ev_idx]
+        .sample_offset <= i) {
+      const pev = param_events[param_ev_idx++];
+      d_3xosc_set_parameter(*state, pev.param_id, pev.target_value);
     }
 
-    foreach (i; 0 .. num_samples) {
-      out_l[i] = 0.0f;
-      out_r[i] = 0.0f;
-    }
-
-    if (!state.enabled)
-      return;
-
-    float master_vol = state.params[ThreeXOscParamId.P_VOLUME];
-    float filt_cut_norm = state.params[ThreeXOscParamId.P_FILT_CUT];
-    float filt_res_norm = state.params[ThreeXOscParamId.P_FILT_RES];
-    float filt_depth = (state.params[ThreeXOscParamId.P_FILT_DEPTH] - 0.5f) * 2.0f;
-    auto filt_type = BiquadFilter.normToType(state.params[ThreeXOscParamId
+    const float master_vol = state.volume_ramp.next();
+    const float filt_cut_norm = state.cutoff_ramp.next();
+    const float filt_res_norm = state.params[ThreeXOscParamId.P_FILT_RES];
+    const float filt_depth = (state.params[ThreeXOscParamId.P_FILT_DEPTH] - 0.5f) * 2.0f;
+    const auto filt_type = BiquadFilter.normToType(state.params[ThreeXOscParamId
         .P_FILT_TYPE]);
-    float base_cutoff = BiquadFilter.normToCutoff(filt_cut_norm);
-    float filt_q = BiquadFilter.normToQ(filt_res_norm);
-    float sr_f = cast(float)sample_rate;
+    const float base_cutoff = BiquadFilter.normToCutoff(filt_cut_norm);
+    const float filt_q = BiquadFilter.normToQ(filt_res_norm);
 
     foreach (v_idx; 0 .. kMax3xOscVoices) {
       auto v = &state.voices[v_idx];
@@ -306,56 +346,59 @@ extern (C++,"hibiki") {
       const float bal_l = v.pan > 0.0f ? (1.0f - v.pan) : 1.0f;
       const float bal_r = v.pan < 0.0f ? (1.0f + v.pan) : 1.0f;
 
-      foreach (i; 0 .. num_samples) {
-        float gain_val = v.gain_env.process(sr_f);
-        float filt_val = v.filter_env.process(sr_f);
+      float gain_val = v.gain_env.process(sr_f);
+      float filt_val = v.filter_env.process(sr_f);
 
-        if (v.gain_env.isIdle()) {
-          v.active = false;
-          break;
-        }
-
-        float mix_l = 0.0f;
-        float mix_r = 0.0f;
-
-        foreach (o; 0 .. kNum3xOsc) {
-          int base = o * kParamsPer3xOsc;
-          float osc_vol = state.params[base + ThreeXOscParamId.P_VOL];
-          if (osc_vol < 0.001f)
-            continue;
-
-          float osc_pan = state.params[base + ThreeXOscParamId.P_PAN];
-          int coarse = cast(int)((state.params[base + ThreeXOscParamId.P_COARSE] - 0.5f) * 48.0f);
-          float fine = (state.params[base + ThreeXOscParamId.P_FINE] - 0.5f) * 200.0f;
-
-          float freq = v.base_freq * pow(2.0f, (coarse + fine / 100.0f) / 12.0f);
-          float sample = d_3xosc_generate_osc(d_3xosc_norm_to_waveform(
-              state.params[base + ThreeXOscParamId.P_WAVEFORM]), v.phase[o]);
-
-          v.phase[o] += freq / sample_rate;
-          if (v.phase[o] >= 1.0)
-            v.phase[o] -= 1.0;
-
-          float pan_l = cos(osc_pan * 1.5708f);
-          float pan_r = sin(osc_pan * 1.5708f);
-          mix_l += sample * osc_vol * pan_l;
-          mix_r += sample * osc_vol * pan_r;
-        }
-
-        v.filter_l.setParams(filt_type, base_cutoff, filt_q, 0.0f, sr_f);
-        v.filter_r.setParams(filt_type, base_cutoff, filt_q, 0.0f, sr_f);
-        v.filter_l.setModulatedCutoff(base_cutoff, filt_depth, filt_val, filt_q, 0.0f,
-            sr_f);
-        v.filter_r.setModulatedCutoff(base_cutoff, filt_depth, filt_val, filt_q, 0.0f,
-            sr_f);
-
-        float filt_l = v.filter_l.process(mix_l);
-        float filt_r = v.filter_r.process(mix_r);
-
-        out_l[i] += filt_l * gain_val * v.velocity * master_vol * bal_l;
-        out_r[i] += filt_r * gain_val * v.velocity * master_vol * bal_r;
+      if (v.gain_env.isIdle()) {
+        v.active = false;
+        continue;
       }
+
+      float mix_l = 0.0f;
+      float mix_r = 0.0f;
+
+      foreach (o; 0 .. kNum3xOsc) {
+        int base = o * kParamsPer3xOsc;
+        float osc_vol = state.params[base + ThreeXOscParamId.P_VOL];
+        if (osc_vol < 0.001f)
+          continue;
+
+        float osc_pan = state.params[base + ThreeXOscParamId.P_PAN];
+        int coarse = cast(int)((state.params[base + ThreeXOscParamId.P_COARSE] - 0.5f) * 48.0f);
+        float fine = (state.params[base + ThreeXOscParamId.P_FINE] - 0.5f) * 200.0f;
+
+        float freq = v.base_freq * pow(2.0f, (coarse + fine / 100.0f) / 12.0f);
+        float sample = d_3xosc_generate_osc(d_3xosc_norm_to_waveform(
+            state.params[base + ThreeXOscParamId.P_WAVEFORM]), v.phase[o]);
+
+        v.phase[o] += freq / sample_rate;
+        if (v.phase[o] >= 1.0)
+          v.phase[o] -= 1.0;
+
+        float pan_l = cos(osc_pan * 1.5708f);
+        float pan_r = sin(osc_pan * 1.5708f);
+        mix_l += sample * osc_vol * pan_l;
+        mix_r += sample * osc_vol * pan_r;
+      }
+
+      v.filter_l.setParams(filt_type, base_cutoff, filt_q, 0.0f, sr_f);
+      v.filter_r.setParams(filt_type, base_cutoff, filt_q, 0.0f, sr_f);
+      v.filter_l.setModulatedCutoff(base_cutoff, filt_depth, filt_val, filt_q, 0.0f,
+          sr_f);
+      v.filter_r.setModulatedCutoff(base_cutoff, filt_depth, filt_val, filt_q, 0.0f,
+          sr_f);
+
+      float filt_l = v.filter_l.process(mix_l);
+      float filt_r = v.filter_r.process(mix_r);
+
+      out_l[i] += filt_l * gain_val * v.velocity * master_vol * bal_l;
+      out_r[i] += filt_r * gain_val * v.velocity * master_vol * bal_r;
     }
   }
 
+  // Apply any trailing events whose sample_offset >= num_samples
+  while (param_ev_idx < num_param_events) {
+    const pev = param_events[param_ev_idx++];
+    d_3xosc_set_parameter(*state, pev.param_id, pev.target_value);
+  }
 }

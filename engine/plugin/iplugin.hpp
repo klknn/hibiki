@@ -24,6 +24,14 @@ struct MidiNoteEvent {
   float pan = 0.0f;  // [-1.0 .. 1.0], 0.0 = center
 };
 
+// Sample-accurate parameter automation event (matches D
+// `ParamAutomationEvent`).
+struct ParamAutomationEvent {
+  int32_t sample_offset = 0;  // [0 .. num_samples - 1]
+  uint32_t param_id = 0;
+  float target_value = 0.0f;  // Normalized [0.0, 1.0]
+};
+
 struct VstParamInfo {
   uint32_t id;
   std::string name;
@@ -52,6 +60,17 @@ class IPlugin {
                        const HostProcessContext& context,
                        const std::vector<MidiNoteEvent>& events,
                        float** sidechain = nullptr) = 0;
+
+  /// Queues sorted per-block sample-accurate parameter automation events to be
+  /// consumed on the next `process()` call (e.g. VST3 `IParameterChanges` or
+  /// built-in D `ParamRamp`/`ParamSmoother`). Default applies via
+  /// `setParameterValue`.
+  virtual void queueParamEvents(
+      const std::vector<ParamAutomationEvent>& events) {
+    for (const auto& ev : events) {
+      setParameterValue(ev.param_id, static_cast<double>(ev.target_value));
+    }
+  }
 
   virtual int getParameterCount() const = 0;
   virtual bool getParameterInfo(int index, VstParamInfo& info) const = 0;

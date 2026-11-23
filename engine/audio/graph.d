@@ -7,6 +7,7 @@ import core.stdc.stdlib : calloc, free, realloc;
 import core.stdc.string : memcpy, memset;
 import engine.core.math : clampVal, constantPowerPan;
 import engine.core.modulator : GlobalModifierD, ModulatorSourceType;
+import engine.core.param_smoother : ParamSmoother;
 import engine.playback_mixer : applyStereoSeparation, applyTrackEqCached,
   blendDryWet, EQ_STATE_DOUBLES;
 
@@ -161,6 +162,8 @@ struct GainPanEqNode {
   double sampleRate = 44100.0;
   double* externalEqState48 = null;
   double[48] localEqState = 0.0;
+  ParamSmoother volSmoother;
+  ParamSmoother panSmoother;
 }
 
 struct SumBusNode {
@@ -307,15 +310,24 @@ struct CompiledGraphNode {
           gainPanEq.eqLow, gainPanEq.eqMid, gainPanEq.eqHigh, eqSt);
       applyStereoSeparation(outL[0 .. bs], outR[0 .. bs], gainPanEq.stereoSep);
 
-      float gainL = 0.0f, gainR = 0.0f;
-      constantPowerPan(gainPanEq.pan, gainL, gainR);
-      const float vol = gainPanEq.audible ? gainPanEq.volume : 0.0f;
+      const float sr = gainPanEq.sampleRate > 0.0 ? cast(float)gainPanEq
+        .sampleRate : 48000.0f;
+      if (gainPanEq.volSmoother.sample_rate != sr) {
+        gainPanEq.volSmoother.configure(sr, 7.0f);
+      }
+      if (gainPanEq.panSmoother.sample_rate != sr) {
+        gainPanEq.panSmoother.configure(sr, 7.0f);
+      }
+      gainPanEq.volSmoother.setTarget(gainPanEq.audible ? gainPanEq.volume : 0.0f);
+      gainPanEq.panSmoother.setTarget(clampVal(gainPanEq.pan, -1.0f, 1.0f));
       const double sign = gainPanEq.invertPhase ? -1.0 : 1.0;
-      const double totalL = cast(double)(gainL * vol) * sign;
-      const double totalR = cast(double)(gainR * vol) * sign;
       foreach (i; 0 .. bs) {
-        outL[i] *= totalL;
-        outR[i] *= totalR;
+        const float vol = gainPanEq.volSmoother.next();
+        const float p = gainPanEq.panSmoother.next();
+        float gainL = 0.0f, gainR = 0.0f;
+        constantPowerPan(p, gainL, gainR);
+        outL[i] *= cast(double)(gainL * vol) * sign;
+        outR[i] *= cast(double)(gainR * vol) * sign;
       }
       break;
 

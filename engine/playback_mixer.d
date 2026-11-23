@@ -2,6 +2,7 @@ module engine.playback_mixer;
 
 import core.math : fabs;
 import engine.core.math : clampVal, constantPowerPan;
+import engine.core.param_smoother : ParamSmoother;
 
 enum int BLOCK_SIZE = 512;
 
@@ -54,6 +55,44 @@ void applyTrackGainAndPan(double[] inOutL, double[] inOutR, ref TrackMixStrip st
   }
   strip.peakL = peakL;
   strip.peakR = peakR;
+}
+
+/// Applies zipper-free smoothed constant-power panning and volume fader per sample.
+void applyTrackGainAndPanSmoothed(double[] inOutL, double[] inOutR,
+    float targetVolume, float targetPan,
+    bool audible, double sampleRate,
+    ref ParamSmoother volSmoother, ref ParamSmoother panSmoother, out float peakL,
+    out float peakR) @nogc nothrow @trusted {
+  const float sr = sampleRate > 0.0 ? cast(float)sampleRate : 48000.0f;
+  if (volSmoother.sample_rate != sr) {
+    volSmoother.configure(sr, 7.0f);
+  }
+  if (panSmoother.sample_rate != sr) {
+    panSmoother.configure(sr, 7.0f);
+  }
+  volSmoother.setTarget(audible ? targetVolume : 0.0f);
+  panSmoother.setTarget(clampVal(targetPan, -1.0f, 1.0f));
+
+  float pL = 0.0f;
+  float pR = 0.0f;
+  const size_t len = inOutL.length < inOutR.length ? inOutL.length : inOutR
+    .length;
+  foreach (i; 0 .. len) {
+    const float v = volSmoother.next();
+    const float p = panSmoother.next();
+    float gL = 0.0f, gR = 0.0f;
+    constantPowerPan(p, gL, gR);
+    inOutL[i] *= cast(double)(gL * v);
+    inOutR[i] *= cast(double)(gR * v);
+    const float absL = cast(float)fabs(inOutL[i]);
+    const float absR = cast(float)fabs(inOutR[i]);
+    if (absL > pL)
+      pL = absL;
+    if (absR > pR)
+      pR = absR;
+  }
+  peakL = pL;
+  peakR = pR;
 }
 
 /// Accumulates track buffer into master mix buffer.
@@ -623,6 +662,23 @@ void blendDryWet(const(double)[] dryL, const(double)[] dryR, double[] wetL, doub
 }
 
 extern (C) {
+  void d_apply_track_gain_and_pan_smoothed(double* bufferL, double* bufferR,
+      int blockSize, float volume, float pan,
+      bool audible,
+      double sampleRate, ParamSmoother* volSmoother,
+      ParamSmoother* panSmoother, float* outPeakL, float* outPeakR) @nogc nothrow {
+    if (!bufferL || !bufferR || blockSize <= 0 || !volSmoother || !panSmoother)
+      return;
+    float pL = 0.0f, pR = 0.0f;
+    applyTrackGainAndPanSmoothed(bufferL[0 .. blockSize],
+        bufferR[0 .. blockSize],
+        volume, pan, audible, sampleRate, *volSmoother, *panSmoother, pL, pR);
+    if (outPeakL)
+      *outPeakL = pL;
+    if (outPeakR)
+      *outPeakR = pR;
+  }
+
   void d_apply_track_eq_and_stereo_sep(double* bufL, double* bufR,
       int blockSize, double sampleRate,
       float eqLow, float eqMid, float eqHigh, float stereoSep, double* eqState48) @nogc nothrow {

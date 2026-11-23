@@ -3,6 +3,7 @@ module engine.effects.builtin_eq;
 import core.stdc.math : cos, log, log10, pow, sin;
 import engine.core.biquad_filter : BiquadFilter;
 import engine.core.math : pi;
+import engine.core.param_smoother : ParamAutomationEvent;
 
 extern (C++,"hibiki") {
 
@@ -155,25 +156,52 @@ extern (C++,"hibiki") {
 
   void d_eq_process(EqDspState* state, float* out_l, float* out_r,
       int num_samples, double sample_rate) nothrow @nogc @trusted {
-    if (state is null)
-      return;
-    if (state.sample_rate != sample_rate) {
-      state.sample_rate = sample_rate;
-      state.recalcAllCoeffs();
-    }
+    d_eq_process_with_param_events(state, out_l, out_r, num_samples, sample_rate, null,
+        0);
+  }
+}
 
+extern (C) void d_eq_process_with_param_events(EqDspState* state, float* out_l,
+    float* out_r, int num_samples, double sample_rate,
+    const(ParamAutomationEvent)* param_events, int num_param_events) nothrow @nogc @trusted {
+  if (state is null)
+    return;
+  if (state.sample_rate != sample_rate) {
+    state.sample_rate = sample_rate;
+    state.recalcAllCoeffs();
+  }
+
+  if (num_param_events <= 0 || param_events is null) {
     if (!state.enabled)
       return;
-
     foreach (b; 0 .. kNumEqBands) {
       if (state.bands[b].type == BiquadFilter.Type.OFF)
         continue;
-
       foreach (i; 0 .. num_samples) {
         out_l[i] = state.filters[b][0].process(out_l[i]);
         out_r[i] = state.filters[b][1].process(out_r[i]);
       }
     }
+    return;
   }
 
+  int ev_idx = 0;
+  foreach (i; 0 .. num_samples) {
+    while (ev_idx < num_param_events && param_events[ev_idx].sample_offset <= i) {
+      const pev = param_events[ev_idx++];
+      d_eq_set_parameter(state, pev.param_id, cast(double)pev.target_value);
+    }
+    if (!state.enabled)
+      continue;
+    foreach (b; 0 .. kNumEqBands) {
+      if (state.bands[b].type == BiquadFilter.Type.OFF)
+        continue;
+      out_l[i] = state.filters[b][0].process(out_l[i]);
+      out_r[i] = state.filters[b][1].process(out_r[i]);
+    }
+  }
+  while (ev_idx < num_param_events) {
+    const pev = param_events[ev_idx++];
+    d_eq_set_parameter(state, pev.param_id, cast(double)pev.target_value);
+  }
 }

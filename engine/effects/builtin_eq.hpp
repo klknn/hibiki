@@ -21,6 +21,10 @@ bool d_eq_is_enabled(const EqDspState* state);
 float d_eq_get_magnitude_db(const EqDspState* state, float freq);
 void d_eq_process(EqDspState* state, float* out_l, float* out_r,
                   int num_samples, double sample_rate);
+extern "C" void d_eq_process_with_param_events(
+    EqDspState* state, float* out_l, float* out_r, int num_samples,
+    double sample_rate, const ParamAutomationEvent* param_events,
+    int num_param_events);
 float d_eq_norm_to_freq(double norm);
 double d_eq_freq_to_norm(float freq);
 float d_eq_norm_to_q(double norm);
@@ -51,6 +55,8 @@ class BuiltinEq : public IPlugin {
                const HostProcessContext& context,
                const std::vector<MidiNoteEvent>& events,
                float** sidechain = nullptr) override;
+  void queueParamEvents(
+      const std::vector<ParamAutomationEvent>& events) override;
   int getParameterCount() const override;
   bool getParameterInfo(int index, VstParamInfo& info) const override;
   void setParameterValue(uint32_t id, double value) override;

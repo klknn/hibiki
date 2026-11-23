@@ -58,6 +58,7 @@ d_library(
         "//engine:playback_mixer_d",
         "//engine/core:math_d",
         "//engine/core:modulator_d",
+        "//engine/core:param_smoother_d",
     ],
 )
 
@@ -68,6 +69,7 @@ d_test(
         "//engine:playback_mixer_d",
         "//engine/core:math_d",
         "//engine/core:modulator_d",
+        "//engine/core:param_smoother_d",
     ],
 )
 
@@ -84,6 +86,7 @@ d_test(
         "//engine/core:audio_file_d",
         "//engine/core:math_d",
         "//engine/core:modulator_d",
+        "//engine/core:param_smoother_d",
     ],
 )
 

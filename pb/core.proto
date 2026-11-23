@@ -124,6 +124,21 @@ message Clip {
   float trim_start_beats = 11;  // Head-trim offset into clip content
 }
 
+// Non-destructive audio clip time-stretching / warp mode.
+enum WarpMode {
+  WARP_MODE_OFF = 0;
+  WARP_MODE_RESAMPLE = 1;
+  WARP_MODE_BEATS_TRANSIENT = 2;
+  WARP_MODE_TONAL_STRETCH = 3;
+}
+
+// Piecewise anchor mapping a source audio sample position to a musical beat
+// position.
+message WarpMarker {
+  double sample_pos = 1;  // Source audio position in frames/samples
+  double beat_pos = 2;    // Target musical beat position relative to clip start
+}
+
 // A clip placed on the timeline at a specific position.
 message TimelineClip {
   uint32 clip_index = 1;     // Index within the track's timeline
@@ -139,6 +154,10 @@ message TimelineClip {
       10;                  // Sequencer pattern index (0..N if pattern clip)
   uint64 clip_id = 11;     // Stable monotonically allocated clip ID
   uint64 pattern_id = 12;  // Stable pattern ID (0 = none/legacy)
+  WarpMode warp_mode = 13;
+  double original_bpm = 14;               // Source audio BPM (0 = unwarped)
+  float pitch_semitones = 15;             // Independent pitch shift [-24, +24]
+  repeated WarpMarker warp_markers = 16;  // Piecewise sample_pos <-> beat_pos
 }
 
 // A session slot — one cell in the clip launcher grid.

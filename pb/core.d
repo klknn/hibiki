@@ -12,6 +12,13 @@ enum ClipType : int {
   CLIP_TYPE_AUTOMATION = 3,
 }
 
+enum WarpMode : int {
+  WARP_MODE_OFF = 0,
+  WARP_MODE_RESAMPLE = 1,
+  WARP_MODE_BEATS_TRANSIENT = 2,
+  WARP_MODE_TONAL_STRETCH = 3,
+}
+
 enum TrackType : int {
   TRACK_NORMAL = 0,
   TRACK_GROUP = 1,
@@ -115,6 +122,11 @@ struct Clip {
   @ProtoField(11) float trim_start_beats = 0.0f;
 }
 
+struct WarpMarker {
+  @ProtoField(1) double sample_pos = 0.0;
+  @ProtoField(2) double beat_pos = 0.0;
+}
+
 struct TimelineClip {
   @ProtoField(1) uint clip_index = 0;
   @ProtoField(2) Clip clip;
@@ -128,6 +140,10 @@ struct TimelineClip {
   @ProtoField(10) ProtoOptional!(int) pattern_index;
   @ProtoField(11) ulong clip_id = 0;
   @ProtoField(12) ulong pattern_id = 0;
+  @ProtoField(13) WarpMode warp_mode = WarpMode.WARP_MODE_OFF;
+  @ProtoField(14) double original_bpm = 0.0;
+  @ProtoField(15) float pitch_semitones = 0.0f;
+  @ProtoField(16) WarpMarker[] warp_markers;
 }
 
 struct SessionSlot {

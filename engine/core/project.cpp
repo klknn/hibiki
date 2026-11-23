@@ -266,6 +266,15 @@ hibiki::pb::core::TimelineClip BuildTimelineClipProto(int clip_idx,
   tcs.set_loop_interval_beats(static_cast<float>(tc.loop_interval_beats));
   if (tc.pattern_index >= 0) tcs.set_pattern_index(tc.pattern_index);
   if (tc.pattern_id != 0) tcs.set_pattern_id(tc.pattern_id);
+  tcs.set_warp_mode(
+      static_cast<pb::core::WarpMode>(static_cast<int>(tc.warp_mode)));
+  tcs.set_original_bpm(tc.original_bpm);
+  tcs.set_pitch_semitones(tc.pitch_semitones);
+  for (const auto& wm : tc.warp_markers) {
+    auto* pm = tcs.add_warp_markers();
+    pm->set_sample_pos(wm.sample_pos);
+    pm->set_beat_pos(wm.beat_pos);
+  }
 
   if (tc.clip) {
     auto* clip = tcs.mutable_clip();
@@ -675,6 +684,14 @@ std::unique_ptr<TimelineClip> BuildTimelineClipFromProto(
   tc->pattern_index =
       tc_data.has_pattern_index() ? tc_data.pattern_index() : -1;
   tc->pattern_id = tc_data.pattern_id();
+  tc->warp_mode =
+      static_cast<WarpModeCode>(static_cast<int>(tc_data.warp_mode()));
+  tc->original_bpm = tc_data.original_bpm();
+  tc->pitch_semitones = tc_data.pitch_semitones();
+  tc->warp_markers.clear();
+  for (const auto& pm : tc_data.warp_markers()) {
+    tc->warp_markers.push_back({pm.sample_pos(), pm.beat_pos()});
+  }
   if (tc_data.clip_id() != 0) {
     tc->clip_id = tc_data.clip_id();
     state.advanceEntityIdWatermark(tc->clip_id);
@@ -1137,6 +1154,14 @@ static void LoadTracksFromProto(ProjectState& state,
         if (tc->loop_interval_beats <= 0.0) {
           tc->loop_interval_beats = tc_data.clip().duration_beats();
         }
+      }
+      tc->warp_mode =
+          static_cast<WarpModeCode>(static_cast<int>(tc_data.warp_mode()));
+      tc->original_bpm = tc_data.original_bpm();
+      tc->pitch_semitones = tc_data.pitch_semitones();
+      tc->warp_markers.clear();
+      for (const auto& pm : tc_data.warp_markers()) {
+        tc->warp_markers.push_back({pm.sample_pos(), pm.beat_pos()});
       }
       tc->fade_in_sec = tc_data.fade_in_sec();
       tc->fade_out_sec = tc_data.fade_out_sec();
@@ -2433,13 +2458,48 @@ void RenderProjectAudioBlock(ProjectState& state, HostProcessContext& context,
           } else {
             loop_len = content_samples - trim_samples;
           }
-          d_render_audio_clip_block(
-              tc->clip->audio_data.data(),
-              static_cast<int>(tc->clip->audio_data.size()),
-              tc->clip->num_channels, tc->clip->is_loop, trim_samples,
-              start_sample, loop_len, clip_local_time, clip_duration,
-              tc->fade_in_sec, tc->fade_out_sec, sample_rate, bufferL, bufferR,
-              bs);
+          const bool is_warped = (tc->warp_mode != WarpModeCode::OFF) ||
+                                 (std::abs(tc->pitch_semitones) > 1e-4f) ||
+                                 !tc->warp_markers.empty();
+          if (is_warped && content_samples > 0) {
+            if (!tc->time_stretcher) {
+              tc->time_stretcher = std::make_unique<TimeStretcherHandle>();
+            }
+            const double start_beat =
+                tc->trim_start_beats + clip_local_time * bps;
+            const double orig_bpm =
+                (tc->original_bpm > 1.0) ? tc->original_bpm : cur_bpm;
+            std::vector<double> wL(static_cast<size_t>(bs), 0.0);
+            std::vector<double> wR(static_cast<size_t>(bs), 0.0);
+            tc->time_stretcher->renderBlock(
+                tc->clip->audio_data.data(), content_samples,
+                tc->clip->num_channels, tc->clip->is_loop, start_beat, cur_bpm,
+                sample_rate, tc->warp_mode, orig_bpm, tc->pitch_semitones,
+                tc->warp_markers.empty() ? nullptr : tc->warp_markers.data(),
+                tc->warp_markers.size(), wL.data(), wR.data(), bs);
+            for (int i = 0; i < bs; ++i) {
+              double t = clip_local_time + static_cast<double>(i) / sample_rate;
+              if (t < 0.0 || t >= clip_duration) continue;
+              double gain = 1.0;
+              if (tc->fade_in_sec > 0.0 && t < tc->fade_in_sec) {
+                gain *= t / tc->fade_in_sec;
+              }
+              if (tc->fade_out_sec > 0.0 &&
+                  t > clip_duration - tc->fade_out_sec) {
+                gain *= (clip_duration - t) / tc->fade_out_sec;
+              }
+              bufferL[i] += wL[i] * gain;
+              bufferR[i] += wR[i] * gain;
+            }
+          } else {
+            d_render_audio_clip_block(
+                tc->clip->audio_data.data(),
+                static_cast<int>(tc->clip->audio_data.size()),
+                tc->clip->num_channels, tc->clip->is_loop, trim_samples,
+                start_sample, loop_len, clip_local_time, clip_duration,
+                tc->fade_in_sec, tc->fade_out_sec, sample_rate, bufferL,
+                bufferR, bs);
+          }
         }
       }
     }

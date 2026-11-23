@@ -72,6 +72,8 @@ message TrackCmd {
     ACTION_SET_GROUP_PARENT = 25;    // Set/clear group parent
     ACTION_SET_EQ = 26;          // Set 3-band mixer EQ (low/mid/high in [0, 1])
     ACTION_SET_STEREO_SEP = 27;  // Set stereo separation [-1, 1]
+    ACTION_SET_CLIP_WARP =
+        28;  // Set timeline clip warp mode, bpm, pitch, markers
   }
   Action action = 1;
   hibiki.pb.core.EntityRef target = 2;
@@ -93,6 +95,10 @@ message TrackCmd {
   float eq_low = 18;
   float eq_mid = 19;
   float eq_high = 20;
+  hibiki.pb.core.WarpMode warp_mode = 21;
+  double original_bpm = 22;
+  float pitch_semitones = 23;
+  repeated hibiki.pb.core.WarpMarker warp_markers = 24;
 }
 
 message PluginCmd {

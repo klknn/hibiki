@@ -65,6 +65,7 @@ struct TrackCmd {
     ACTION_SET_GROUP_PARENT = 25,
     ACTION_SET_EQ = 26,
     ACTION_SET_STEREO_SEP = 27,
+    ACTION_SET_CLIP_WARP = 28,
   }
 
   @ProtoField(1) Action action = Action.ACTION_UNSPECIFIED;
@@ -86,6 +87,10 @@ struct TrackCmd {
   @ProtoField(18) float eq_low = 0.0f;
   @ProtoField(19) float eq_mid = 0.0f;
   @ProtoField(20) float eq_high = 0.0f;
+  @ProtoField(21) pb.core.WarpMode warp_mode = pb.core.WarpMode.WARP_MODE_OFF;
+  @ProtoField(22) double original_bpm = 0.0;
+  @ProtoField(23) float pitch_semitones = 0.0f;
+  @ProtoField(24) pb.core.WarpMarker[] warp_markers;
 }
 
 struct PluginCmd {

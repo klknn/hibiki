@@ -12,6 +12,7 @@
 #include "engine/audio/sound.hpp"
 #include "engine/core/clip.hpp"
 #include "engine/core/modulator.hpp"
+#include "engine/core/time_stretch.hpp"
 #include "engine/plugin/iplugin.hpp"
 #include "engine/plugin/plugin_proxy.hpp"
 #include "engine/vst3/vst3_host.hpp"
@@ -42,6 +43,13 @@ struct TimelineClip {
   bool muted = false;         // Clip is muted (bounced-in-place)
   int pattern_index = -1;     // Sequencer pattern index (-1 = not pattern clip)
   uint64_t pattern_id = 0;    // Stable pattern ID (0 = none/legacy)
+
+  // Phase 4: Non-destructive audio time-stretching / Warp state
+  WarpModeCode warp_mode = WarpModeCode::OFF;
+  double original_bpm = 0.0;     // 0 = unwarped / match project BPM
+  float pitch_semitones = 0.0f;  // Independent pitch shift [-24, +24]
+  std::vector<WarpMarkerPod> warp_markers;
+  std::unique_ptr<TimeStretcherHandle> time_stretcher;
 };
 
 // Automation lane targeting a single plugin parameter

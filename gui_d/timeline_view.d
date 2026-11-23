@@ -12,7 +12,7 @@ import gui_d.theme : adjustColorBrightness, contrastTextColor, dp, dpf,
   drawThemeCard, drawThickLine, drawVCenteredText, FlPalette, getDawFont,
   getFlPalette, safeWidgetFont, ScopedRetroAntialias, truncateLabel, uiScale;
 import gui_d.transport_model : AutomationPoint, EditorTool, PatternState,
-  PlaylistClipKind, TimelineClipState, TransportModel;
+  PlaylistClipKind, TimelineClipState, TransportModel, WarpMarkerState;
 import gui_d.workspace : activateParentWindow;
 import std.format : format;
 import std.utf : toUTF32;
@@ -592,6 +592,17 @@ private void drawPlaylistClip(DrawBuf buf, Rect arrRc, int topY, int botY,
         toUTF32(truncateLabel(clip.name, 16)), clip.muted ? pal.fgDim : contrastTextColor(
           hdrCol));
   }
+  // Tempo-sync / Warp toggle pill on AUDIO clip headers
+  if (clip.kind == PlaylistClipKind.AUDIO && cx1 - cx0 >= dp(58)) {
+    const int pillW = dp(34);
+    Rect warpPill = Rect(cx1 - pillW - dp(3), topY + dp(2), cx1 - dp(3), hdrBot - dp(
+        1));
+    const bool warped = clip.warpMode != 0;
+    const uint pillBg = warped ? pal.accentAmber : (pal.bgPanel & 0x00FFFFFF);
+    buf.fillRect(warpPill, pillBg);
+    drawCenteredText(buf, fnt, warpPill, "WRP"d, warped ? contrastTextColor(pillBg) : pal
+        .fgDim);
+  }
 
   const int bodyTop = hdrBot + dp(2);
   const int bodyBot = botY - dp(3);
@@ -606,6 +617,21 @@ private void drawPlaylistClip(DrawBuf buf, Rect arrRc, int topY, int botY,
     const uint waveAxisCol = (pal.fgDim & 0x00FFFFFF) | 0x90000000;
     drawDetailedWaveform(buf, Rect(cx0 + padX, bodyTop, cx0 + padX + bodyW,
         bodyBot), clip.waveform, waveCoreCol, waveBodyCol, waveAxisCol);
+    // Draw interactive Warp Markers along the top of warped audio clips
+    if (clip.warpMode != 0 && clip.warpMarkers.length > 0) {
+      const double bpm = (model && model.bpm > 0.0) ? model.bpm : 120.0;
+      const double secPerBeat = 60.0 / bpm;
+      const uint mkCol = pal.accentAmber;
+      foreach (const ref wm; clip.warpMarkers) {
+        const double mSec = clip.startTimeSec + wm.beatPos * secPerBeat;
+        const int mx = secToPixelX(mSec, pixelsPerSec, arrRc.left, scrollSec);
+        if (mx < cx0 + dp(2) || mx > cx1 - dp(2))
+          continue;
+        buf.fillRect(Rect(mx, bodyTop, mx + dp(1), bodyBot), (mkCol & 0x00FFFFFF) | 0x60000000);
+        drawFilledCircle(buf, cast(float)mx, cast(float)(bodyTop + dp(4)),
+            dpf(3.2f), mkCol, pal.bgLcd);
+      }
+    }
   } else if (clip.kind == PlaylistClipKind.AUTOMATION) {
     // Draw smooth anti-aliased automation envelope curve + circular SDF control nodes
     const int h = bodyBot - bodyTop;
@@ -699,7 +725,8 @@ class TimelineCanvasWidget : Widget {
     RESIZE_CLIP,
     SLIP_CLIP,
     SELECT_MARQUEE,
-    AUTO_POINT
+    AUTO_POINT,
+    WARP_MARKER
   }
 
   private DragMode dragMode_ = DragMode.NONE;
@@ -710,6 +737,7 @@ class TimelineCanvasWidget : Widget {
   private PlaylistClipKind dragOrigKind_ = PlaylistClipKind.PATTERN;
   private int dragOrigLaneIdx_ = 0;
   private int dragAutoPtIdx_ = -1;
+  private int dragWarpMarkerIdx_ = -1;
   private bool dragIsCopy_ = false;
   private double dragStartSec_ = 0.0;
   private double dragOffsetSec_ = 0.0;
@@ -749,6 +777,8 @@ class TimelineCanvasWidget : Widget {
   void delegate(int trackIdx, bool muted) onTrackMuteToggle;
   void delegate(int trackIdx, bool soloed) onTrackSoloToggle;
   void delegate(int trackIdx, int clipIdx, const(AutomationPoint)[] pts) onAutomationPointsChanged;
+  void delegate(int trackIdx, int clipIdx, int warpMode, double originalBpm,
+      float pitchSemitones, const(WarpMarkerState)[] markers) onSetClipWarp;
 
   this(string id, TransportModel* model) {
     super(id);
@@ -1037,6 +1067,71 @@ class TimelineCanvasWidget : Widget {
           // Automation point hit/add inside automation clip body (below 14dp clip header)
           const int laneTopY = lanesTop + laneIdx * m.laneH + dp(2);
           const int laneBotY = lanesTop + (laneIdx + 1) * m.laneH - dp(2);
+
+          // AUDIO clip: click WARP tempo-sync badge in header or drag Warp Marker handle in body
+          if (clip.kind == PlaylistClipKind.AUDIO && event.button == MouseButton
+              .Left) {
+            const int clipX0 = secToPixelX(clip.startTimeSec, effPxPerSec, arrRc
+                .left, scrollSec);
+            const int clipX1 = secToPixelX(clip.startTimeSec + clip.durationSec,
+                effPxPerSec, arrRc.left, scrollSec);
+            const int pillW = dp(34);
+            if (clipX1 - clipX0 >= dp(58) && event.y >= laneTopY &&
+                event.y <= laneTopY + dp(16) && event.x >= clipX1 - pillW - dp(3) &&
+                event.x <= clipX1 - dp(3)) {
+              const int nextMode = (clip.warpMode == 0) ? 2 : 0; // OFF <-> BEATS_TRANSIENT
+              const double nextOrigBpm = (clip.originalBpm > 1.0) ? clip
+                .originalBpm : (model_.bpm > 1.0 ? model_.bpm : 120.0);
+              WarpMarkerState[] nextMarkers = clip.warpMarkers.dup;
+              if (nextMode != 0 && nextMarkers.length == 0) {
+                const double beatsLen = clip.durationSec * (nextOrigBpm / 60.0);
+                nextMarkers = [
+                  WarpMarkerState(0.0, 0.0),
+                  WarpMarkerState(clip.durationSec * 44100.0, beatsLen > 0.25 ? beatsLen : 4.0)
+                ];
+              }
+              if (!model_.engineConnected) {
+                clip.warpMode = nextMode;
+                clip.originalBpm = nextOrigBpm;
+                clip.warpMarkers = nextMarkers;
+              }
+              model_.hintText = nextMode != 0 ? format("Warp ON (%.1f BPM sync)",
+                  nextOrigBpm) : "Warp OFF";
+              if (onSetClipWarp !is null) {
+                onSetClipWarp(trk.index, clip.clipIndex, nextMode, nextOrigBpm,
+                    clip.pitchSemitones, nextMarkers);
+              }
+              invalidate();
+              return true;
+            }
+            if (clip.warpMode != 0 && clip.warpMarkers.length > 0 &&
+                event.y > laneTopY + dp(14) && event.y < laneBotY) {
+              const double secPerBeat = beatDurationSec(model_.bpm);
+              int hitMarker = -1;
+              int bestPx = dp(9);
+              foreach (mi, const ref wm; clip.warpMarkers) {
+                const int mx = secToPixelX(
+                    clip.startTimeSec + wm.beatPos * secPerBeat,
+                    effPxPerSec, arrRc.left, scrollSec);
+                const int d = event.x > mx ? (event.x - mx) : (mx - event.x);
+                if (d < bestPx) {
+                  bestPx = d;
+                  hitMarker = cast(int)mi;
+                }
+              }
+              if (hitMarker >= 0) {
+                dragMode_ = DragMode.WARP_MARKER;
+                dragTrackArrIdx_ = cast(int)tIdx;
+                dragClipArrIdx_ = hitArrIdx;
+                dragOrigTrackIdx_ = trk.index;
+                dragOrigClipIdx_ = clip.clipIndex;
+                dragWarpMarkerIdx_ = hitMarker;
+                invalidate();
+                return true;
+              }
+            }
+          }
+
           if (clip.kind == PlaylistClipKind.AUTOMATION &&
               event.y > laneTopY + dp(14) &&
               event.x < secToPixelX(clip.startTimeSec + clip.durationSec,
@@ -1326,6 +1421,27 @@ class TimelineCanvasWidget : Widget {
             nt = 1.0;
           clip.autoPoints[dragAutoPtIdx_].normTime = nt;
           clip.autoPoints[dragAutoPtIdx_].value = nv;
+        } else if (dragMode_ == DragMode.WARP_MARKER && dragWarpMarkerIdx_ >= 0 &&
+            dragWarpMarkerIdx_ < cast(int)clip.warpMarkers.length) {
+          const double bps = (model_.bpm > 0.0 ? model_.bpm : 120.0) / 60.0;
+          double newBeat = (curSec - clip.startTimeSec) * bps;
+          if (newBeat < 0.0)
+            newBeat = 0.0;
+          if (dragWarpMarkerIdx_ > 0) {
+            const double minBeat = clip.warpMarkers[dragWarpMarkerIdx_ - 1]
+              .beatPos + 0.0625;
+            if (newBeat < minBeat)
+              newBeat = minBeat;
+          }
+          if (dragWarpMarkerIdx_ + 1 < cast(int)clip.warpMarkers.length) {
+            const double maxBeat = clip.warpMarkers[dragWarpMarkerIdx_ + 1]
+              .beatPos - 0.0625;
+            if (newBeat > maxBeat)
+              newBeat = maxBeat;
+          }
+          clip.warpMarkers[dragWarpMarkerIdx_].beatPos = newBeat;
+          model_.hintText = format("Warp Marker %d: %.2f beats", dragWarpMarkerIdx_,
+              newBeat);
         }
         invalidate();
       }
@@ -1386,6 +1502,11 @@ class TimelineCanvasWidget : Widget {
           if (onAutomationPointsChanged !is null) {
             onAutomationPointsChanged(destTrack.index, finClip.clipIndex, finClip
                 .autoPoints);
+          }
+        } else if (dragMode_ == DragMode.WARP_MARKER) {
+          if (onSetClipWarp !is null) {
+            onSetClipWarp(destTrack.index, finClip.clipIndex, finClip.warpMode,
+                finClip.originalBpm, finClip.pitchSemitones, finClip.warpMarkers);
           }
         }
       }
@@ -1671,5 +1792,64 @@ unittest {
     connTl.onMouseEvent(new MouseEvent(MouseAction.ButtonDown,
         MouseButton.Right, MouseFlag.RButton, x0, cast(short)cLane0Y));
     assert(delClipIdx == 0 && connModel.tracks[t1].clips.length == origCount, "Expected connected-mode delete to emit intent without mutating TransportModel clips");
+  }
+
+  // Phase 4: Audio clip Warp tempo-sync toggle and interactive Warp Marker dragging
+  {
+    TransportModel warpModel;
+    warpModel.bpm = 120.0;
+    warpModel.initDefaultTemplate();
+    warpModel.engineConnected = false;
+    warpModel.playlistTool = EditorTool.DRAW;
+    const size_t t1 = warpModel.ensureTrackIndex(1);
+    warpModel.tracks[t1].clips = null;
+    TimelineClipState audClip;
+    audClip.clipIndex = 0;
+    audClip.kind = PlaylistClipKind.AUDIO;
+    audClip.name = "Loop.wav";
+    audClip.startTimeSec = 0.0;
+    audClip.durationSec = 4.0;
+    audClip.waveform = [0.2f, 0.8f, 0.4f, 0.9f];
+    warpModel.tracks[t1].clips ~= audClip;
+
+    auto warpTl = new TimelineCanvasWidget("warp_tl", &warpModel);
+    warpTl.layout(Rect(0, 0, 1000, 500));
+
+    int cbMode = -1;
+    double cbMarker1Beat = -1.0;
+    warpTl.onSetClipWarp = (int trkIdx, int clipIdx, int mode, double origBpm,
+        float pitchSemi, const(WarpMarkerState)[] mks) {
+      cbMode = mode;
+      if (mks.length >= 2)
+        cbMarker1Beat = mks[1].beatPos;
+    };
+
+    const int lane0Top = TOOLBAR_H + RULER_H + 2;
+    const int clipX1 = secToPixelX(4.0, warpTl.pixelsPerSec, PICKER_W + HEADER_W);
+    // 1. Click WARP badge on right side of audio clip header
+    const short pillX = cast(short)(clipX1 - 16);
+    const short pillY = cast(short)(lane0Top + 7);
+    warpTl.onMouseEvent(new MouseEvent(MouseAction.ButtonDown, MouseButton.Left,
+        MouseFlag.LButton, pillX, pillY));
+    assert(warpModel.tracks[t1].clips[0].warpMode == 2,
+        "Expected WARP badge click to enable BEATS_TRANSIENT warp");
+    assert(cbMode == 2, "Expected onSetClipWarp callback on WARP badge toggle");
+    assert(warpModel.tracks[t1].clips[0].warpMarkers.length == 2,
+        "Expected default warp markers seeded");
+
+    // 2. Drag the second warp marker horizontally to beat 6.0 (3.0 sec at 120 BPM)
+    const double origBeat1 = warpModel.tracks[t1].clips[0].warpMarkers[1].beatPos;
+    const short mkStartX = cast(short)secToPixelX(origBeat1 * 0.5,
+        warpTl.pixelsPerSec, PICKER_W + HEADER_W);
+    const short mkEndX = cast(short)secToPixelX(3.0, warpTl.pixelsPerSec, PICKER_W + HEADER_W);
+    const short bodyY = cast(short)(lane0Top + 24);
+    warpTl.onMouseEvent(new MouseEvent(MouseAction.ButtonDown, MouseButton.Left,
+        MouseFlag.LButton, mkStartX, bodyY));
+    warpTl.onMouseEvent(new MouseEvent(MouseAction.Move, MouseButton.None,
+        MouseFlag.LButton, mkEndX, bodyY));
+    warpTl.onMouseEvent(new MouseEvent(MouseAction.ButtonUp, MouseButton.Left, 0, mkEndX,
+        bodyY));
+    assert(cbMarker1Beat > 5.5 && cbMarker1Beat < 6.5,
+        "Expected dragged warp marker to move near beat 6.0");
   }
 }

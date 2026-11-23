@@ -97,6 +97,12 @@ struct TimeMarkerState {
   uint color = 0x00FF8F2D;
 }
 
+/// A piecewise warp marker mapping a source sample position to a musical beat.
+struct WarpMarkerState {
+  double samplePos = 0.0;
+  double beatPos = 0.0;
+}
+
 /// Timeline / Playlist clip state for a track.
 struct TimelineClipState {
   ulong clipId = 0;
@@ -116,6 +122,11 @@ struct TimelineClipState {
   bool muted = false;
   float[] waveform;
   AutomationPoint[] autoPoints;
+  // Phase 4: Non-destructive audio clip time-stretching / warp state
+  int warpMode = 0; // 0=OFF, 1=RESAMPLE, 2=BEATS_TRANSIENT, 3=TONAL_STRETCH
+  double originalBpm = 0.0;
+  float pitchSemitones = 0.0f;
+  WarpMarkerState[] warpMarkers;
 }
 
 /// Plugin parameter metadata & current normalized value.
@@ -1151,6 +1162,15 @@ struct TransportModel {
     c.muted = tc.muted;
     c.path = tc.clip.path.idup;
     c.waveform = tc.clip.waveform_summary.dup;
+    c.warpMode = cast(int)tc.warp_mode;
+    c.originalBpm = tc.original_bpm;
+    c.pitchSemitones = tc.pitch_semitones;
+    if (tc.warp_markers.length > 0) {
+      c.warpMarkers.length = tc.warp_markers.length;
+      foreach (wi, const ref wm; tc.warp_markers) {
+        c.warpMarkers[wi] = WarpMarkerState(wm.sample_pos, wm.beat_pos);
+      }
+    }
     if (isPat) {
       c.kind = PlaylistClipKind.PATTERN;
       if (patIdx >= 0 && patIdx < cast(int)patterns.length) {

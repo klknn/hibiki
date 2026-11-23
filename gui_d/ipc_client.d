@@ -2,6 +2,7 @@ module gui_d.ipc_client;
 
 import core.stdc.string : memcpy;
 import dproto.proto : Arena, computeProtoSize, decodeProto, encodeProto;
+import gui_d.transport_model : WarpMarkerState;
 import pb.commands : AudioEditorCmd, AutomationCmd, DrumPadCmd, ListAudioInputs,
   ListMidiInputs, MidiCmd, PluginCmd, PluginHostMode,
   ProjectCmd, Request, RequestFullSync,
@@ -657,6 +658,30 @@ Request makeSetClipMutedRequest(int trackIdx, int clipIdx, bool muted) @safe {
   target.timeline_clip.set(cast(uint)clipIdx);
   cmd.target = target;
   cmd.flag = muted;
+  req.track.set(cmd);
+  return req;
+}
+
+Request makeSetClipWarpRequest(int trackIdx, int clipIdx, int warpMode,
+    double originalBpm, float pitchSemitones, const(WarpMarkerState)[] markers = null) @safe {
+  import pb.core : PbWarpMarker = WarpMarker, PbWarpMode = WarpMode;
+
+  Request req;
+  TrackCmd cmd;
+  cmd.action = TrackCmd.Action.ACTION_SET_CLIP_WARP;
+  EntityRef target;
+  target.track_index = trackIdx;
+  target.timeline_clip.set(cast(uint)clipIdx);
+  cmd.target = target;
+  cmd.warp_mode = cast(PbWarpMode)warpMode;
+  cmd.original_bpm = originalBpm;
+  cmd.pitch_semitones = pitchSemitones;
+  foreach (const ref m; markers) {
+    PbWarpMarker pm;
+    pm.sample_pos = m.samplePos;
+    pm.beat_pos = m.beatPos;
+    cmd.warp_markers ~= pm;
+  }
   req.track.set(cmd);
   return req;
 }

@@ -1513,6 +1513,12 @@ extern (C) int UIAppMain(string[] args) {
     client.sendRequest(makeSetClipMutedRequest(trackIdx, clipIdx, muted));
     refreshUi();
   };
+  playlistCanvas.onSetClipWarp = (int trackIdx, int clipIdx, int warpMode,
+      double originalBpm, float pitchSemitones, const(WarpMarkerState)[] markers) {
+    client.sendRequest(makeSetClipWarpRequest(trackIdx, clipIdx, warpMode,
+        originalBpm, pitchSemitones, markers));
+    refreshUi();
+  };
   playlistCanvas.onSliceClip = (int trackIdx, int origClipIdx, double splitSec,
       int newRightClipIdx, double rightDurSec) {
     const size_t tArr = model.ensureTrackIndex(trackIdx);

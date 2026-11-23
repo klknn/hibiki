@@ -1319,6 +1319,37 @@ void handleTrackCmd(const pb::commands::TrackCmd& cmd, ProjectState& state,
       sendAck("SET_STEREO_SEP", true);
       break;
     }
+    case pb::commands::TrackCmd::ACTION_SET_CLIP_WARP: {
+      std::lock_guard<std::mutex> lock(state.tracks_mutex);
+      auto it = state.tracks.find(tidx);
+      if (it == state.tracks.end() || !it->second) {
+        sendAck("SET_CLIP_WARP", false);
+        break;
+      }
+      auto* track = it->second.get();
+      int cidx = static_cast<int>(cmd.target().timeline_clip());
+      if (cidx < 0 || cidx >= static_cast<int>(track->timeline_clips.size()) ||
+          !track->timeline_clips[cidx]) {
+        sendAck("SET_CLIP_WARP", false);
+        break;
+      }
+      auto& tc = track->timeline_clips[cidx];
+      tc->warp_mode =
+          static_cast<WarpModeCode>(static_cast<int>(cmd.warp_mode()));
+      tc->original_bpm = cmd.original_bpm();
+      tc->pitch_semitones =
+          std::max(-24.0f, std::min(24.0f, cmd.pitch_semitones()));
+      tc->warp_markers.clear();
+      for (const auto& wm : cmd.warp_markers()) {
+        tc->warp_markers.push_back({wm.sample_pos(), wm.beat_pos()});
+      }
+      if (tc->time_stretcher) {
+        tc->time_stretcher->reset();
+      }
+      commitClipDiff(state, tidx, cidx);
+      sendAck("SET_CLIP_WARP", true);
+      break;
+    }
     default:
       break;
   }

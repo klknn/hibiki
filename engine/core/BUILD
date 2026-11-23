@@ -47,6 +47,33 @@ cc_test(
     ],
 )
 
+d_library(
+    name = "time_stretch_d",
+    srcs = ["time_stretch.d"],
+    betterc = True,
+)
+
+d_test(
+    name = "time_stretch_d_test",
+    srcs = ["time_stretch.d"],
+)
+
+cc_library(
+    name = "time_stretch",
+    hdrs = ["time_stretch.hpp"],
+    deps = [":time_stretch_d"],
+)
+
+cc_test(
+    name = "time_stretch_test",
+    srcs = ["time_stretch_test.cpp"],
+    linkstatic = True,
+    deps = [
+        ":time_stretch",
+        "@googletest//:gtest_main",
+    ],
+)
+
 cc_library(
     name = "math",
     hdrs = ["math.hpp"],
@@ -201,6 +228,7 @@ cc_library(
         ":audio_file",
         ":clip",
         ":status",
+        ":time_stretch",
         "//engine:builtin_registry",
         "//engine/audio:sound",
         "//engine/ipc",

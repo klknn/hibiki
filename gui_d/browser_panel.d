@@ -112,6 +112,12 @@ immutable BrowserEntry[] DEFAULT_BROWSER_ENTRIES = [
       "builtin://vocodey", false),
   BrowserEntry(BrowserCategory.PLUGINS, "Effects", "FX: Stereo Width",
       "builtin://stereo_width", false),
+  BrowserEntry(BrowserCategory.PLUGINS, "Effects", "FX: Trim (Utility)",
+      "builtin://trim", false),
+  BrowserEntry(BrowserCategory.PLUGINS, "Effects", "FX: Spectra (FFT/LUFS)",
+      "builtin://spectra", false),
+  BrowserEntry(BrowserCategory.PLUGINS, "Effects", "FX: Chroma (Tuner)",
+      "builtin://chroma", false),
   BrowserEntry(BrowserCategory.PLUGINS, "Effects", "FX: Aux Bus", "builtin://aux",
       false),
 ];

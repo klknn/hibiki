@@ -4,6 +4,7 @@ import core.math : fabs;
 import engine.effects.builtin_aux;
 import engine.effects.builtin_bitcrusher;
 import engine.effects.builtin_chorus;
+import engine.effects.builtin_chroma;
 import engine.effects.builtin_compressor;
 import engine.effects.builtin_delay;
 import engine.effects.builtin_envelope_shaper;
@@ -15,7 +16,9 @@ import engine.effects.builtin_limiter;
 import engine.effects.builtin_maxim;
 import engine.effects.builtin_phaser;
 import engine.effects.builtin_reverb;
+import engine.effects.builtin_spectra;
 import engine.effects.builtin_stereo_width;
+import engine.effects.builtin_trim;
 import engine.effects.builtin_velofilter;
 import engine.effects.builtin_vocodey;
 
@@ -260,4 +263,28 @@ import engine.effects.builtin_vocodey;
   d_gator_process(gator, gt_in.ptr, gt_in.ptr, gt_out_l.ptr, gt_out_r.ptr,
       64, 48000.0, null, null);
   d_gator_destroy(gator);
+
+  // 17. Trim
+  auto trim = d_trim_create();
+  assert(trim !is null);
+  d_trim_set_parameter(trim, TrimParamId.PARAM_INVERT_L, 1.0);
+  float[16] tr_in = 0.5f;
+  float[16] tr_out_l, tr_out_r;
+  d_trim_process(trim, tr_in.ptr, tr_in.ptr, tr_out_l.ptr, tr_out_r.ptr, 16, 44100.0);
+  assert(fabs(tr_in[0] + tr_out_l[0]) < 1e-6f);
+  d_trim_destroy(trim);
+
+  // 18. Spectra
+  auto spec = d_spectra_create();
+  assert(spec !is null);
+  d_spectra_process(spec, tr_in.ptr, tr_in.ptr, tr_out_l.ptr, tr_out_r.ptr, 16, 48000.0);
+  assert(tr_out_l[0] == tr_in[0]);
+  d_spectra_destroy(spec);
+
+  // 19. Chroma
+  auto chroma = d_chroma_create();
+  assert(chroma !is null);
+  d_chroma_process(chroma, tr_in.ptr, tr_in.ptr, tr_out_l.ptr, tr_out_r.ptr, 16, 44100.0);
+  assert(tr_out_l[0] == tr_in[0]);
+  d_chroma_destroy(chroma);
 }

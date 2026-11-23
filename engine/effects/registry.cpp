@@ -3,6 +3,7 @@
 #include "engine/effects/builtin_aux.hpp"
 #include "engine/effects/builtin_bitcrusher.hpp"
 #include "engine/effects/builtin_chorus.hpp"
+#include "engine/effects/builtin_chroma.hpp"
 #include "engine/effects/builtin_compressor.hpp"
 #include "engine/effects/builtin_convolver.hpp"
 #include "engine/effects/builtin_delay.hpp"
@@ -15,7 +16,9 @@
 #include "engine/effects/builtin_maxim.hpp"
 #include "engine/effects/builtin_phaser.hpp"
 #include "engine/effects/builtin_reverb.hpp"
+#include "engine/effects/builtin_spectra.hpp"
 #include "engine/effects/builtin_stereo_width.hpp"
+#include "engine/effects/builtin_trim.hpp"
 #include "engine/effects/builtin_velofilter.hpp"
 #include "engine/effects/builtin_vocodey.hpp"
 
@@ -56,6 +59,12 @@ std::unique_ptr<IPlugin> createBuiltinEffect(const std::string& path) {
     return std::make_unique<BuiltinVeloFilter>();
   } else if (path == BuiltinGator::kPath) {
     return std::make_unique<BuiltinGator>();
+  } else if (path == BuiltinTrim::kPath) {
+    return std::make_unique<BuiltinTrim>();
+  } else if (path == BuiltinSpectra::kPath) {
+    return std::make_unique<BuiltinSpectra>();
+  } else if (path == BuiltinChroma::kPath) {
+    return std::make_unique<BuiltinChroma>();
   } else if (path.rfind(BuiltinConvolver::kPath, 0) == 0) {
     return std::make_unique<BuiltinConvolver>();
   }

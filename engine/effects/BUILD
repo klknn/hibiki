@@ -325,6 +325,61 @@ cc_library(
     ],
 )
 
+d_library(
+    name = "builtin_trim_d",
+    srcs = ["builtin_trim.d"],
+    betterc = True,
+    deps = [
+        "//engine/core:biquad_filter_d",
+        "//engine/core:math_d",
+    ],
+)
+
+cc_library(
+    name = "builtin_trim",
+    srcs = ["builtin_trim.cpp"],
+    hdrs = ["builtin_trim.hpp"],
+    deps = [
+        ":builtin_trim_d",
+        "//engine/plugin:iplugin",
+    ],
+)
+
+d_library(
+    name = "builtin_spectra_d",
+    srcs = ["builtin_spectra.d"],
+    betterc = True,
+    deps = ["//engine/core:math_d"],
+)
+
+cc_library(
+    name = "builtin_spectra",
+    srcs = ["builtin_spectra.cpp"],
+    hdrs = ["builtin_spectra.hpp"],
+    deps = [
+        ":builtin_spectra_d",
+        "//engine/core:fft",
+        "//engine/plugin:iplugin",
+    ],
+)
+
+d_library(
+    name = "builtin_chroma_d",
+    srcs = ["builtin_chroma.d"],
+    betterc = True,
+    deps = ["//engine/core:math_d"],
+)
+
+cc_library(
+    name = "builtin_chroma",
+    srcs = ["builtin_chroma.cpp"],
+    hdrs = ["builtin_chroma.hpp"],
+    deps = [
+        ":builtin_chroma_d",
+        "//engine/plugin:iplugin",
+    ],
+)
+
 cc_library(
     name = "registry",
     srcs = ["registry.cpp"],
@@ -333,6 +388,7 @@ cc_library(
         ":builtin_aux",
         ":builtin_bitcrusher",
         ":builtin_chorus",
+        ":builtin_chroma",
         ":builtin_compressor",
         ":builtin_convolver",
         ":builtin_delay",
@@ -345,7 +401,9 @@ cc_library(
         ":builtin_maxim",
         ":builtin_phaser",
         ":builtin_reverb",
+        ":builtin_spectra",
         ":builtin_stereo_width",
+        ":builtin_trim",
         ":builtin_velofilter",
         ":builtin_vocodey",
         "//engine/plugin:iplugin",
@@ -358,6 +416,7 @@ cc_library(
         ":builtin_aux",
         ":builtin_bitcrusher",
         ":builtin_chorus",
+        ":builtin_chroma",
         ":builtin_compressor",
         ":builtin_convolver",
         ":builtin_delay",
@@ -370,7 +429,9 @@ cc_library(
         ":builtin_maxim",
         ":builtin_phaser",
         ":builtin_reverb",
+        ":builtin_spectra",
         ":builtin_stereo_width",
+        ":builtin_trim",
         ":builtin_velofilter",
         ":builtin_vocodey",
     ],
@@ -552,6 +613,37 @@ cc_test(
     ],
 )
 
+cc_test(
+    name = "builtin_trim_test",
+    srcs = ["builtin_trim_test.cpp"],
+    linkstatic = True,
+    deps = [
+        ":builtin_trim",
+        "@googletest//:gtest_main",
+    ],
+)
+
+cc_test(
+    name = "builtin_spectra_test",
+    srcs = ["builtin_spectra_test.cpp"],
+    copts = ["-fexceptions"],
+    linkstatic = True,
+    deps = [
+        ":builtin_spectra",
+        "@googletest//:gtest_main",
+    ],
+)
+
+cc_test(
+    name = "builtin_chroma_test",
+    srcs = ["builtin_chroma_test.cpp"],
+    linkstatic = True,
+    deps = [
+        ":builtin_chroma",
+        "@googletest//:gtest_main",
+    ],
+)
+
 d_test(
     name = "effects_d_test",
     srcs = ["effects_d_test.d"],
@@ -559,6 +651,7 @@ d_test(
         ":builtin_aux_d",
         ":builtin_bitcrusher_d",
         ":builtin_chorus_d",
+        ":builtin_chroma_d",
         ":builtin_compressor_d",
         ":builtin_delay_d",
         ":builtin_envelope_shaper_d",
@@ -570,7 +663,9 @@ d_test(
         ":builtin_maxim_d",
         ":builtin_phaser_d",
         ":builtin_reverb_d",
+        ":builtin_spectra_d",
         ":builtin_stereo_width_d",
+        ":builtin_trim_d",
         ":builtin_velofilter_d",
         ":builtin_vocodey_d",
     ],

@@ -12,6 +12,7 @@ import engine.instruments.builtin_dr8_kick;
 import engine.instruments.builtin_dr8_rim;
 import engine.instruments.builtin_dr8_snare;
 import engine.instruments.builtin_dr8_tom;
+import engine.instruments.builtin_nebula;
 import engine.instruments.builtin_prism_wt;
 import engine.instruments.builtin_sylph;
 
@@ -287,4 +288,23 @@ import engine.instruments.builtin_sylph;
       pwt_peak = a;
   }
   assert(pwt_peak > 0.05f, "PrismWT default patch should produce audio");
+
+  // 13. Nebula (Granular Texture Synth)
+  NebulaDspState* neb = d_nebula_create();
+  assert(neb !is null);
+  scope (exit)
+    d_nebula_destroy(neb);
+
+  float[1024] neb_l, neb_r;
+  NebulaMidiEvent[1] neb_ev = [NebulaMidiEvent(0, 60, 1.0f, true, 0.0f)];
+  d_nebula_process(neb, null, null, null, null, neb_l.ptr, neb_r.ptr, 1024,
+      48000.0, neb_ev.ptr, 1);
+  assert(d_nebula_get_active_grain_count(neb) > 0, "Nebula must spawn grains");
+  float neb_peak = 0.0f;
+  foreach (idx; 0 .. 1024) {
+    float a = neb_l[idx] >= 0 ? neb_l[idx] : -neb_l[idx];
+    if (a > neb_peak)
+      neb_peak = a;
+  }
+  assert(neb_peak > 0.01f, "Nebula default buffer should produce granular audio");
 }

@@ -335,6 +335,27 @@ cc_library(
     ],
 )
 
+d_library(
+    name = "builtin_nebula_d",
+    srcs = ["builtin_nebula.d"],
+    betterc = True,
+    deps = [
+        ":adsr_d",
+        "//engine/core:math_d",
+    ],
+)
+
+cc_library(
+    name = "builtin_nebula",
+    srcs = ["builtin_nebula.cpp"],
+    hdrs = ["builtin_nebula.hpp"],
+    deps = [
+        ":builtin_nebula_d",
+        "//engine/core:audio_file",
+        "//engine/plugin:iplugin",
+    ],
+)
+
 cc_library(
     name = "registry",
     srcs = ["registry.cpp"],
@@ -353,6 +374,7 @@ cc_library(
         ":builtin_dr8_tom",
         ":builtin_epiano",
         ":builtin_film",
+        ":builtin_nebula",
         ":builtin_organ",
         ":builtin_prism_wt",
         ":builtin_sampler",
@@ -396,6 +418,7 @@ cc_library(
         ":builtin_drum_machine",
         ":builtin_epiano",
         ":builtin_film",
+        ":builtin_nebula",
         ":builtin_organ",
         ":builtin_prism_wt",
         ":builtin_sampler",
@@ -603,6 +626,17 @@ cc_test(
     ],
 )
 
+cc_test(
+    name = "builtin_nebula_test",
+    srcs = ["builtin_nebula_test.cpp"],
+    linkstatic = True,
+    deps = [
+        ":builtin_nebula",
+        ":registry",
+        "@googletest//:gtest_main",
+    ],
+)
+
 d_test(
     name = "instruments_d_test",
     srcs = ["instruments_d_test.d"],
@@ -618,6 +652,7 @@ d_test(
         ":builtin_dr8_rim_d",
         ":builtin_dr8_snare_d",
         ":builtin_dr8_tom_d",
+        ":builtin_nebula_d",
         ":builtin_prism_wt_d",
         ":builtin_sylph_d",
     ],

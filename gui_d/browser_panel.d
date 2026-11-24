@@ -46,6 +46,8 @@ immutable BrowserEntry[] DEFAULT_BROWSER_ENTRIES = [
   BrowserEntry(BrowserCategory.PLUGINS, "Generators",
       "Gen: PrismWT (Wavetable)", "builtin://prism_wt", true),
   BrowserEntry(BrowserCategory.PLUGINS, "Generators",
+      "Gen: Nebula (Granular)", "builtin://nebula", true),
+  BrowserEntry(BrowserCategory.PLUGINS, "Generators",
       "Gen: Sylph (Trance/Kick)", "builtin://sylph", true),
   BrowserEntry(BrowserCategory.PLUGINS, "Generators", "Gen: FilM (FM Synth)",
       "builtin://film", true),

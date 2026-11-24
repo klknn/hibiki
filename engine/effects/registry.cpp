@@ -9,6 +9,7 @@
 #include "engine/effects/builtin_compressor.hpp"
 #include "engine/effects/builtin_convolver.hpp"
 #include "engine/effects/builtin_delay.hpp"
+#include "engine/effects/builtin_driftshift.hpp"
 #include "engine/effects/builtin_envelope_shaper.hpp"
 #include "engine/effects/builtin_eq.hpp"
 #include "engine/effects/builtin_flare.hpp"
@@ -74,6 +75,8 @@ std::unique_ptr<IPlugin> createBuiltinEffect(const std::string& path) {
     return std::make_unique<BuiltinChronoCut>();
   } else if (path == BuiltinKasset::kPath) {
     return std::make_unique<BuiltinKasset>();
+  } else if (path == BuiltinDriftShift::kPath) {
+    return std::make_unique<BuiltinDriftShift>();
   } else if (path.rfind(BuiltinConvolver::kPath, 0) == 0) {
     return std::make_unique<BuiltinConvolver>();
   }

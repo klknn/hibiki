@@ -72,6 +72,23 @@ cc_library(
 )
 
 d_library(
+    name = "builtin_driftshift_d",
+    srcs = ["builtin_driftshift.d"],
+    betterc = True,
+    deps = ["//engine/core:math_d"],
+)
+
+cc_library(
+    name = "builtin_driftshift",
+    srcs = ["builtin_driftshift.cpp"],
+    hdrs = ["builtin_driftshift.hpp"],
+    deps = [
+        ":builtin_driftshift_d",
+        "//engine/plugin:iplugin",
+    ],
+)
+
+d_library(
     name = "builtin_eq_d",
     srcs = ["builtin_eq.d"],
     betterc = True,
@@ -448,6 +465,7 @@ cc_library(
         ":builtin_compressor",
         ":builtin_convolver",
         ":builtin_delay",
+        ":builtin_driftshift",
         ":builtin_envelope_shaper",
         ":builtin_eq",
         ":builtin_flare",
@@ -479,6 +497,7 @@ cc_library(
         ":builtin_compressor",
         ":builtin_convolver",
         ":builtin_delay",
+        ":builtin_driftshift",
         ":builtin_envelope_shaper",
         ":builtin_eq",
         ":builtin_flare",
@@ -503,6 +522,16 @@ cc_test(
     linkstatic = True,
     deps = [
         ":builtin_aetherverb",
+        "@googletest//:gtest_main",
+    ],
+)
+
+cc_test(
+    name = "builtin_driftshift_test",
+    srcs = ["builtin_driftshift_test.cpp"],
+    linkstatic = True,
+    deps = [
+        ":builtin_driftshift",
         "@googletest//:gtest_main",
     ],
 )
@@ -746,6 +775,7 @@ d_test(
         ":builtin_chronocut_d",
         ":builtin_compressor_d",
         ":builtin_delay_d",
+        ":builtin_driftshift_d",
         ":builtin_envelope_shaper_d",
         ":builtin_eq_d",
         ":builtin_flare_d",

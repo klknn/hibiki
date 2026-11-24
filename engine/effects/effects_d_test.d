@@ -9,6 +9,7 @@ import engine.effects.builtin_chroma;
 import engine.effects.builtin_chronocut;
 import engine.effects.builtin_compressor;
 import engine.effects.builtin_delay;
+import engine.effects.builtin_driftshift;
 import engine.effects.builtin_envelope_shaper;
 import engine.effects.builtin_eq;
 import engine.effects.builtin_flare;
@@ -312,4 +313,12 @@ import engine.effects.builtin_vocodey;
   d_kasset_process(ks, tr_in.ptr, tr_in.ptr, tr_out_l.ptr, tr_out_r.ptr, 16, 48000.0,
       120.0);
   d_kasset_destroy(ks);
+
+  // 23. DriftShift
+  auto ds = d_driftshift_create(48000.0);
+  assert(ds !is null);
+  assert(d_driftshift_get_latency_samples(ds) == 1024);
+  d_driftshift_process(ds, tr_in.ptr, tr_in.ptr, tr_out_l.ptr, tr_out_r.ptr, 16, 48000.0,
+      null, 0);
+  d_driftshift_destroy(ds);
 }

@@ -124,6 +124,9 @@ immutable BrowserEntry[] DEFAULT_BROWSER_ENTRIES = [
       "FX: AetherVerb (Hybrid Reverb)", "builtin://aetherverb", false),
   BrowserEntry(BrowserCategory.PLUGINS, "Effects",
       "FX: Kasset (Tape/BBD Echo)", "builtin://kasset", false),
+  BrowserEntry(BrowserCategory.PLUGINS, "Effects",
+      "FX: DriftShift (Pitch/Freq Shift)", "builtin://driftshift",
+      false),
   BrowserEntry(BrowserCategory.PLUGINS, "Effects", "FX: Aux Bus", "builtin://aux",
       false),
 ];

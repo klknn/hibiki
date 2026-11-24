@@ -44,6 +44,8 @@ immutable BrowserEntry[] DEFAULT_BROWSER_ENTRIES = [
       "Auto: Acid Cutoff Env", "auto://0", false),
   // Built-in Generators
   BrowserEntry(BrowserCategory.PLUGINS, "Generators",
+      "Gen: PrismWT (Wavetable)", "builtin://prism_wt", true),
+  BrowserEntry(BrowserCategory.PLUGINS, "Generators",
       "Gen: Sylph (Trance/Kick)", "builtin://sylph", true),
   BrowserEntry(BrowserCategory.PLUGINS, "Generators", "Gen: FilM (FM Synth)",
       "builtin://film", true),

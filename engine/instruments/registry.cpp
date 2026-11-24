@@ -14,6 +14,7 @@
 #include "engine/instruments/builtin_epiano.hpp"
 #include "engine/instruments/builtin_film.hpp"
 #include "engine/instruments/builtin_organ.hpp"
+#include "engine/instruments/builtin_prism_wt.hpp"
 #include "engine/instruments/builtin_sampler.hpp"
 #include "engine/instruments/builtin_sylph.hpp"
 
@@ -52,6 +53,8 @@ std::unique_ptr<IPlugin> createBuiltinInstrument(const std::string& path) {
     return std::make_unique<BuiltinFilm>();
   } else if (path == BuiltinSylph::kPath) {
     return std::make_unique<BuiltinSylph>();
+  } else if (path == BuiltinPrismWT::kPath) {
+    return std::make_unique<BuiltinPrismWT>();
   }
   return nullptr;
 }

@@ -12,6 +12,7 @@ import engine.instruments.builtin_dr8_kick;
 import engine.instruments.builtin_dr8_rim;
 import engine.instruments.builtin_dr8_snare;
 import engine.instruments.builtin_dr8_tom;
+import engine.instruments.builtin_prism_wt;
 import engine.instruments.builtin_sylph;
 
 @nogc nothrow unittest {
@@ -269,4 +270,21 @@ import engine.instruments.builtin_sylph;
       kick_peak = a;
   }
   assert(kick_peak > 0.2f, "Sylph Hard Kick should hit hard");
+
+  // 12. PrismWT (Dual Morphing Wavetable Synth)
+  PrismWtDspState* pwt = d_prism_wt_create();
+  assert(pwt !is null);
+  scope (exit)
+    d_prism_wt_destroy(pwt);
+
+  float[512] pwt_l, pwt_r;
+  PrismWtMidiEvent[1] pwt_ev = [PrismWtMidiEvent(0, 60, 1.0f, true, 0.0f)];
+  d_prism_wt_process(pwt, pwt_l.ptr, pwt_r.ptr, 512, 48000.0, pwt_ev.ptr, 1);
+  float pwt_peak = 0.0f;
+  foreach (idx; 0 .. 512) {
+    float a = pwt_l[idx] >= 0 ? pwt_l[idx] : -pwt_l[idx];
+    if (a > pwt_peak)
+      pwt_peak = a;
+  }
+  assert(pwt_peak > 0.05f, "PrismWT default patch should produce audio");
 }

@@ -14,6 +14,7 @@
 #include "engine/effects/builtin_flare.hpp"
 #include "engine/effects/builtin_gator.hpp"
 #include "engine/effects/builtin_hott.hpp"
+#include "engine/effects/builtin_kasset.hpp"
 #include "engine/effects/builtin_limiter.hpp"
 #include "engine/effects/builtin_maxim.hpp"
 #include "engine/effects/builtin_phaser.hpp"
@@ -71,6 +72,8 @@ std::unique_ptr<IPlugin> createBuiltinEffect(const std::string& path) {
     return std::make_unique<BuiltinChroma>();
   } else if (path == BuiltinChronoCut::kPath) {
     return std::make_unique<BuiltinChronoCut>();
+  } else if (path == BuiltinKasset::kPath) {
+    return std::make_unique<BuiltinKasset>();
   } else if (path.rfind(BuiltinConvolver::kPath, 0) == 0) {
     return std::make_unique<BuiltinConvolver>();
   }

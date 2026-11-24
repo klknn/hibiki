@@ -115,6 +115,26 @@ cc_library(
 )
 
 d_library(
+    name = "builtin_kasset_d",
+    srcs = ["builtin_kasset.d"],
+    betterc = True,
+    deps = [
+        "//engine/core:biquad_filter_d",
+        "//engine/core:math_d",
+    ],
+)
+
+cc_library(
+    name = "builtin_kasset",
+    srcs = ["builtin_kasset.cpp"],
+    hdrs = ["builtin_kasset.hpp"],
+    deps = [
+        ":builtin_kasset_d",
+        "//engine/plugin:iplugin",
+    ],
+)
+
+d_library(
     name = "builtin_limiter_d",
     srcs = ["builtin_limiter.d"],
     betterc = True,
@@ -433,6 +453,7 @@ cc_library(
         ":builtin_flare",
         ":builtin_gator",
         ":builtin_hott",
+        ":builtin_kasset",
         ":builtin_limiter",
         ":builtin_maxim",
         ":builtin_phaser",
@@ -463,6 +484,7 @@ cc_library(
         ":builtin_flare",
         ":builtin_gator",
         ":builtin_hott",
+        ":builtin_kasset",
         ":builtin_limiter",
         ":builtin_maxim",
         ":builtin_phaser",
@@ -522,6 +544,16 @@ cc_test(
     linkstatic = True,
     deps = [
         ":builtin_reverb",
+        "@googletest//:gtest_main",
+    ],
+)
+
+cc_test(
+    name = "builtin_kasset_test",
+    srcs = ["builtin_kasset_test.cpp"],
+    linkstatic = True,
+    deps = [
+        ":builtin_kasset",
         "@googletest//:gtest_main",
     ],
 )
@@ -719,6 +751,7 @@ d_test(
         ":builtin_flare_d",
         ":builtin_gator_d",
         ":builtin_hott_d",
+        ":builtin_kasset_d",
         ":builtin_limiter_d",
         ":builtin_maxim_d",
         ":builtin_phaser_d",

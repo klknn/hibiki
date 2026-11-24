@@ -14,6 +14,7 @@ import engine.effects.builtin_eq;
 import engine.effects.builtin_flare;
 import engine.effects.builtin_gator;
 import engine.effects.builtin_hott;
+import engine.effects.builtin_kasset;
 import engine.effects.builtin_limiter;
 import engine.effects.builtin_maxim;
 import engine.effects.builtin_phaser;
@@ -304,4 +305,11 @@ import engine.effects.builtin_vocodey;
   d_aetherverb_process(av, tr_in.ptr, tr_in.ptr, tr_out_l.ptr, tr_out_r.ptr, 16, 48000.0,
       120.0);
   d_aetherverb_destroy(av);
+
+  // 22. Kasset
+  auto ks = d_kasset_create(48000.0);
+  assert(ks !is null);
+  d_kasset_process(ks, tr_in.ptr, tr_in.ptr, tr_out_l.ptr, tr_out_r.ptr, 16, 48000.0,
+      120.0);
+  d_kasset_destroy(ks);
 }

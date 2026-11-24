@@ -13,6 +13,7 @@
 #include "engine/instruments/builtin_dr8_tom.hpp"
 #include "engine/instruments/builtin_epiano.hpp"
 #include "engine/instruments/builtin_film.hpp"
+#include "engine/instruments/builtin_kizami.hpp"
 #include "engine/instruments/builtin_nebula.hpp"
 #include "engine/instruments/builtin_organ.hpp"
 #include "engine/instruments/builtin_prism_wt.hpp"
@@ -58,6 +59,8 @@ std::unique_ptr<IPlugin> createBuiltinInstrument(const std::string& path) {
     return std::make_unique<BuiltinPrismWT>();
   } else if (path == BuiltinNebula::kPath) {
     return std::make_unique<BuiltinNebula>();
+  } else if (path == BuiltinKizami::kPath) {
+    return std::make_unique<BuiltinKizami>();
   }
   return nullptr;
 }

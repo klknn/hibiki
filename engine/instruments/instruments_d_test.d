@@ -12,6 +12,7 @@ import engine.instruments.builtin_dr8_kick;
 import engine.instruments.builtin_dr8_rim;
 import engine.instruments.builtin_dr8_snare;
 import engine.instruments.builtin_dr8_tom;
+import engine.instruments.builtin_kizami;
 import engine.instruments.builtin_nebula;
 import engine.instruments.builtin_prism_wt;
 import engine.instruments.builtin_sylph;
@@ -307,4 +308,22 @@ import engine.instruments.builtin_sylph;
       neb_peak = a;
   }
   assert(neb_peak > 0.01f, "Nebula default buffer should produce granular audio");
+
+  // 14. Kizami (Transient Auto-Slicer & Multi-Zone Sampler)
+  KizamiDspState* kiz = d_kizami_create();
+  assert(kiz !is null);
+  scope (exit)
+    d_kizami_destroy(kiz);
+
+  assert(d_kizami_get_slice_count(kiz) >= 4, "Kizami default drum break should detect 4 slices");
+  float[1024] kiz_l, kiz_r;
+  KizamiMidiEvent[1] kiz_ev = [KizamiMidiEvent(0, 36, 1.0f, true, 0.0f)];
+  d_kizami_process(kiz, kiz_l.ptr, kiz_r.ptr, 1024, 48000.0, 120.0, kiz_ev.ptr, 1);
+  float kiz_peak = 0.0f;
+  foreach (idx; 0 .. 1024) {
+    float a = kiz_l[idx] >= 0 ? kiz_l[idx] : -kiz_l[idx];
+    if (a > kiz_peak)
+      kiz_peak = a;
+  }
+  assert(kiz_peak > 0.05f, "Kizami default drum break should trigger audio on C2");
 }

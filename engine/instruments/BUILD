@@ -356,6 +356,29 @@ cc_library(
     ],
 )
 
+d_library(
+    name = "builtin_kizami_d",
+    srcs = ["builtin_kizami.d"],
+    betterc = True,
+    deps = [
+        ":adsr_d",
+        "//engine/core:math_d",
+        "//engine/core:time_stretch_d",
+    ],
+)
+
+cc_library(
+    name = "builtin_kizami",
+    srcs = ["builtin_kizami.cpp"],
+    hdrs = ["builtin_kizami.hpp"],
+    deps = [
+        ":builtin_kizami_d",
+        "//engine/core:audio_file",
+        "//engine/core:time_stretch",
+        "//engine/plugin:iplugin",
+    ],
+)
+
 cc_library(
     name = "registry",
     srcs = ["registry.cpp"],
@@ -374,6 +397,7 @@ cc_library(
         ":builtin_dr8_tom",
         ":builtin_epiano",
         ":builtin_film",
+        ":builtin_kizami",
         ":builtin_nebula",
         ":builtin_organ",
         ":builtin_prism_wt",
@@ -418,6 +442,7 @@ cc_library(
         ":builtin_drum_machine",
         ":builtin_epiano",
         ":builtin_film",
+        ":builtin_kizami",
         ":builtin_nebula",
         ":builtin_organ",
         ":builtin_prism_wt",
@@ -637,6 +662,17 @@ cc_test(
     ],
 )
 
+cc_test(
+    name = "builtin_kizami_test",
+    srcs = ["builtin_kizami_test.cpp"],
+    linkstatic = True,
+    deps = [
+        ":builtin_kizami",
+        ":registry",
+        "@googletest//:gtest_main",
+    ],
+)
+
 d_test(
     name = "instruments_d_test",
     srcs = ["instruments_d_test.d"],
@@ -652,6 +688,7 @@ d_test(
         ":builtin_dr8_rim_d",
         ":builtin_dr8_snare_d",
         ":builtin_dr8_tom_d",
+        ":builtin_kizami_d",
         ":builtin_nebula_d",
         ":builtin_prism_wt_d",
         ":builtin_sylph_d",

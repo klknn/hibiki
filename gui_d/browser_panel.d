@@ -48,6 +48,8 @@ immutable BrowserEntry[] DEFAULT_BROWSER_ENTRIES = [
   BrowserEntry(BrowserCategory.PLUGINS, "Generators",
       "Gen: Nebula (Granular)", "builtin://nebula", true),
   BrowserEntry(BrowserCategory.PLUGINS, "Generators",
+      "Gen: Kizami (Slicer/Sampler)", "builtin://kizami", true),
+  BrowserEntry(BrowserCategory.PLUGINS, "Generators",
       "Gen: Sylph (Trance/Kick)", "builtin://sylph", true),
   BrowserEntry(BrowserCategory.PLUGINS, "Generators", "Gen: FilM (FM Synth)",
       "builtin://film", true),
@@ -1041,4 +1043,14 @@ unittest {
   bp.keyBtns_[0].click(bp.keyBtns_[0]);
   assert(previewedPitch == 60,
       "Expected first audition key C4 to send MIDI pitch 60, not loop-captured 72");
+
+  // Verify Kizami is listed under Generators in DEFAULT_BROWSER_ENTRIES
+  bool foundKizami = false;
+  foreach (e; DEFAULT_BROWSER_ENTRIES) {
+    if (e.uri == "builtin://kizami" && e.isInstrument) {
+      foundKizami = true;
+      break;
+    }
+  }
+  assert(foundKizami, "Expected Kizami (builtin://kizami) in DEFAULT_BROWSER_ENTRIES");
 }

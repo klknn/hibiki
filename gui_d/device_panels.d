@@ -37,6 +37,7 @@ enum BuiltinDeviceKind {
   ACID_BASS,
   THREE_OSC,
   SAMPLER,
+  KIZAMI,
   EPIANO,
   ORGAN,
   DRUM_MACHINE,
@@ -85,6 +86,8 @@ BuiltinDeviceKind resolveBuiltinDeviceKind(const(PluginSlotState)* plug) pure no
     return BuiltinDeviceKind.THREE_OSC;
   if (u == "builtin://sampler")
     return BuiltinDeviceKind.SAMPLER;
+  if (u == "builtin://kizami")
+    return BuiltinDeviceKind.KIZAMI;
   if (u == "builtin://epiano")
     return BuiltinDeviceKind.EPIANO;
   if (u == "builtin://organ")
@@ -150,6 +153,8 @@ DevicePreferredSize preferredDeviceBodySize(BuiltinDeviceKind kind) pure nothrow
     return DevicePreferredSize(540, 255);
   case BuiltinDeviceKind.SAMPLER:
     return DevicePreferredSize(440, 320);
+  case BuiltinDeviceKind.KIZAMI:
+    return DevicePreferredSize(540, 320);
   case BuiltinDeviceKind.THREE_OSC:
     return DevicePreferredSize(440, 330);
   case BuiltinDeviceKind.DRUM_MACHINE:
@@ -198,6 +203,8 @@ struct BuiltinDeviceUiState {
   int filmDragCell = -1; // 0..71 inside FilM 6x12 matrix
   int sylphPresetIdx = 0; // 0..5 curated Sylph Trance/Kick presets
   int sylphFxTab = 0; // 0=DIST, 1=CHORUS, 2=DELAY, 3=REVERB
+  int kizamiDragMarker = -1; // 0..7 dragged slice marker index
+  int kizamiSelSlice = 0; // 0..7 selected slice index
 
   int activeDragParamId = -1;
   int dragStartY = 0;
@@ -1098,6 +1105,30 @@ DeviceLayout buildBuiltinDeviceLayout(Rect bodyRc, const(PluginSlotState)* plug,
           ["Start", "End", "Atk", "Dec", "Rel", "Cutoff", "Res", "Vol"], [
             0.0f, 1.0f, 0.0f, 0.0f, 0.3f, 1.0f, 0.0f, 0.8f
       ], null, null, pal);
+      break;
+    }
+  case BuiltinDeviceKind.KIZAMI: {
+      const int knobH = dp(68);
+      dl.canvasRc = Rect(inner.left, inner.top, inner.right, inner.bottom - knobH - dp(
+          4));
+      const bool multiZone = readPlugParam(plug, 0, 0.0f) >= 0.5f;
+      const bool revOn = readPlugParam(plug, 21, 0.0f) >= 0.5f;
+      dl.pills ~= DevicePillSpec(Rect(dl.canvasRc.right - dp(78),
+          dl.canvasRc.top + dp(4), dl.canvasRc.right - dp(4), dl.canvasRc.top + dp(
+          22)), "LOAD WAV", true, pal.accentOrange, 4, 0, 1.0f, 0);
+      dl.pills ~= DevicePillSpec(Rect(dl.canvasRc.right - dp(152),
+          dl.canvasRc.top + dp(4), dl.canvasRc.right - dp(82), dl.canvasRc.top + dp(
+          22)), multiZone ? "ZONES" : "SLICE", multiZone, pal.accentCyan, 1, 0, 1.0f,
+          0);
+      dl.pills ~= DevicePillSpec(Rect(dl.canvasRc.right - dp(198),
+          dl.canvasRc.top + dp(4), dl.canvasRc.right - dp(156), dl.canvasRc.top + dp(
+          22)), "REV", revOn, pal.accentAmber, 1, 21, 1.0f, 0);
+      Rect kArea = Rect(inner.left, dl.canvasRc.bottom + dp(4), inner.right, inner
+          .bottom);
+      appendKnobRow(dl.knobs, kArea, plug, [1u, 2u, 3u, 17u, 18u, 19u, 23u,
+        12u], [
+        "Sens", "MinMs", "Warp", "SlPitch", "SlPan", "SlLP", "Choke", "Vol"
+      ], [0.55f, 0.12f, 0.0f, 0.5f, 0.5f, 1.0f, 0.0f, 0.85f], null, null, pal);
       break;
     }
   case BuiltinDeviceKind.EPIANO: {
@@ -2380,6 +2411,73 @@ void drawBuiltinDevicePanel(DrawBuf buf, Rect bodyRc,
           .fgText);
       break;
     }
+  case BuiltinDeviceKind.KIZAMI: {
+      Rect c = dl.canvasRc;
+      drawThemeCard(buf, c, pal.bgLcd, pal.borderSubtle, pal, 2.0f, true);
+      const int pad = dp(6);
+      const int topOff = dp(24);
+      const int sw = c.width - pad * 2;
+      const int sh = c.height - topOff - pad;
+      const int midY = c.top + topOff + sh / 2;
+      const int halfH = sh / 2;
+
+      // Draw waveform (loaded sample or synthetic 4-hit default break preview)
+      if (sw > dp(16) && halfH > dp(4)) {
+        if (plug.sampleWaveform.length > 0) {
+          foreach (i, amp; plug.sampleWaveform) {
+            const int px = c.left + pad + cast(int)(cast(double)i / plug
+                .sampleWaveform.length * sw);
+            float a = amp < 0.0f ? -amp : amp;
+            if (a > 1.0f)
+              a = 1.0f;
+            int bh = cast(int)(a * halfH);
+            if (bh < 1)
+              bh = 1;
+            buf.fillRect(Rect(px, midY - bh, px + dp(2), midY + bh), pal
+                .accentCyan);
+          }
+        } else {
+          enum int PREVIEW_BINS = 96;
+          foreach (i; 0 .. PREVIEW_BINS) {
+            const float phase = cast(float)(i % (PREVIEW_BINS / 4)) / cast(float)(
+                PREVIEW_BINS / 4);
+            const float a = expf(-phase * 5.0f) * 0.85f;
+            const int px = c.left + pad + cast(int)(cast(double)i / PREVIEW_BINS * sw);
+            int bh = cast(int)(a * halfH);
+            if (bh < 1)
+              bh = 1;
+            buf.fillRect(Rect(px, midY - bh, px + dp(2), midY + bh), pal
+                .accentCyan);
+          }
+        }
+
+        // Draw up to 8 interactive slice markers (P_MARKER_0..7 = param 24..31)
+        foreach (m; 0 .. 8) {
+          const float defPos = (m < 4) ? (cast(float)m * 0.25f) : 1.0f;
+          const float mPos = readPlugParam(plug, cast(uint)(24 + m), defPos);
+          if (m > 0 && mPos >= 0.995f)
+            continue;
+          const int mx = c.left + pad + cast(int)(mPos * sw);
+          const bool sel = (m == ui.kizamiSelSlice || m == ui.kizamiDragMarker);
+          const uint col = sel ? pal.accentOrange : pal.accentAmber;
+          buf.fillRect(Rect(mx, c.top + topOff, mx + dp(2), c.bottom - pad), col);
+          // Marker grab flag at top of waveform
+          Rect flagRc = Rect(mx - dp(1), c.top + topOff, mx + dp(18), c.top + topOff + dp(
+              13));
+          buf.fillRect(flagRc, col);
+          drawCenteredText(buf, valFnt, flagRc, toUTF32(format("S%d", m + 1)), pal
+              .bgLcd);
+        }
+      }
+
+      const string kLbl = plug.sampleName.length > 0 ?
+        format("Kizami — %s (%.2fs)", plug.sampleName,
+            plug.sampleDurationSec) : "Kizami — Default 4-Hit Break (Drag S1..S8)";
+      drawVCenteredText(buf, uiFnt, c.left + dp(8), Rect(c.left, c.top + dp(2),
+          c.right - dp(204), c.top + dp(22)), toUTF32(truncateLabel(kLbl, 34)), pal
+          .fgText);
+      break;
+    }
   case BuiltinDeviceKind.ORGAN: {
       drawThemeCard(buf, dl.canvasRc, pal.bgLcd, pal.borderSubtle, pal, 2.0f, true);
       static immutable string[9] DB_NAMES = [
@@ -3145,10 +3243,74 @@ bool handleBuiltinDeviceMouse(MouseEvent event, Rect bodyRc,
       }
     }
 
+    // 6c. Kizami interactive slice marker hit-test & horizontal drag
+    if (dl.kind == BuiltinDeviceKind.KIZAMI && dl.canvasRc.isPointInside(event.x, event
+        .y)) {
+      const int pad = dp(6);
+      const int sw = dl.canvasRc.width - pad * 2;
+      if (sw > dp(16)) {
+        int bestM = -1;
+        int bestDist = dp(14);
+        foreach (m; 0 .. 8) {
+          const float defPos = (m < 4) ? (cast(float)m * 0.25f) : 1.0f;
+          const float mPos = readPlugParam(plug, cast(uint)(24 + m), defPos);
+          if (m > 0 && mPos >= 0.995f)
+            continue;
+          const int mx = dl.canvasRc.left + pad + cast(int)(mPos * sw);
+          int dist = event.x - mx;
+          if (dist < 0)
+            dist = -dist;
+          if (dist <= bestDist) {
+            bestDist = dist;
+            bestM = m;
+          }
+        }
+        if (bestM >= 0) {
+          ui.kizamiDragMarker = bestM;
+          ui.kizamiSelSlice = bestM;
+          emitParam(14, cast(float)bestM / 63.0f, 0.0f, "Sel Slice");
+          const float defPos = (bestM < 4) ? (cast(float)bestM * 0.25f) : 1.0f;
+          const float normX = clamp01(cast(float)(event.x - (dl.canvasRc.left + pad)) / cast(
+              float)sw);
+          emitParam(cast(uint)(24 + bestM), normX, defPos, format("Marker %d", bestM + 1));
+          return true;
+        }
+      }
+    }
+
     return true;
   }
 
   if (event.action == MouseAction.Move) {
+    if (ui.kizamiDragMarker >= 0 && ui.kizamiDragMarker < 8 && dl.kind == BuiltinDeviceKind
+        .KIZAMI) {
+      const int pad = dp(6);
+      const int sw = dl.canvasRc.width - pad * 2;
+      if (sw > dp(16)) {
+        const int m = ui.kizamiDragMarker;
+        float lo = 0.0f;
+        float hi = 0.99f;
+        if (m > 0) {
+          const float prevDef = (m - 1 < 4) ? (cast(float)(m - 1) * 0.25f) : 1.0f;
+          lo = readPlugParam(plug, cast(uint)(24 + m - 1), prevDef) + 0.005f;
+        }
+        if (m + 1 < 8) {
+          const float nextDef = (m + 1 < 4) ? (cast(float)(m + 1) * 0.25f) : 1.0f;
+          const float nextPos = readPlugParam(plug, cast(uint)(24 + m + 1), nextDef);
+          if (nextPos < 0.995f)
+            hi = nextPos - 0.005f;
+        }
+        float normX = clamp01(cast(float)(event.x - (dl.canvasRc.left + pad)) / cast(
+            float)sw);
+        if (normX < lo)
+          normX = lo;
+        if (normX > hi)
+          normX = hi;
+        const float defPos = (m < 4) ? (cast(float)m * 0.25f) : 1.0f;
+        emitParam(cast(uint)(24 + m), normX, defPos, format("Marker %d", m + 1));
+      }
+      return true;
+    }
     if (ui.filmDragCell >= 0 && ui.filmDragCell < 72 && dl.kind == BuiltinDeviceKind
         .FILM) {
       const float v = clamp01(ui.dragStartVal + cast(float)(ui.dragStartY - event
@@ -3238,6 +3400,7 @@ bool handleBuiltinDeviceMouse(MouseEvent event, Rect bodyRc,
     ui.eqDragBand = -1;
     ui.hottDragBand = -1;
     ui.filmDragCell = -1;
+    ui.kizamiDragMarker = -1;
     ui.envDragPoint = -1;
     ui.acidActiveNote = -1;
     ui.activeDragParamId = -1;
@@ -3259,14 +3422,15 @@ unittest {
   Rect bodyRc = Rect(0, 32, 440, 260);
 
   // 1. Test every builtin URI maps to non-GENERIC device UI & renders cleanly across modern & WIN95 themes
-  static immutable string[23] URIS = [
+  static immutable string[24] URIS = [
     "builtin://eq", "builtin://compressor", "builtin://limiter", "builtin://hott",
-    "builtin://maxim", "builtin://delay", "builtin://reverb", "builtin://phaser",
-    "builtin://chorus", "builtin://bitcrusher", "builtin://envelope_shaper",
-    "builtin://convolver", "builtin://vocodey", "builtin://stereo_width",
-    "builtin://acid_bass", "builtin://3xosc", "builtin://sampler",
-    "builtin://epiano", "builtin://organ", "builtin://dr8_kick",
-    "builtin://film", "builtin://sylph", "builtin://aux"
+    "builtin://maxim", "builtin://delay", "builtin://reverb",
+    "builtin://phaser", "builtin://chorus", "builtin://bitcrusher",
+    "builtin://envelope_shaper", "builtin://convolver", "builtin://vocodey",
+    "builtin://stereo_width", "builtin://acid_bass", "builtin://3xosc",
+    "builtin://sampler", "builtin://kizami", "builtin://epiano",
+    "builtin://organ",
+    "builtin://dr8_kick", "builtin://film", "builtin://sylph", "builtin://aux"
   ];
   foreach (u; URIS) {
     PluginSlotState slot;
@@ -3426,4 +3590,43 @@ unittest {
       float v) { sliderPid = cast(int)pid; }, null, null, null, null);
   assert(sliderPid == 13,
       "Expected visual ADSR fader bar click/drag to emit AmpA Attack (param 13)");
+
+  // 6. Test Kizami Slicer UI: waveform with slice markers & interactive marker dragging
+  PluginSlotState kizamiSlot;
+  kizamiSlot.uri = "builtin://kizami";
+  kizamiSlot.name = "Kizami";
+  kizamiSlot.sampleName = "break_120.wav";
+  kizamiSlot.sampleDurationSec = 2.0f;
+  writePlugParam(&kizamiSlot, 24, 0.0f, 0.0f, "Marker 1");
+  writePlugParam(&kizamiSlot, 25, 0.25f, 0.25f, "Marker 2");
+  writePlugParam(&kizamiSlot, 26, 0.50f, 0.50f, "Marker 3");
+  writePlugParam(&kizamiSlot, 27, 0.75f, 0.75f, "Marker 4");
+  assert(hasCustomBuiltinDeviceUi(&kizamiSlot), "Expected custom Kizami slicer device UI");
+  BuiltinDeviceUiState kizamiUi;
+  Rect kizRc = Rect(0, 32, 540, 352);
+  auto kizBuf = new ColorDrawBuf(540, 360);
+  drawBuiltinDevicePanel(kizBuf, kizRc, &model, &kizamiSlot, kizamiUi, FontRef
+      .init);
+  const dlKiz = buildBuiltinDeviceLayout(kizRc, &kizamiSlot, kizamiUi, model
+      .palette());
+  const int kPad = dp(6);
+  const int kSw = dlKiz.canvasRc.width - kPad * 2;
+  const int m1X = dlKiz.canvasRc.left + kPad + cast(int)(0.25f * kSw);
+  const int m1Y = dlKiz.canvasRc.middley;
+  int kizPid = -1;
+  float kizVal = -1.0f;
+  handleBuiltinDeviceMouse(new MouseEvent(MouseAction.ButtonDown,
+      MouseButton.Left,
+      MouseFlag.LButton, cast(short)m1X, cast(short)m1Y), kizRc, &model,
+      &kizamiSlot, kizamiUi, 100, (int t, int p, uint pid, float v) {
+    kizPid = cast(int)pid;
+    kizVal = v;
+  }, null, null, null, null);
+  handleBuiltinDeviceMouse(new MouseEvent(MouseAction.Move, MouseButton.None,
+      MouseFlag.LButton, cast(short)(m1X + 40), cast(short)m1Y), kizRc,
+      &model, &kizamiSlot, kizamiUi, 100, (int t, int p, uint pid, float v) {
+    kizPid = cast(int)pid;
+    kizVal = v;
+  }, null, null, null, null);
+  assert(kizPid == 25 && kizVal > 0.30f, "Expected dragging Kizami slice marker 2 right to emit param 25 with increased value");
 }

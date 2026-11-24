@@ -62,7 +62,7 @@ extern (C++,"hibiki") {
     ulong voice_counter = 0;
   }
 
-  private float lookupSine(const(float)* tbl, float phase01) @nogc nothrow pure {
+  private float harmoniaLookupSine(const(float)* tbl, float phase01) @nogc nothrow pure {
     float idx_f = phase01 * cast(float)kHarmoniaSineTableSize;
     int i0 = cast(int)idx_f & kHarmoniaSineTableMask;
     int i1 = (i0 + 1) & kHarmoniaSineTableMask;
@@ -70,7 +70,7 @@ extern (C++,"hibiki") {
     return tbl[i0] + (tbl[i1] - tbl[i0]) * frac;
   }
 
-  private void initDefaultPartials(HarmoniaDspState* st) @nogc nothrow {
+  private void harmoniaInitDefaultPartials(HarmoniaDspState* st) @nogc nothrow {
     foreach (k; 0 .. kHarmoniaNumPartials) {
       // Bright harmonic sawtooth-like spectrum (1 / n)
       st.partials[k] = 1.0f / cast(float)(k + 1);
@@ -130,7 +130,7 @@ extern (C++,"hibiki") {
     foreach (i; 0 .. kHarmoniaNumParams) {
       st.params[i] = cast(float)d_harmonia_get_default_value(i);
     }
-    initDefaultPartials(st);
+    harmoniaInitDefaultPartials(st);
     d_harmonia_reset(st);
     return st;
   }
@@ -220,7 +220,7 @@ extern (C++,"hibiki") {
     }
   }
 
-  private bool isPowerOfTwo(int n) @nogc nothrow pure @safe {
+  private bool harmoniaIsPowerOfTwo(int n) @nogc nothrow pure @safe {
     return n > 0 && (n & (n - 1)) == 0;
   }
 
@@ -289,7 +289,7 @@ extern (C++,"hibiki") {
         } else if (harm_eo > 0.0f && !is_even && k > 0) {
           h_gain *= (1.0f - harm_eo * 0.85f);
         }
-        if (harm_oct > 1e-4f && isPowerOfTwo(n)) {
+        if (harm_oct > 1e-4f && harmoniaIsPowerOfTwo(n)) {
           h_gain *= (1.0f + harm_oct * 1.5f);
         }
         a = a * (1.0f - harm_mix) + (a * h_gain) * harm_mix;
@@ -362,7 +362,7 @@ extern (C++,"hibiki") {
           v.blur_amp[k] = cur_amp;
 
           if (cur_amp > 1e-6f) {
-            float osc = lookupSine(state.sine_table.ptr, v.phase[k]);
+            float osc = harmoniaLookupSine(state.sine_table.ptr, v.phase[k]);
             float weighted = osc * cur_amp;
             vl += weighted * pan_l_k[k];
             vr += weighted * pan_r_k[k];

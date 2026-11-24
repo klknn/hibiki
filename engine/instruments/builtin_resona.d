@@ -84,7 +84,7 @@ extern (C++,"hibiki") {
     double sample_rate = 48000.0;
   }
 
-  private float nextNoise(ref uint rng) @nogc nothrow pure @safe {
+  private float resonaNextNoise(ref uint rng) @nogc nothrow pure @safe {
     uint x = rng;
     x ^= x << 13;
     x ^= x >> 17;
@@ -93,7 +93,7 @@ extern (C++,"hibiki") {
     return (cast(float)(x & 0x00FFFFFFu) / 8388608.0f) - 1.0f;
   }
 
-  private float modalBaseRatio(int material, int k) @nogc nothrow pure @safe {
+  private float resonaModalBaseRatio(int material, int k) @nogc nothrow pure @safe {
     // 16 mode frequency ratios for Harmonic / Marimba / Bell / Plate
     static immutable float[16] kMarimba = [
       1.0f, 3.93f, 9.54f, 16.0f, 24.5f, 34.0f, 45.0f, 57.0f, 70.0f, 84.0f,
@@ -123,8 +123,8 @@ extern (C++,"hibiki") {
     }
   }
 
-  private void configureModalBank(ref ResonaVoice v, const(ResonaDspState)* st,
-      double sr, bool released) @nogc nothrow {
+  private void resonaConfigureModalBank(ref ResonaVoice v,
+      const(ResonaDspState)* st, double sr, bool released) @nogc nothrow {
     int material = cast(int)(st.params[ResonaParamId.P_MATERIAL] * 3.0f + 0.5f);
     material = clampVal(material, 0, 3);
     float inharm = st.params[ResonaParamId.P_INHARMONICITY];
@@ -139,7 +139,7 @@ extern (C++,"hibiki") {
     double f0 = v.base_freq * pow(2.0, tune_cents / 1200.0);
 
     foreach (k; 0 .. kResonaNumModes) {
-      float r_base = modalBaseRatio(material, k);
+      float r_base = resonaModalBaseRatio(material, k);
       float ratio = r_base;
       if (k > 0) {
         ratio = r_base * sqrtf(1.0f + inharm * 0.15f * cast(float)(k * k));
@@ -169,7 +169,7 @@ extern (C++,"hibiki") {
     }
   }
 
-  private void resetVoice(ref ResonaVoice v) @nogc nothrow {
+  private void resonaResetVoice(ref ResonaVoice v) @nogc nothrow {
     v.active = false;
     v.gate = false;
     v.exc_sample = 0;
@@ -253,7 +253,7 @@ extern (C++,"hibiki") {
       return;
     state.voice_counter = 0;
     foreach (i; 0 .. kResonaMaxVoices) {
-      resetVoice(state.voices[i]);
+      resonaResetVoice(state.voices[i]);
       state.voices[i].rng = 0x12345678u + cast(uint)(i * 2654435761u);
     }
   }
@@ -270,8 +270,8 @@ extern (C++,"hibiki") {
     return state.params[id];
   }
 
-  private void triggerVoice(ResonaDspState* state, int pitch, float velocity, float pan,
-      double sr) @nogc nothrow {
+  private void resonaTriggerVoice(ResonaDspState* state, int pitch,
+      float velocity, float pan, double sr) @nogc nothrow {
     int slot = -1;
     foreach (i; 0 .. kResonaMaxVoices) {
       if (!state.voices[i].active) {
@@ -292,7 +292,7 @@ extern (C++,"hibiki") {
 
     auto v = &state.voices[slot];
     uint saved_rng = v.rng;
-    resetVoice(*v);
+    resonaResetVoice(*v);
     v.rng = saved_rng != 0 ? saved_rng : 0x9E3779B9u;
     v.active = true;
     v.gate = true;
@@ -332,7 +332,7 @@ extern (C++,"hibiki") {
       v.bow_env = 0.0f;
     }
 
-    configureModalBank(*v, state, sr, false);
+    resonaConfigureModalBank(*v, state, sr, false);
   }
 
   void d_resona_process(ResonaDspState* state, float* out_l, float* out_r,
@@ -377,12 +377,12 @@ extern (C++,"hibiki") {
           .sample_offset <= s) {
         const ev = events[ev_idx];
         if (ev.is_note_on && ev.velocity > 0.0f) {
-          triggerVoice(state, ev.pitch, ev.velocity, ev.pan, sr);
+          resonaTriggerVoice(state, ev.pitch, ev.velocity, ev.pan, sr);
         } else {
           foreach (vi; 0 .. kResonaMaxVoices) {
             if (state.voices[vi].active && state.voices[vi].note == ev.pitch) {
               state.voices[vi].gate = false;
-              configureModalBank(state.voices[vi], state, sr, true);
+              resonaConfigureModalBank(state.voices[vi], state, sr, true);
             }
           }
         }
@@ -404,7 +404,7 @@ extern (C++,"hibiki") {
           if (v.exc_sample < v.exc_len) {
             float t = cast(float)v.exc_sample / cast(float)v.exc_len;
             float pulse = 0.5f * (1.0f - cosf(2.0f * cast(float)pi * t));
-            float noise_part = nextNoise(v.rng) * hardness * 0.25f;
+            float noise_part = resonaNextNoise(v.rng) * hardness * 0.25f;
             exc = (pulse + noise_part * pulse) * v.velocity * exc_level;
             v.exc_sample++;
           }
@@ -413,7 +413,7 @@ extern (C++,"hibiki") {
           if (v.exc_sample < v.exc_len) {
             float t = cast(float)v.exc_sample / cast(float)v.exc_len;
             float env = expf(-4.0f * t);
-            float n = nextNoise(v.rng);
+            float n = resonaNextNoise(v.rng);
             float imp = (v.exc_sample == 0) ? 1.0f : ((v.exc_sample == 1) ? -0.6f : 0.0f);
             exc = (imp * 0.7f + n * 0.6f * env) * v.velocity * exc_level;
             v.exc_sample++;
@@ -423,7 +423,7 @@ extern (C++,"hibiki") {
           if (v.exc_sample < v.exc_len) {
             float t = cast(float)v.exc_sample / cast(float)v.exc_len;
             float env = expf(-3.5f * t);
-            float n = nextNoise(v.rng);
+            float n = resonaNextNoise(v.rng);
             v.exc_lpf += exc_lp_alpha * (n - v.exc_lpf);
             exc = v.exc_lpf * env * v.velocity * exc_level * 0.85f;
             v.exc_sample++;
@@ -446,7 +446,7 @@ extern (C++,"hibiki") {
             float delta_v = bow_vel - v.last_out;
             // Nonlinear friction force + rosin noise
             float friction = tanhf(delta_v * (2.5f + hardness * 3.0f)) * 0.06f;
-            float rosin = nextNoise(v.rng) * 0.025f * v.bow_env;
+            float rosin = resonaNextNoise(v.rng) * 0.025f * v.bow_env;
             exc = (friction + rosin) * exc_level;
           }
         }

@@ -486,6 +486,18 @@ cc_library(
 )
 
 cc_library(
+    name = "builtin_kumi",
+    srcs = ["builtin_kumi.cpp"],
+    hdrs = ["builtin_kumi.hpp"],
+    deps = [
+        ":registry",
+        "//engine/core:biquad_filter",
+        "//engine/instruments:registry",
+        "//engine/plugin:iplugin",
+    ],
+)
+
+cc_library(
     name = "effects",
     deps = [
         ":builtin_aetherverb",
@@ -504,6 +516,7 @@ cc_library(
         ":builtin_gator",
         ":builtin_hott",
         ":builtin_kasset",
+        ":builtin_kumi",
         ":builtin_limiter",
         ":builtin_maxim",
         ":builtin_phaser",
@@ -759,6 +772,16 @@ cc_test(
     linkstatic = True,
     deps = [
         ":builtin_chronocut",
+        "@googletest//:gtest_main",
+    ],
+)
+
+cc_test(
+    name = "builtin_kumi_test",
+    srcs = ["builtin_kumi_test.cpp"],
+    linkstatic = True,
+    deps = [
+        ":builtin_kumi",
         "@googletest//:gtest_main",
     ],
 )

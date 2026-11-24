@@ -2,6 +2,7 @@
 
 #include <map>
 
+#include "engine/effects/builtin_kumi.hpp"
 #include "engine/effects/registry.hpp"
 #include "engine/instruments/builtin_drum_machine.hpp"
 #include "engine/instruments/registry.hpp"
@@ -21,6 +22,9 @@ void registerTestBuiltinPlugin(const std::string& path,
 std::unique_ptr<IPlugin> createBuiltinPlugin(const std::string& path) {
   if (path == BuiltinDrumMachine::kPath) {
     return std::make_unique<BuiltinDrumMachine>();
+  }
+  if (path == BuiltinKumi::kPath) {
+    return std::make_unique<BuiltinKumi>();
   }
 
   auto& custom = getCustomRegistry();

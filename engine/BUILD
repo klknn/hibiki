@@ -58,6 +58,7 @@ cc_library(
     hdrs = ["builtin_registry.hpp"],
     visibility = ["//visibility:public"],
     deps = [
+        "//engine/effects:builtin_kumi",
         "//engine/effects:registry",
         "//engine/instruments:builtin_drum_machine",
         "//engine/instruments:registry",

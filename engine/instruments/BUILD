@@ -396,6 +396,26 @@ cc_library(
     ],
 )
 
+d_library(
+    name = "builtin_harmonia_d",
+    srcs = ["builtin_harmonia.d"],
+    betterc = True,
+    deps = [
+        ":adsr_d",
+        "//engine/core:math_d",
+    ],
+)
+
+cc_library(
+    name = "builtin_harmonia",
+    srcs = ["builtin_harmonia.cpp"],
+    hdrs = ["builtin_harmonia.hpp"],
+    deps = [
+        ":builtin_harmonia_d",
+        "//engine/plugin:iplugin",
+    ],
+)
+
 cc_library(
     name = "registry",
     srcs = ["registry.cpp"],
@@ -414,6 +434,7 @@ cc_library(
         ":builtin_dr8_tom",
         ":builtin_epiano",
         ":builtin_film",
+        ":builtin_harmonia",
         ":builtin_kizami",
         ":builtin_nebula",
         ":builtin_organ",
@@ -460,6 +481,7 @@ cc_library(
         ":builtin_drum_machine",
         ":builtin_epiano",
         ":builtin_film",
+        ":builtin_harmonia",
         ":builtin_kizami",
         ":builtin_nebula",
         ":builtin_organ",
@@ -703,6 +725,17 @@ cc_test(
     ],
 )
 
+cc_test(
+    name = "builtin_harmonia_test",
+    srcs = ["builtin_harmonia_test.cpp"],
+    linkstatic = True,
+    deps = [
+        ":builtin_harmonia",
+        ":registry",
+        "@googletest//:gtest_main",
+    ],
+)
+
 d_test(
     name = "instruments_d_test",
     srcs = ["instruments_d_test.d"],
@@ -718,6 +751,7 @@ d_test(
         ":builtin_dr8_rim_d",
         ":builtin_dr8_snare_d",
         ":builtin_dr8_tom_d",
+        ":builtin_harmonia_d",
         ":builtin_kizami_d",
         ":builtin_nebula_d",
         ":builtin_prism_wt_d",

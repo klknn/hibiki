@@ -12,6 +12,7 @@ import engine.instruments.builtin_dr8_kick;
 import engine.instruments.builtin_dr8_rim;
 import engine.instruments.builtin_dr8_snare;
 import engine.instruments.builtin_dr8_tom;
+import engine.instruments.builtin_harmonia;
 import engine.instruments.builtin_kizami;
 import engine.instruments.builtin_nebula;
 import engine.instruments.builtin_prism_wt;
@@ -344,4 +345,21 @@ import engine.instruments.builtin_sylph;
       res_peak = a;
   }
   assert(res_peak > 0.01f, "Resona should produce physical modeling audio on A4");
+
+  // 16. Harmonia (Additive & Resynthesis Synth)
+  HarmoniaDspState* harm = d_harmonia_create();
+  assert(harm !is null);
+  scope (exit)
+    d_harmonia_destroy(harm);
+
+  float[1024] harm_l, harm_r;
+  HarmoniaMidiEvent[1] harm_ev = [HarmoniaMidiEvent(0, 69, 1.0f, true, 0.0f)];
+  d_harmonia_process(harm, harm_l.ptr, harm_r.ptr, 1024, 48000.0, harm_ev.ptr, 1);
+  float harm_peak = 0.0f;
+  foreach (idx; 0 .. 1024) {
+    float a = harm_l[idx] >= 0 ? harm_l[idx] : -harm_l[idx];
+    if (a > harm_peak)
+      harm_peak = a;
+  }
+  assert(harm_peak > 0.05f, "Harmonia 128-partial bank should produce additive audio on A4");
 }

@@ -13,6 +13,7 @@
 #include "engine/instruments/builtin_dr8_tom.hpp"
 #include "engine/instruments/builtin_epiano.hpp"
 #include "engine/instruments/builtin_film.hpp"
+#include "engine/instruments/builtin_harmonia.hpp"
 #include "engine/instruments/builtin_kizami.hpp"
 #include "engine/instruments/builtin_nebula.hpp"
 #include "engine/instruments/builtin_organ.hpp"
@@ -64,6 +65,8 @@ std::unique_ptr<IPlugin> createBuiltinInstrument(const std::string& path) {
     return std::make_unique<BuiltinKizami>();
   } else if (path == BuiltinResona::kPath) {
     return std::make_unique<BuiltinResona>();
+  } else if (path == BuiltinHarmonia::kPath) {
+    return std::make_unique<BuiltinHarmonia>();
   }
   return nullptr;
 }

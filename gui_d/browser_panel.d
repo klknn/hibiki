@@ -50,6 +50,8 @@ immutable BrowserEntry[] DEFAULT_BROWSER_ENTRIES = [
   BrowserEntry(BrowserCategory.PLUGINS, "Generators",
       "Gen: Kizami (Slicer/Sampler)", "builtin://kizami", true),
   BrowserEntry(BrowserCategory.PLUGINS, "Generators",
+      "Gen: Resona (Physical Modeling)", "builtin://resona", true),
+  BrowserEntry(BrowserCategory.PLUGINS, "Generators",
       "Gen: Sylph (Trance/Kick)", "builtin://sylph", true),
   BrowserEntry(BrowserCategory.PLUGINS, "Generators", "Gen: FilM (FM Synth)",
       "builtin://film", true),

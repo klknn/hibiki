@@ -379,6 +379,23 @@ cc_library(
     ],
 )
 
+d_library(
+    name = "builtin_resona_d",
+    srcs = ["builtin_resona.d"],
+    betterc = True,
+    deps = ["//engine/core:math_d"],
+)
+
+cc_library(
+    name = "builtin_resona",
+    srcs = ["builtin_resona.cpp"],
+    hdrs = ["builtin_resona.hpp"],
+    deps = [
+        ":builtin_resona_d",
+        "//engine/plugin:iplugin",
+    ],
+)
+
 cc_library(
     name = "registry",
     srcs = ["registry.cpp"],
@@ -401,6 +418,7 @@ cc_library(
         ":builtin_nebula",
         ":builtin_organ",
         ":builtin_prism_wt",
+        ":builtin_resona",
         ":builtin_sampler",
         ":builtin_sylph",
         "//engine/plugin:iplugin",
@@ -446,6 +464,7 @@ cc_library(
         ":builtin_nebula",
         ":builtin_organ",
         ":builtin_prism_wt",
+        ":builtin_resona",
         ":builtin_sampler",
         ":builtin_sylph",
     ],
@@ -673,6 +692,17 @@ cc_test(
     ],
 )
 
+cc_test(
+    name = "builtin_resona_test",
+    srcs = ["builtin_resona_test.cpp"],
+    linkstatic = True,
+    deps = [
+        ":builtin_resona",
+        ":registry",
+        "@googletest//:gtest_main",
+    ],
+)
+
 d_test(
     name = "instruments_d_test",
     srcs = ["instruments_d_test.d"],
@@ -691,6 +721,7 @@ d_test(
         ":builtin_kizami_d",
         ":builtin_nebula_d",
         ":builtin_prism_wt_d",
+        ":builtin_resona_d",
         ":builtin_sylph_d",
     ],
 )

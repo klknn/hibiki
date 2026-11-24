@@ -15,6 +15,7 @@ import engine.instruments.builtin_dr8_tom;
 import engine.instruments.builtin_kizami;
 import engine.instruments.builtin_nebula;
 import engine.instruments.builtin_prism_wt;
+import engine.instruments.builtin_resona;
 import engine.instruments.builtin_sylph;
 
 @nogc nothrow unittest {
@@ -326,4 +327,21 @@ import engine.instruments.builtin_sylph;
       kiz_peak = a;
   }
   assert(kiz_peak > 0.05f, "Kizami default drum break should trigger audio on C2");
+
+  // 15. Resona (Physical Modeling Synth)
+  ResonaDspState* res = d_resona_create();
+  assert(res !is null);
+  scope (exit)
+    d_resona_destroy(res);
+
+  float[1024] res_l, res_r;
+  ResonaMidiEvent[1] res_ev = [ResonaMidiEvent(0, 69, 1.0f, true, 0.0f)];
+  d_resona_process(res, res_l.ptr, res_r.ptr, 1024, 48000.0, res_ev.ptr, 1);
+  float res_peak = 0.0f;
+  foreach (idx; 0 .. 1024) {
+    float a = res_l[idx] >= 0 ? res_l[idx] : -res_l[idx];
+    if (a > res_peak)
+      res_peak = a;
+  }
+  assert(res_peak > 0.01f, "Resona should produce physical modeling audio on A4");
 }

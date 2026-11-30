@@ -48,6 +48,9 @@ enum BuiltinDeviceKind {
   FLARE,
   VELOFILTER,
   GATOR,
+  TRIM,
+  SPECTRA,
+  CHROMA,
 }
 
 /// Maps a plugin URI/name to its custom builtin device UI variant (`GENERIC` if none).
@@ -111,6 +114,12 @@ BuiltinDeviceKind resolveBuiltinDeviceKind(const(PluginSlotState)* plug) pure no
     return BuiltinDeviceKind.VELOFILTER;
   if (u == "builtin://gator")
     return BuiltinDeviceKind.GATOR;
+  if (u == "builtin://trim")
+    return BuiltinDeviceKind.TRIM;
+  if (u == "builtin://spectra")
+    return BuiltinDeviceKind.SPECTRA;
+  if (u == "builtin://chroma")
+    return BuiltinDeviceKind.CHROMA;
   return BuiltinDeviceKind.GENERIC;
 }
 
@@ -178,6 +187,12 @@ DevicePreferredSize preferredDeviceBodySize(BuiltinDeviceKind kind) pure nothrow
     return DevicePreferredSize(500, 275);
   case BuiltinDeviceKind.GATOR:
     return DevicePreferredSize(440, 245);
+  case BuiltinDeviceKind.TRIM:
+    return DevicePreferredSize(360, 210);
+  case BuiltinDeviceKind.SPECTRA:
+    return DevicePreferredSize(520, 255);
+  case BuiltinDeviceKind.CHROMA:
+    return DevicePreferredSize(360, 225);
   case BuiltinDeviceKind.GENERIC:
     return DevicePreferredSize(420, 240);
   }
@@ -493,6 +508,16 @@ private string formatMsFromExp(float n, float minMs, float maxRatio) @safe {
 private string formatRatio(float n) @safe {
   const float r = 1.0f + clamp01(n) * 19.0f;
   return r >= 19.5f ? "inf:1" : format("%.1f:1", r);
+}
+
+private string midiNoteToChromaticName(int note) @safe {
+  static immutable string[12] NAMES = [
+    "C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B"
+  ];
+  if (note < 0 || note > 127)
+    return "--";
+  const int oct = (note / 12) - 1;
+  return format("%s%d", NAMES[note % 12], oct);
 }
 
 /// Curated factory patch names for Sylph (`builtin://sylph`).
@@ -1892,6 +1917,98 @@ DeviceLayout buildBuiltinDeviceLayout(Rect bodyRc, const(PluginSlotState)* plug,
         pal.accentOrange, pal.accentOrange, pal.accentCyan, pal.accentPurple,
         pal.accentPurple
       ], pal);
+      break;
+    }
+  case BuiltinDeviceKind.TRIM: {
+      static immutable string[4] CH_NAMES = ["Stereo", "Left", "Right", "Swap"];
+      const int topH = dp(22);
+      const int midH = dp(28);
+      Rect topBar = Rect(inner.left, inner.top, inner.right, inner.top + topH);
+      const int phW = dp(86);
+      Rect chRc = Rect(topBar.left, topBar.top, topBar.right - phW - dp(6), topBar
+          .bottom);
+      Rect phRc = Rect(chRc.right + dp(6), topBar.top, topBar.right, topBar
+          .bottom);
+
+      const int chMode = cast(int)(readPlugParam(plug, 3, 0.0f) * 3.0f + 0.5f);
+      const int cw = chRc.width / 4;
+      foreach (ci; 0 .. 4) {
+        const int cx = chRc.left + ci * cw;
+        dl.pills ~= DevicePillSpec(Rect(cx + dp(1), chRc.top, cx + cw - dp(1),
+            chRc.bottom), CH_NAMES[ci], chMode == ci, pal.accentCyan, 0, 3u,
+            cast(float)ci / 3.0f, ci, true);
+      }
+      const bool invL = readPlugParam(plug, 1, 0.0f) >= 0.5f;
+      const bool invR = readPlugParam(plug, 2, 0.0f) >= 0.5f;
+      const int pw = phRc.width / 2;
+      dl.pills ~= DevicePillSpec(Rect(phRc.left + dp(1), phRc.top,
+          phRc.left + pw - dp(1), phRc.bottom), "Ø L", invL, pal.accentOrange,
+          1, 1u, invL ? 0.0f : 1.0f, 0, true);
+      dl.pills ~= DevicePillSpec(Rect(phRc.left + pw + dp(1), phRc.top,
+          phRc.right - dp(1), phRc.bottom), "Ø R", invR, pal.accentOrange, 1,
+          2u, invR ? 0.0f : 1.0f, 1, true);
+
+      // Middle utility strip: Bass Mono toggle + DC HPF toggle + compact Gain/Width LCD
+      Rect midBar = Rect(inner.left, topBar.bottom + dp(6), inner.right,
+          topBar.bottom + dp(6) + midH);
+      const bool bmOn = readPlugParam(plug, 5, 0.0f) >= 0.5f;
+      const bool dcOn = readPlugParam(plug, 7, 0.0f) >= 0.5f;
+      dl.pills ~= DevicePillSpec(Rect(midBar.left, midBar.top + dp(3),
+          midBar.left + dp(78), midBar.bottom - dp(3)), "Bass Mono", bmOn,
+          pal.accentGreen, 1, 5u, bmOn ? 0.0f : 1.0f, 2, true);
+      dl.pills ~= DevicePillSpec(Rect(midBar.left + dp(82), midBar.top + dp(3),
+          midBar.left + dp(146), midBar.bottom - dp(3)), "DC HPF", dcOn,
+          pal.accentCyan, 1, 7u, dcOn ? 0.0f : 1.0f, 3, true);
+      dl.canvasRc = Rect(midBar.left + dp(152), midBar.top, midBar.right, midBar
+          .bottom);
+
+      // Bottom studio knob strip: Gain (±36 dB), Width (0-400%), Bass Mono Hz
+      dl.footerRc = Rect(inner.left, midBar.bottom + dp(6), inner.right, inner
+          .bottom);
+      const float g = readPlugParam(plug, 0, 0.5f);
+      const float w = readPlugParam(plug, 4, 0.25f);
+      const float bmHz = readPlugParam(plug, 6, 0.3f);
+      appendKnobRow(dl.knobs, dl.footerRc, plug, [0u, 4u, 6u], [
+        "Gain", "Width", "Bass Hz"
+      ], [0.5f, 0.25f, 0.3f], [
+        formatDb((g - 0.5f) * 72.0f), format("%.0f%%", w * 400.0f),
+        formatFreq(50.0f * powf(10.0f, bmHz))
+      ], [pal.accentOrange, pal.accentCyan, pal.accentGreen], pal);
+      break;
+    }
+  case BuiltinDeviceKind.SPECTRA: {
+      const int meterW = dp(136);
+      dl.canvasRc = Rect(inner.left, inner.top, inner.right - meterW - dp(6), inner
+          .bottom);
+      dl.auxRc = Rect(dl.canvasRc.right + dp(6), inner.top, inner.right, inner
+          .bottom);
+      const bool frozen = readPlugParam(plug, 0, 0.0f) >= 0.5f;
+      const int btnY = dl.auxRc.bottom - dp(24);
+      const int halfW = (dl.auxRc.width - dp(8)) / 2;
+      dl.pills ~= DevicePillSpec(Rect(dl.auxRc.left + dp(3), btnY,
+          dl.auxRc.left + dp(3) + halfW, dl.auxRc.bottom - dp(3)), "Freeze",
+          frozen, pal.accentCyan, 1, 0u, frozen ? 0.0f : 1.0f, 0, true);
+      dl.pills ~= DevicePillSpec(Rect(dl.auxRc.left + dp(5) + halfW, btnY,
+          dl.auxRc.right - dp(3), dl.auxRc.bottom - dp(3)), "Reset", false,
+          pal.accentOrange, 1, 1u, 1.0f, 1, true);
+      break;
+    }
+  case BuiltinDeviceKind.CHROMA: {
+      const int botH = dp(62);
+      dl.canvasRc = Rect(inner.left, inner.top, inner.right, inner.bottom - botH - dp(
+          5));
+      dl.footerRc = Rect(inner.left, dl.canvasRc.bottom + dp(5), inner.right, inner
+          .bottom);
+      const float refN = readPlugParam(plug, 0, 0.5f);
+      const float refHz = 415.0f + refN * 50.0f;
+      Rect knobRc = Rect(dl.footerRc.left, dl.footerRc.top,
+          dl.footerRc.left + dp(120), dl.footerRc.bottom);
+      appendKnobRow(dl.knobs, knobRc, plug, [0u], ["Ref A4"], [0.5f],
+          [format("%.1fHz", refHz)], [pal.accentCyan], pal);
+      dl.pills ~= DevicePillSpec(Rect(knobRc.right + dp(8),
+          dl.footerRc.top + dp(18), knobRc.right + dp(82), dl.footerRc.top + dp(40)),
+          "440 Hz", (refHz >= 439.5f && refHz <= 440.5f), pal.accentGreen, 0, 0u, 0.5f,
+          0, true);
       break;
     }
   default:
@@ -3360,6 +3477,162 @@ void drawBuiltinDevicePanel(DrawBuf buf, Rect bodyRc,
       }
       break;
     }
+  case BuiltinDeviceKind.TRIM: {
+      Rect c = dl.canvasRc;
+      drawThemeCard(buf, c, 0x000D1117, pal.borderSubtle, pal, 1.5f, true);
+      const float gDb = (readPlugParam(plug, 0, 0.5f) - 0.5f) * 72.0f;
+      const float wPct = readPlugParam(plug, 4, 0.25f) * 400.0f;
+      drawCenteredText(buf, valFnt, c, toUTF32(format("%+.1fdB · W %.0f%%",
+          gDb, wPct)), pal.accentOrange);
+      break;
+    }
+  case BuiltinDeviceKind.SPECTRA: {
+      Rect c = dl.canvasRc;
+      drawThemeCard(buf, c, 0x000D1117, pal.borderSubtle, pal, 2.0f, true);
+      const int pad = dp(8);
+      const int sw = c.width - pad * 2;
+      const int sh = c.height - pad * 2;
+      if (sw > dp(24) && sh > dp(20)) {
+        // Log-frequency gridlines
+        static immutable float[6] S_HZ = [50, 100, 500, 1000, 5000, 10000];
+        static immutable string[6] S_LBL = [
+          "50", "100", "500", "1k", "5k", "10k"
+        ];
+        foreach (gi, hz; S_HZ) {
+          const int gx = c.left + pad + cast(int)(eqFreqToNorm(hz) * sw);
+          buf.fillRect(Rect(gx, c.top + dp(2), gx + dp(1), c.bottom - dp(2)), 0xE8FFFFFF);
+          if (gx + dp(20) < c.right) {
+            drawVCenteredText(buf, valFnt, gx + dp(2), Rect(gx,
+                c.bottom - dp(13), gx + dp(26), c.bottom - dp(1)), toUTF32(S_LBL[gi]),
+                0x80FFFFFF);
+          }
+        }
+        // Horizontal dB lines (-60, -36, -12 dB)
+        foreach (dbTick; [-60.0f, -36.0f, -12.0f]) {
+          const int gy = c.bottom - pad - cast(int)(normalizeDb(dbTick, -84.0f, 6.0f) * sh);
+          buf.fillRect(Rect(c.left + dp(2), gy, c.right - dp(2), gy + dp(1)), 0xECFFFFFF);
+        }
+
+        // Plot live spectrum bins from DeviceTelemetry (falling back to specOutDb)
+        const(float)[] bins = plug.telemetry.spectrumBins.length >= 2 ?
+          plug.telemetry.spectrumBins : plug.specOutDb;
+        if (bins.length >= 2) {
+          float px = c.left + pad;
+          float py = c.bottom - pad - normalizeDb(bins[0], -84.0f, 6.0f) * sh;
+          foreach (i; 1 .. bins.length) {
+            const float t = cast(float)i / cast(float)(bins.length - 1);
+            const float x = c.left + pad + t * sw;
+            const float y = c.bottom - pad - normalizeDb(bins[i], -84.0f, 6.0f) * sh;
+            if (cast(int)y < c.bottom - pad) {
+              const int bx0 = cast(int)px;
+              const int bx1 = (cast(int)x > bx0) ? cast(int)x : (bx0 + dp(1));
+              buf.fillRect(Rect(bx0, cast(int)y, bx1, c.bottom - pad), 0xCC38BDF8);
+            }
+            drawThickLine(buf, px, py, x, y, dpf(1.7f), pal.accentOrange);
+            px = x;
+            py = y;
+          }
+        }
+        drawVCenteredText(buf, valFnt, c.left + dp(6), Rect(c.left + dp(4),
+            c.top + dp(2), c.right - dp(4), c.top + dp(15)),
+            toUTF32("SPECTRA · 20Hz – 20kHz FFT"), pal.accentCyan);
+      }
+
+      // Right LUFS + True-Peak metering card driven by DeviceTelemetry
+      drawThemeCard(buf, dl.auxRc, pal.bgPanelAlt, pal.borderSubtle, pal, 2.0f, false);
+      const float mLufs = plug.telemetry.hasTelemetry ? plug.telemetry
+        .lufsMomentary : -70.0f;
+      const float sLufs = plug.telemetry.hasTelemetry ? plug.telemetry
+        .lufsShortTerm : -70.0f;
+      const float iLufs = plug.telemetry.hasTelemetry ? plug.telemetry
+        .lufsIntegrated : -70.0f;
+      const float tpDb = plug.telemetry.hasTelemetry ? plug.telemetry.truePeakDb : -100.0f;
+
+      void drawLufsRow(int y0, string lbl, float val, float minV, float maxV,
+          uint barCol, string unit) {
+        drawVCenteredText(buf, valFnt, dl.auxRc.left + dp(5),
+            Rect(dl.auxRc.left + dp(4), y0, dl.auxRc.left + dp(34), y0 + dp(14)), toUTF32(
+              lbl), pal.fgText);
+        const string numStr = (val <= minV + 0.5f) ? "-inf" : format("%.1f%s", val,
+            unit);
+        drawVCenteredText(buf, valFnt, dl.auxRc.left + dp(36),
+            Rect(dl.auxRc.left + dp(36), y0, dl.auxRc.right - dp(4), y0 + dp(14)),
+            toUTF32(numStr), barCol);
+        Rect barRc = Rect(dl.auxRc.left + dp(5), y0 + dp(16), dl.auxRc.right - dp(
+            5), y0 + dp(24));
+        buf.fillRect(barRc, 0x00131820);
+        const int fw = cast(int)(normalizeDb(val, minV, maxV) * barRc.width);
+        if (fw > 0) {
+          buf.fillRect(Rect(barRc.left, barRc.top, barRc.left + fw, barRc.bottom),
+              barCol);
+        }
+      }
+
+      const int rTop = dl.auxRc.top + dp(6);
+      const int rStep = dp(32);
+      drawLufsRow(rTop, "M", mLufs, -60.0f, 0.0f, pal.accentGreen, " LUFS");
+      drawLufsRow(rTop + rStep, "S", sLufs, -60.0f, 0.0f, pal.accentCyan, " LUFS");
+      drawLufsRow(rTop + rStep * 2, "I", iLufs, -60.0f, 0.0f, pal.accentOrange, " LUFS");
+      drawLufsRow(rTop + rStep * 3, "TP", tpDb, -60.0f, 3.0f, tpDb >= -1.0f ?
+          pal.accentRed : pal.accentOrange, " dBTP");
+      break;
+    }
+  case BuiltinDeviceKind.CHROMA: {
+      Rect c = dl.canvasRc;
+      drawThemeCard(buf, c, 0x000D1117, pal.borderSubtle, pal, 2.0f, true);
+      const bool valid = plug.telemetry.hasTelemetry && plug.telemetry.pitchValid;
+      const float hz = valid ? plug.telemetry.pitchHz : 0.0f;
+      const float cents = valid ? plug.telemetry.pitchCents : 0.0f;
+      const string noteStr = valid ? midiNoteToChromaticName(plug.telemetry
+          .pitchMidiNote) : "--";
+      const float absC = cents >= 0.0f ? cents : -cents;
+      const uint tuneCol = !valid ? pal.fgMuted : (absC <= 5.0f ? pal.accentGreen
+          : (absC <= 15.0f ? pal.accentOrange : pal.accentRed));
+
+      // Large chromatic note LCD
+      FontRef bigFnt = getDawMonoFont(28, fnt, FontWeight.Bold);
+      drawCenteredText(buf, bigFnt, Rect(c.left, c.top + dp(6), c.right, c.top + dp(
+          56)), toUTF32(noteStr), tuneCol);
+
+      // Detected Hz & cents readout
+      const string infoStr = valid ? format("%.1f Hz  ·  %+.1f ct", hz, cents) : "Listening...";
+      drawCenteredText(buf, valFnt, Rect(c.left, c.top + dp(58), c.right, c.top + dp(
+          74)), toUTF32(infoStr), pal.fgText);
+
+      // Cent-deviation bar & needle (-50 .. +50 ct)
+      const int pad = dp(16);
+      Rect barRc = Rect(c.left + pad, c.bottom - dp(32), c.right - pad, c.bottom - dp(
+          16));
+      buf.fillRect(barRc, 0x00181F2A);
+      const int midX = barRc.middlex;
+      buf.fillRect(Rect(midX - dp(1), barRc.top - dp(3), midX + dp(1), barRc
+          .bottom + dp(3)), 0x00FFFFFF);
+      if (valid) {
+        float clampedC = cents;
+        if (clampedC < -50.0f)
+          clampedC = -50.0f;
+        else if (clampedC > 50.0f)
+          clampedC = 50.0f;
+        const float normC = (clampedC + 50.0f) / 100.0f;
+        const int needleX = barRc.left + cast(int)(normC * barRc.width);
+        const int x0 = needleX < midX ? needleX : midX;
+        const int x1 = needleX > midX ? needleX : midX;
+        if (x1 > x0) {
+          buf.fillRect(Rect(x0, barRc.top + dp(2), x1, barRc.bottom - dp(2)), tuneCol);
+        }
+        buf.fillRect(Rect(needleX - dp(2), barRc.top - dp(4), needleX + dp(2), barRc
+            .bottom + dp(4)), 0x00FFFFFF);
+      }
+      drawVCenteredText(buf, valFnt, barRc.left, Rect(barRc.left,
+          barRc.bottom + dp(1), barRc.left + dp(36), c.bottom - dp(1)), toUTF32("-50"),
+          pal.fgMuted);
+      drawCenteredText(buf, valFnt, Rect(midX - dp(12), barRc.bottom + dp(1),
+          midX + dp(12), c.bottom - dp(1)), toUTF32("0"), pal.fgText);
+      drawVCenteredText(buf, valFnt, barRc.right - dp(26),
+          Rect(barRc.right - dp(32), barRc.bottom + dp(1), barRc.right, c.bottom - dp(
+            1)), toUTF32("+50"), pal.fgMuted);
+      break;
+    }
   default:
     break;
   }
@@ -4303,5 +4576,103 @@ unittest {
     assert(readPlugParam(&dynEqSlot, 46, 0.5f) < 0.30f, "Expected Band 6 Dyn Range (param 46) set to downward attenuation (-12 dB)");
     drawBuiltinDevicePanel(dynEqBuf, dynEqRc, &model, &dynEqSlot, dynEqUi, FontRef
         .init);
+  }
+
+  // 11. v2.2 Phase 1: Trim custom panel (utility strip, phase invert, channel mode, width, bass mono, DC HPF)
+  {
+    PluginSlotState trimSlot;
+    trimSlot.uri = "builtin://trim";
+    trimSlot.name = "Trim";
+    assert(hasCustomBuiltinDeviceUi(&trimSlot), "Expected custom Trim device UI");
+    BuiltinDeviceUiState trimUi;
+    Rect trimRc = Rect(0, 32, 360, 242);
+    auto trimBuf = new ColorDrawBuf(360, 250);
+    drawBuiltinDevicePanel(trimBuf, trimRc, &model, &trimSlot, trimUi, FontRef
+        .init);
+    const dlTrim = buildBuiltinDeviceLayout(trimRc, &trimSlot, trimUi, model
+        .palette());
+    assert(dlTrim.pills.length >= 8, "Expected 4 channel mode + 2 phase + Bass Mono + DC HPF pills");
+    assert(dlTrim.knobs.length == 3, "Expected Gain, Width, Bass Mono Hz knobs");
+    int trimPid = -1;
+    float trimVal = -1.0f;
+    // Click 'Ø L' phase invert pill (index 4 -> param 1)
+    const auto invLPill = dlTrim.pills[4];
+    handleBuiltinDeviceMouse(new MouseEvent(MouseAction.ButtonDown,
+        MouseButton.Left,
+        MouseFlag.LButton, cast(short)invLPill.rc.middlex, cast(short)invLPill.rc
+        .middley), trimRc, &model, &trimSlot, trimUi, 1, (int t, int p, uint pid, float v) {
+      trimPid = cast(int)pid;
+      trimVal = v;
+    }, null, null, null, null);
+    assert(trimPid == 1 && trimVal > 0.5f, "Expected Ø L pill click to toggle param 1");
+  }
+
+  // 12. v2.2 Phase 1: Spectra custom panel (FFT analyzer + LUFS/True-Peak telemetry + Freeze/Reset)
+  {
+    PluginSlotState specSlot;
+    specSlot.uri = "builtin://spectra";
+    specSlot.name = "Spectra";
+    specSlot.telemetry.hasTelemetry = true;
+    specSlot.telemetry.pluginUri = "builtin://spectra";
+    specSlot.telemetry.spectrumBins = new float[64];
+    foreach (i; 0 .. 64)
+      specSlot.telemetry.spectrumBins[i] = -60.0f + cast(float)i * 0.7f;
+    specSlot.telemetry.lufsMomentary = -14.2f;
+    specSlot.telemetry.lufsShortTerm = -15.0f;
+    specSlot.telemetry.lufsIntegrated = -16.1f;
+    specSlot.telemetry.truePeakDb = -0.8f;
+    assert(hasCustomBuiltinDeviceUi(&specSlot), "Expected custom Spectra device UI");
+    BuiltinDeviceUiState specUi;
+    Rect specRc = Rect(0, 32, 520, 287);
+    auto specBuf = new ColorDrawBuf(520, 295);
+    drawBuiltinDevicePanel(specBuf, specRc, &model, &specSlot, specUi, FontRef
+        .init);
+    const dlSpec = buildBuiltinDeviceLayout(specRc, &specSlot, specUi, model
+        .palette());
+    assert(dlSpec.pills.length >= 2, "Expected Freeze & Reset pills");
+    int specPid = -1;
+    float specVal = -1.0f;
+    const auto freezePill = dlSpec.pills[0];
+    handleBuiltinDeviceMouse(new MouseEvent(MouseAction.ButtonDown,
+        MouseButton.Left, MouseFlag.LButton,
+        cast(short)freezePill.rc.middlex, cast(short)freezePill.rc.middley),
+        specRc, &model, &specSlot, specUi, 1, (int t, int p, uint pid, float v) {
+      specPid = cast(int)pid;
+      specVal = v;
+    }, null, null, null, null);
+    assert(specPid == 0 && specVal > 0.5f, "Expected Freeze pill click to toggle param 0");
+  }
+
+  // 13. v2.2 Phase 1: Chroma custom panel (chromatic note LCD + cent-deviation needle + Hz telemetry)
+  {
+    PluginSlotState chSlot;
+    chSlot.uri = "builtin://chroma";
+    chSlot.name = "Chroma";
+    chSlot.telemetry.hasTelemetry = true;
+    chSlot.telemetry.pluginUri = "builtin://chroma";
+    chSlot.telemetry.pitchValid = true;
+    chSlot.telemetry.pitchHz = 440.0f;
+    chSlot.telemetry.pitchMidiNote = 69;
+    chSlot.telemetry.pitchCents = 3.2f;
+    assert(hasCustomBuiltinDeviceUi(&chSlot), "Expected custom Chroma device UI");
+    BuiltinDeviceUiState chUi;
+    Rect chRc = Rect(0, 32, 360, 257);
+    auto chBuf = new ColorDrawBuf(360, 265);
+    drawBuiltinDevicePanel(chBuf, chRc, &model, &chSlot, chUi, FontRef.init);
+    const dlCh = buildBuiltinDeviceLayout(chRc, &chSlot, chUi, model.palette());
+    assert(dlCh.knobs.length >= 1 && dlCh.pills.length >= 1,
+        "Expected Ref A4 knob and 440Hz reset pill");
+    int chPid = -1;
+    float chVal = -1.0f;
+    const auto refPill = dlCh.pills[0];
+    handleBuiltinDeviceMouse(new MouseEvent(MouseAction.ButtonDown,
+        MouseButton.Left,
+        MouseFlag.LButton, cast(short)refPill.rc.middlex, cast(short)refPill.rc
+        .middley), chRc, &model, &chSlot, chUi, 1, (int t, int p, uint pid, float v) {
+      chPid = cast(int)pid;
+      chVal = v;
+    }, null, null, null, null);
+    assert(chPid == 0 && chVal > 0.45f && chVal < 0.55f,
+        "Expected 440Hz pill to set Ref A4 param 0 to 0.5");
   }
 }

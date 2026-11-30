@@ -4,10 +4,10 @@ import core.stdc.string : memcpy;
 import dproto.proto : Arena, computeProtoSize, decodeProto, encodeProto;
 import gui_d.transport_model : TempoEventState, TimeSigEventState, WarpMarkerState;
 import pb.commands : AudioEditorCmd, AutomationCmd, DrumPadCmd, ListAudioInputs,
-  ListMidiInputs, MidiCmd, MidiFxCmd, PluginCmd,
-  PluginHostMode, ProjectCmd,
-  Request, RequestFullSync, ScanRemotePlugins, SendVirtualMidi, SequencerCmd,
-  SetAudioBufferSize,
+  ListMidiInputs, MidiCmd, MidiFxCmd, ModulationCmd,
+  PluginCmd, PluginHostMode,
+  ProjectCmd, Request, RequestFullSync, ScanRemotePlugins, SendVirtualMidi,
+  SequencerCmd, SetAudioBufferSize,
   SetPluginHostMode, SetProcessingPrecision, TrackCmd, TransportCmd;
 import pb.core : Clip, EntityRef, MidiEvent, PbAutoPoint = AutomationPoint,
   PbPlaybackMode = PlaybackMode, TrackType;
@@ -211,6 +211,84 @@ Request makeSetTempoMapRequest(const(TempoEventState)[] tempoEvents,
     cmd.time_sig_events ~= pe;
   }
   req.project.set(cmd);
+  return req;
+}
+
+Request makeGlobalModifierAddRequest(string name, int modType, float rateHz = 1.0f,
+    bool syncToTempo = false) @safe {
+  import pb.core : GlobalModulator, ModulatorType;
+
+  Request req;
+  ModulationCmd cmd;
+  cmd.action = ModulationCmd.Action.ACTION_ADD_GLOBAL;
+  GlobalModulator gm;
+  gm.name = name;
+  gm.type = cast(ModulatorType)modType;
+  gm.enabled = true;
+  gm.rate_hz = rateHz;
+  gm.sync_to_tempo = syncToTempo;
+  cmd.global_modulator = gm;
+  req.modulation.set(cmd);
+  return req;
+}
+
+Request makeGlobalModifierRemoveRequest(ulong modifierId) @safe {
+  Request req;
+  ModulationCmd cmd;
+  cmd.action = ModulationCmd.Action.ACTION_REMOVE_GLOBAL;
+  cmd.modifier_id = modifierId;
+  req.modulation.set(cmd);
+  return req;
+}
+
+Request makeGlobalModifierConfigureRequest(ulong modifierId, int modType,
+    float rateHz, bool syncToTempo, bool enabled = true, int lfoShape = 0) @safe {
+  import pb.core : GlobalModulator, LfoShape, ModulatorType;
+
+  Request req;
+  ModulationCmd cmd;
+  cmd.action = ModulationCmd.Action.ACTION_CONFIGURE_GLOBAL;
+  cmd.modifier_id = modifierId;
+  GlobalModulator gm;
+  gm.modifier_id = modifierId;
+  gm.type = cast(ModulatorType)modType;
+  gm.enabled = enabled;
+  gm.lfo_shape = cast(LfoShape)lfoShape;
+  gm.rate_hz = rateHz;
+  gm.sync_to_tempo = syncToTempo;
+  cmd.global_modulator = gm;
+  req.modulation.set(cmd);
+  return req;
+}
+
+Request makeGlobalModifierAddDestinationRequest(ulong modifierId, int trackIdx,
+    int pluginIdx,
+    uint paramId, float depth = 0.25f, bool bipolar = true, string paramName = "") @safe {
+  import pb.core : ModulationDestination;
+
+  Request req;
+  ModulationCmd cmd;
+  cmd.action = ModulationCmd.Action.ACTION_ADD_DESTINATION;
+  cmd.modifier_id = modifierId;
+  ModulationDestination dst;
+  dst.track_index = trackIdx;
+  dst.plugin_index = pluginIdx;
+  dst.param_id = paramId;
+  dst.depth = depth;
+  dst.bipolar = bipolar;
+  dst.param_name = paramName;
+  cmd.destination = dst;
+  req.modulation.set(cmd);
+  return req;
+}
+
+Request makeGlobalModifierRemoveDestinationRequest(ulong modifierId, int destIdx) @safe {
+  Request req;
+  ModulationCmd cmd;
+  cmd.action = ModulationCmd.Action.ACTION_REMOVE_DESTINATION;
+  cmd.modifier_id = modifierId;
+  cmd.destination_index = destIdx;
+  req.modulation.set(cmd);
   return req;
 }
 
@@ -1826,5 +1904,39 @@ unittest {
     assert(stemsDec.project.value.path == "/tmp/stems_out");
     assert(!stemsDec.project.value.export_float32);
     assert(stemsDec.project.value.tail_sec > 1.9f);
+  }
+
+  // 15. v2.2 Phase 5: Global Modifiers IPC request builders round-trip
+  {
+    auto rAdd = makeGlobalModifierAddRequest("Global LFO 1", 0, 2.5f, true);
+    Request addGDec;
+    assert(decodeProto(encodeLengthPrefixedRequest(rAdd)[4 .. $], addGDec));
+    assert(addGDec.modulation.hasValue &&
+        addGDec.modulation.value.action == ModulationCmd.Action.ACTION_ADD_GLOBAL);
+    assert(addGDec.modulation.value.global_modulator.name == "Global LFO 1");
+    assert(addGDec.modulation.value.global_modulator.rate_hz > 2.4f &&
+        addGDec.modulation.value.global_modulator.sync_to_tempo);
+
+    auto rCfg = makeGlobalModifierConfigureRequest(11, 2, 4.0f, false, true, 1);
+    Request cfgGDec;
+    assert(decodeProto(encodeLengthPrefixedRequest(rCfg)[4 .. $], cfgGDec));
+    assert(cfgGDec.modulation.hasValue && cfgGDec.modulation.value.action ==
+        ModulationCmd.Action.ACTION_CONFIGURE_GLOBAL);
+    assert(cfgGDec.modulation.value.modifier_id == 11);
+
+    auto rDst = makeGlobalModifierAddDestinationRequest(11, 2, 0, 3, 0.4f, true, "Cutoff");
+    Request dstGDec;
+    assert(decodeProto(encodeLengthPrefixedRequest(rDst)[4 .. $], dstGDec));
+    assert(dstGDec.modulation.hasValue && dstGDec.modulation.value.action ==
+        ModulationCmd.Action.ACTION_ADD_DESTINATION);
+    assert(dstGDec.modulation.value.destination.track_index == 2 &&
+        dstGDec.modulation.value.destination.param_id == 3);
+
+    auto rRem = makeGlobalModifierRemoveRequest(11);
+    Request remGDec;
+    assert(decodeProto(encodeLengthPrefixedRequest(rRem)[4 .. $], remGDec));
+    assert(remGDec.modulation.hasValue && remGDec.modulation.value.action ==
+        ModulationCmd.Action.ACTION_REMOVE_GLOBAL);
+    assert(remGDec.modulation.value.modifier_id == 11);
   }
 }

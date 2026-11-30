@@ -89,6 +89,7 @@ struct TimelineMetrics {
   Rect pickToggleRc;
   Rect[8] toolBtns;
   Rect tempoToggleRc;
+  Rect clipAutoToggleRc;
   Rect zoomOutRc;
   Rect zoomInRc;
 }
@@ -122,6 +123,9 @@ TimelineMetrics computeTimelineMetrics(Rect rc, const(TransportModel)* model) no
   }
   const int tempoBtnX0 = m.toolBtns[7].right + dp(8);
   m.tempoToggleRc = Rect(tempoBtnX0, rc.top + dp(4), tempoBtnX0 + dp(52), m
+      .contentTop - dp(4));
+  const int clipAutoX0 = m.tempoToggleRc.right + dp(4);
+  m.clipAutoToggleRc = Rect(clipAutoX0, rc.top + dp(4), clipAutoX0 + dp(64), m
       .contentTop - dp(4));
   m.zoomOutRc = Rect(rc.right - dp(54), rc.top + dp(4), rc.right - dp(30), m
       .contentTop - dp(4));
@@ -207,6 +211,14 @@ void drawTimelineCanvas(DrawBuf buf, Rect rc, const(TransportModel)* model,
       COLOR_TRANSPARENT, pal, 1.5f, showTempo && pal.retroBevel);
   drawCenteredText(buf, getDawFont(9, fnt, FontWeight.Bold), m.tempoToggleRc,
       "TEMPO"d, showTempo ? pal.bgLcd : pal.fgText);
+
+  // Clip-Bound Automation overlay toggle button
+  const bool showClipAuto = model && model.showClipAutoOverlay;
+  drawThemeCard(buf, m.clipAutoToggleRc, showClipAuto ? pal.accentAmber
+      : pal.bgControl, COLOR_TRANSPARENT, pal, 1.5f, showClipAuto && pal
+        .retroBevel);
+  drawCenteredText(buf, getDawFont(9, fnt, FontWeight.Bold),
+      m.clipAutoToggleRc, "CLIP AUTO"d, showClipAuto ? pal.bgLcd : pal.fgText);
 
   // Unified Zoom -/+ strip on right
   Rect zoomStripRc = Rect(m.zoomOutRc.left, m.zoomOutRc.top, m.zoomInRc.right, m
@@ -877,6 +889,31 @@ private void drawPlaylistClip(DrawBuf buf, Rect arrRc, int topY, int botY,
       }
     }
   }
+
+  // v2.2 Phase 5: Clip-Bound Automation Overlay curves inside clip rectangle
+  if (model && model.showClipAutoOverlay && clip.clipAutoLanes.length > 0 &&
+      cx1 > cx0 + dp(6) && bodyBot > bodyTop + dp(4)) {
+    const int spanW = cx1 - cx0 - dp(4);
+    const int spanH = bodyBot - bodyTop;
+    foreach (li, const ref lane; clip.clipAutoLanes) {
+      if (lane.points.length == 0)
+        continue;
+      const uint curveCol = (li % 2 == 0) ? pal.accentAmber : pal.accentCyan;
+      int prevX = cx0 + dp(2) + cast(int)(lane.points[0].normTime * spanW);
+      int prevY = bodyBot - cast(int)(lane.points[0].value * spanH);
+      foreach (pi, const ref pt; lane.points) {
+        const int px = cx0 + dp(2) + cast(int)(pt.normTime * spanW);
+        const int py = bodyBot - cast(int)(pt.value * spanH);
+        if (pi > 0) {
+          drawThickLine(buf, cast(float)prevX, cast(float)prevY, cast(float)px,
+              cast(float)py, dpf(1.8f), curveCol);
+        }
+        drawFilledCircle(buf, px, py, dp(3), curveCol);
+        prevX = px;
+        prevY = py;
+      }
+    }
+  }
 }
 
 /// Interactive FL Studio 2026 Playlist Widget (Tool Palette, Clip Picker, Drag/Resize/Slice/Seek).
@@ -1034,6 +1071,14 @@ class TimelineCanvasWidget : Widget {
         if (m.tempoToggleRc.isPointInside(event.x, event.y)) {
           model_.showTempoTrack = !model_.showTempoTrack;
           model_.hintText = model_.showTempoTrack ? "Tempo / Meter Track expanded (click to add BPM point, drag to adjust, right-click to toggle ramp)" : "Tempo / Meter Track collapsed";
+          invalidate();
+          return true;
+        }
+        if (m.clipAutoToggleRc.isPointInside(event.x, event.y)) {
+          model_.showClipAutoOverlay = !model_.showClipAutoOverlay;
+          model_.hintText = model_.showClipAutoOverlay ?
+            "Clip-Bound Automation overlay ON"
+            : "Clip-Bound Automation overlay OFF";
           invalidate();
           return true;
         }
@@ -2383,5 +2428,25 @@ unittest {
     tlW.onMouseEvent(new MouseEvent(MouseAction.ButtonDown, MouseButton.Left,
         MouseFlag.LButton, bncX, cast(short)hdrY));
     assert(bouncedTrack == 1, "Expected clicking BNC track header button to dispatch onTrackBounceInPlace");
+
+    // Clip-Bound Automation overlay toggle & offscreen render
+    import gui_d.transport_model : ClipAutoLaneState;
+
+    assert(!tModel.showClipAutoOverlay);
+    tlW.onMouseEvent(new MouseEvent(MouseAction.ButtonDown, MouseButton.Left,
+        MouseFlag.LButton, cast(short)m1.clipAutoToggleRc.middlex,
+        cast(short)m1.clipAutoToggleRc.middley));
+    assert(tModel.showClipAutoOverlay,
+        "Expected CLIP AUTO toolbar button to toggle showClipAutoOverlay");
+    if (tModel.tracks.length > 1 && tModel.tracks[1].clips.length > 0) {
+      tModel.tracks[1].clips[0].clipAutoLanes = [
+        ClipAutoLaneState(0, 5, "Cutoff", -1, [
+          AutomationPoint(0.0, 0.2f), AutomationPoint(0.5, 0.9f),
+          AutomationPoint(1.0, 0.4f),
+        ]),
+      ];
+    }
+    auto caBuf = new ColorDrawBuf(1000, 500);
+    drawTimelineCanvas(caBuf, Rect(0, 0, 1000, 500), &tModel);
   }
 }

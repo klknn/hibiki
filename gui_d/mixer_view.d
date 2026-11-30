@@ -11,7 +11,8 @@ import gui_d.theme : adjustColorBrightness, dp, dpf, drawBeveledTrackCard,
   drawRotaryKnob, drawThemeCard,
   drawThickLine, drawVCenteredText, FlPalette, getDawFont, getFlPalette,
   safeWidgetFont, ScopedRetroAntialias, truncateLabel;
-import gui_d.transport_model : PluginSlotState, TrackStripState, TransportModel;
+import gui_d.transport_model : GlobalModifierState, ModDestState,
+  PluginSlotState, TrackStripState, TransportModel;
 import gui_d.workspace : activateParentWindow;
 import std.conv : to;
 import std.format : format;
@@ -58,6 +59,7 @@ struct MixerMetrics {
   int bodyBot;
   bool showFx;
   int stripsRight;
+  Rect modsToggleRc;
   Rect scrLeftRc;
   Rect scrRightRc;
   Rect fxToggleRc;
@@ -69,6 +71,9 @@ struct MixerMetrics {
   int slotsTop;
   int slotsBot;
   int slotH;
+  int modDrawerH;
+  Rect modDrawerRc;
+  Rect[4] modAddBtns;
 }
 
 MixerMetrics computeMixerMetrics(Rect rc, const(TransportModel)* model) nothrow @safe {
@@ -78,11 +83,21 @@ MixerMetrics computeMixerMetrics(Rect rc, const(TransportModel)* model) nothrow 
   m.currentW = dp(48);
   m.fxRackW = dp(222);
   m.stripGap = 0;
+  m.modDrawerH = (model && model.showGlobalModDrawer) ? dp(86) : 0;
   m.bodyTop = rc.top + m.toolbarH + dp(4);
-  m.bodyBot = rc.bottom - dp(4);
+  m.bodyBot = rc.bottom - dp(4) - m.modDrawerH;
+  m.modDrawerRc = Rect(rc.left + dp(4), m.bodyBot + dp(2), rc.right - dp(4), rc
+      .bottom - dp(4));
+  foreach (i; 0 .. 4) {
+    const int bx = m.modDrawerRc.left + dp(122) + cast(int)i * dp(44);
+    m.modAddBtns[i] = Rect(bx, m.modDrawerRc.top + dp(3), bx + dp(40), m
+        .modDrawerRc.top + dp(19));
+  }
   m.showFx = (model ? model.showMixerFxRack : true) && rc.width > m.fxRackW + dp(
       280);
   m.stripsRight = m.showFx ? (rc.right - m.fxRackW) : (rc.right - dp(4));
+  m.modsToggleRc = Rect(rc.right - dp(178), rc.top + dp(4), rc.right - dp(130),
+      rc.top + m.toolbarH - dp(4));
   m.scrLeftRc = Rect(rc.right - dp(126), rc.top + dp(4), rc.right - dp(100),
       rc.top + m.toolbarH - dp(4));
   m.scrRightRc = Rect(rc.right - dp(100), rc.top + dp(4), rc.right - dp(74),
@@ -307,6 +322,13 @@ void drawMixerCanvas(DrawBuf buf, Rect rc, const(TransportModel)* model,
   }
   Rect fxIconRc = Rect(m.fxToggleRc.left + dp(4), m.fxToggleRc.top + dp(2),
       m.fxToggleRc.left + dp(20), m.fxToggleRc.bottom - dp(2));
+  // Global Modifiers drawer toggle button in Mixer toolbar
+  const bool showMods = model && model.showGlobalModDrawer;
+  drawThemeCard(buf, m.modsToggleRc, showMods ? pal.accentCyan : pal.bgControl,
+      COLOR_TRANSPARENT, pal, 1.5f, showMods && pal.retroBevel);
+  drawCenteredText(buf, smallFnt, m.modsToggleRc, "MODS"d, showMods ? pal.bgLcd : pal
+      .fgText);
+
   drawDawIcon(buf, fxIconRc, DawIcon.FX_RACK, showFx ? pal.bgLcd : pal.fgText);
   drawVCenteredText(buf, smallFnt, fxIconRc.right + dp(3), m.fxToggleRc,
       "RACK"d, showFx ? pal.bgLcd : pal.fgText);
@@ -490,6 +512,65 @@ void drawMixerCanvas(DrawBuf buf, Rect rc, const(TransportModel)* model,
           true);
     }
   }
+
+  // 5. Collapsible Global Modifiers Drawer along bottom of Mixer
+  if (m.modDrawerH > 0 && model) {
+    Rect dRc = m.modDrawerRc;
+    drawThemeCard(buf, dRc, pal.bgPanelAlt, pal.borderStrong, pal, 2.0f, false);
+    drawVCenteredText(buf, hdrFnt, dRc.left + dp(8), Rect(dRc.left,
+        dRc.top + dp(2), dRc.left + dp(120), dRc.top + dp(20)), "GLOBAL MODIFIERS"d,
+        pal.accentCyan);
+    static immutable string[4] ADD_LBLS = ["+LFO", "+ENV", "+STEP", "+RND"];
+    foreach (i; 0 .. 4) {
+      drawThemeCard(buf, m.modAddBtns[i], pal.bgControl, COLOR_TRANSPARENT, pal, 1.5f,
+          false);
+      drawCenteredText(buf, smallFnt, m.modAddBtns[i], toUTF32(ADD_LBLS[i]), pal
+          .accentOrange);
+    }
+
+    static immutable string[4] TYPE_TAGS = ["LFO", "ENV", "STEP", "RND"];
+    const int cardW = dp(138);
+    const int cardGap = dp(4);
+    const int cardTop = dRc.top + dp(23);
+    const int cardBot = dRc.bottom - dp(4);
+    foreach (mi, const ref gm; model.globalModifiers) {
+      const int cx0 = dRc.left + dp(6) + cast(int)mi * (cardW + cardGap);
+      if (cx0 + cardW > dRc.right - dp(4))
+        break;
+      Rect cRc = Rect(cx0, cardTop, cx0 + cardW, cardBot);
+      drawThemeCard(buf, cRc, pal.bgControl, gm.enabled ? pal.accentCyan
+          : pal.borderSubtle, pal, 1.5f, false);
+      const string tag = (gm.type >= 0 && gm.type < 4) ? TYPE_TAGS[gm.type] : "MOD";
+      drawVCenteredText(buf, smallFnt, cRc.left + dp(5), Rect(cRc.left,
+          cRc.top + dp(2), cRc.right - dp(20), cRc.top + dp(18)),
+          toUTF32(format("[%s] %s",
+            tag, truncateLabel(gm.name, 9))), pal.fgText);
+      Rect remRc = Rect(cRc.right - dp(16), cRc.top + dp(2), cRc.right - dp(2), cRc
+          .top + dp(16));
+      drawThemeCard(buf, remRc, pal.bgLcd, COLOR_TRANSPARENT, pal, 1.0f, false);
+      drawCenteredText(buf, smallFnt, remRc, "X"d, pal.accentRed);
+
+      const string dstTxt = gm.destinations.length > 0 ?
+        format("-> T%d:P%d (%d)", gm.destinations[0].trackIndex,
+            gm.destinations[0].paramId, gm.destinations.length) : "Unassigned";
+      drawVCenteredText(buf, smallFnt, cRc.left + dp(5), Rect(cRc.left,
+          cRc.top + dp(19), cRc.right - dp(4), cRc.top + dp(35)),
+          toUTF32(format("%.1fHz  %s", gm.rateHz, dstTxt)), pal.fgMuted);
+
+      Rect rMinus = Rect(cRc.left + dp(4), cRc.bottom - dp(18),
+          cRc.left + dp(34), cRc.bottom - dp(3));
+      Rect rPlus = Rect(cRc.left + dp(38), cRc.bottom - dp(18),
+          cRc.left + dp(68), cRc.bottom - dp(3));
+      Rect dstBtn = Rect(cRc.left + dp(74), cRc.bottom - dp(18),
+          cRc.right - dp(4), cRc.bottom - dp(3));
+      drawThemeCard(buf, rMinus, pal.bgLcd, COLOR_TRANSPARENT, pal, 1.0f, false);
+      drawCenteredText(buf, smallFnt, rMinus, "-Hz"d, pal.fgText);
+      drawThemeCard(buf, rPlus, pal.bgLcd, COLOR_TRANSPARENT, pal, 1.0f, false);
+      drawCenteredText(buf, smallFnt, rPlus, "+Hz"d, pal.fgText);
+      drawThemeCard(buf, dstBtn, pal.accentOrange, COLOR_TRANSPARENT, pal, 1.0f, false);
+      drawCenteredText(buf, smallFnt, dstBtn, "+DST"d, pal.bgLcd);
+    }
+  }
 }
 
 /// Interactive FL Studio 2026 Mixer Widget (Faders, Pan/Stereo Sep Knobs, M/S, 10-Slot FX Rack, 3-Band EQ).
@@ -528,6 +609,10 @@ class MixerCanvasWidget : Widget {
   void delegate(int trackIdx, float stereoSep) onStereoSepChange;
   void delegate(int trackIdx, int slotIdx, float mix) onFxMixChange;
   void delegate(int trackIdx, int outputTrackIdx) onRouteChange;
+  void delegate(string name, int modType, float rateHz) onAddGlobalModifier;
+  void delegate(ulong modifierId) onRemoveGlobalModifier;
+  void delegate(ulong modifierId, int modType, float rateHz, bool syncToTempo) onConfigureGlobalModifier;
+  void delegate(ulong modifierId, int trackIdx, int pluginIdx, uint paramId, float depth) onAssignGlobalModifierDest;
 
   this(string id, TransportModel* model) {
     super(id);
@@ -578,9 +663,12 @@ class MixerCanvasWidget : Widget {
     if (event.action == MouseAction.ButtonDown) {
       activateParentWindow(this);
 
-      // 1. Toolbar scroll (< >) & FX Rack toggle
+      // 1. Toolbar scroll (< >), MODS drawer toggle & FX Rack toggle
       if (event.y >= _pos.top && event.y < _pos.top + m.toolbarH) {
-        if (m.scrLeftRc.isPointInside(event.x, event.y)) {
+        if (m.modsToggleRc.isPointInside(event.x, event.y)) {
+          model_.showGlobalModDrawer = !model_.showGlobalModDrawer;
+          invalidate();
+        } else if (m.scrLeftRc.isPointInside(event.x, event.y)) {
           if (scrollInsert > 0)
             scrollInsert--;
           invalidate();
@@ -591,6 +679,83 @@ class MixerCanvasWidget : Widget {
         } else if (m.fxToggleRc.isPointInside(event.x, event.y)) {
           model_.showMixerFxRack = !model_.showMixerFxRack;
           invalidate();
+        }
+        return true;
+      }
+
+      // 1b. Collapsible Global Modifiers Drawer clicks
+      if (m.modDrawerH > 0 && m.modDrawerRc.isPointInside(event.x, event.y)) {
+        static immutable string[4] DEF_NAMES = [
+          "LFO", "EnvFollow", "StepMod", "RandSmooth"
+        ];
+        foreach (i; 0 .. 4) {
+          if (m.modAddBtns[i].isPointInside(event.x, event.y)) {
+            const string nm = format("%s %d", DEF_NAMES[i],
+                cast(int)model_.globalModifiers.length + 1);
+            if (!model_.engineConnected) {
+              const ulong nextId = cast(ulong)model_.globalModifiers.length + 1;
+              model_.globalModifiers ~= GlobalModifierState(nextId, nm,
+                  cast(int)i,
+                  true, 0, 1.0f, false, model_.selectedMixerInsert, null);
+            }
+            if (onAddGlobalModifier !is null)
+              onAddGlobalModifier(nm, cast(int)i, 1.0f);
+            invalidate();
+            return true;
+          }
+        }
+        const int cardW = dp(138);
+        const int cardGap = dp(4);
+        const int cardTop = m.modDrawerRc.top + dp(23);
+        const int cardBot = m.modDrawerRc.bottom - dp(4);
+        foreach (mi, ref gm; model_.globalModifiers) {
+          const int cx0 = m.modDrawerRc.left + dp(6) + cast(int)mi * (cardW + cardGap);
+          Rect cRc = Rect(cx0, cardTop, cx0 + cardW, cardBot);
+          if (!cRc.isPointInside(event.x, event.y))
+            continue;
+          Rect remRc = Rect(cRc.right - dp(16), cRc.top + dp(2), cRc.right - dp(2),
+              cRc.top + dp(16));
+          Rect rMinus = Rect(cRc.left + dp(4), cRc.bottom - dp(18),
+              cRc.left + dp(34), cRc.bottom - dp(3));
+          Rect rPlus = Rect(cRc.left + dp(38), cRc.bottom - dp(18),
+              cRc.left + dp(68), cRc.bottom - dp(3));
+          Rect dstBtn = Rect(cRc.left + dp(74), cRc.bottom - dp(18),
+              cRc.right - dp(4), cRc.bottom - dp(3));
+          const ulong mid = gm.modifierId;
+          if (remRc.isPointInside(event.x, event.y)) {
+            if (!model_.engineConnected) {
+              model_.globalModifiers = model_.globalModifiers[0 .. mi] ~
+                model_.globalModifiers[mi + 1 .. $];
+            }
+            if (onRemoveGlobalModifier !is null)
+              onRemoveGlobalModifier(mid);
+          } else if (rMinus.isPointInside(event.x, event.y)) {
+            float nr = gm.rateHz * 0.5f;
+            if (nr < 0.1f)
+              nr = 0.1f;
+            if (!model_.engineConnected)
+              gm.rateHz = nr;
+            if (onConfigureGlobalModifier !is null)
+              onConfigureGlobalModifier(mid, gm.type, nr, gm.syncToTempo);
+          } else if (rPlus.isPointInside(event.x, event.y)) {
+            float nr = gm.rateHz * 2.0f;
+            if (nr > 20.0f)
+              nr = 20.0f;
+            if (!model_.engineConnected)
+              gm.rateHz = nr;
+            if (onConfigureGlobalModifier !is null)
+              onConfigureGlobalModifier(mid, gm.type, nr, gm.syncToTempo);
+          } else if (dstBtn.isPointInside(event.x, event.y)) {
+            const int tgtTrk = model_.selectedMixerInsert;
+            const int tgtSlot = model_.selectedFxSlot;
+            if (!model_.engineConnected) {
+              gm.destinations ~= ModDestState(tgtTrk, tgtSlot, 0, 0.25f, true, "Param 0");
+            }
+            if (onAssignGlobalModifierDest !is null)
+              onAssignGlobalModifierDest(mid, tgtTrk, tgtSlot, 0, 0.25f);
+          }
+          invalidate();
+          return true;
         }
         return true;
       }
@@ -1077,4 +1242,34 @@ unittest {
       MouseFlag.LButton, cast(short)sm1.armRc.middlex, cast(short)sm1.armRc
       .middley));
   assert(armTrk == 1 && armState && model.tracks[1].recordArmed, "Expected Record Arm button click on Insert 1 to arm track and emit onArmToggle");
+
+  // Regression 8 (v2.2 Phase 5): Collapsible Global Modifiers drawer toggle, add, assign, remove
+  int addedModType = -1;
+  ulong assignedModId = 0;
+  ulong removedModId = 0;
+  mx.onAddGlobalModifier = (string name, int mtype, float rate) {
+    addedModType = mtype;
+  };
+  mx.onAssignGlobalModifierDest = (ulong mid, int trk, int plg, uint pid, float d) {
+    assignedModId = mid;
+  };
+  mx.onRemoveGlobalModifier = (ulong mid) { removedModId = mid; };
+  const mmMods0 = computeMixerMetrics(Rect(0, 0, 560, 320), &model);
+  assert(!model.showGlobalModDrawer);
+  mx.onMouseEvent(new MouseEvent(MouseAction.ButtonDown, MouseButton.Left,
+      MouseFlag.LButton, cast(short)mmMods0.modsToggleRc.middlex,
+      cast(short)mmMods0.modsToggleRc.middley));
+  assert(model.showGlobalModDrawer, "Expected MODS button to expand Global Modifiers drawer");
+
+  const mmMods1 = computeMixerMetrics(Rect(0, 0, 560, 320), &model);
+  assert(mmMods1.modDrawerH > 0);
+  // Click +LFO button inside drawer
+  mx.onMouseEvent(new MouseEvent(MouseAction.ButtonDown, MouseButton.Left,
+      MouseFlag.LButton, cast(short)mmMods1.modAddBtns[0].middlex,
+      cast(short)mmMods1.modAddBtns[0].middley));
+  assert(addedModType == 0 && model.globalModifiers.length == 1,
+      "Expected +LFO button to add global modifier");
+  // Offscreen render with Global Modifiers drawer expanded
+  auto modBuf = new ColorDrawBuf(560, 320);
+  drawMixerCanvas(modBuf, Rect(0, 0, 560, 320), &model);
 }

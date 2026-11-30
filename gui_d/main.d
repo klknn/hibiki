@@ -1857,6 +1857,26 @@ extern (C) int UIAppMain(string[] args) {
     client.sendRequest(makeSetOutputRoutingRequest(trackIdx, outputTrackIdx));
     refreshUi();
   };
+  mixerCanvas.onAddGlobalModifier = (string name, int modType, float rateHz) {
+    client.sendRequest(makeGlobalModifierAddRequest(name, modType, rateHz));
+    refreshUi();
+  };
+  mixerCanvas.onRemoveGlobalModifier = (ulong modifierId) {
+    client.sendRequest(makeGlobalModifierRemoveRequest(modifierId));
+    refreshUi();
+  };
+  mixerCanvas.onConfigureGlobalModifier = (ulong modifierId, int modType,
+      float rateHz, bool syncToTempo) {
+    client.sendRequest(makeGlobalModifierConfigureRequest(modifierId, modType,
+        rateHz, syncToTempo));
+    refreshUi();
+  };
+  mixerCanvas.onAssignGlobalModifierDest = (ulong modifierId, int trackIdx,
+      int pluginIdx, uint paramId, float depth) {
+    client.sendRequest(makeGlobalModifierAddDestinationRequest(modifierId,
+        trackIdx, pluginIdx, paramId, depth));
+    refreshUi();
+  };
 
   // Plugin Wrapper Callbacks
   pluginWrapper.onSetParam = (int trackIdx, int plugIdx, uint paramId, float value) {

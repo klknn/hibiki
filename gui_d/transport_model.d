@@ -107,6 +107,38 @@ struct WarpMarkerState {
   double beatPos = 0.0;
 }
 
+/// Clip-bound automation lane attached directly to a `TimelineClipState`.
+struct ClipAutoLaneState {
+  int pluginIndex = 0;
+  uint paramId = 0;
+  string paramName;
+  int targetTrackIndex = -1;
+  AutomationPoint[] points;
+}
+
+/// Cross-track modulation destination for a DAW-wide `GlobalModifierState`.
+struct ModDestState {
+  int trackIndex = 0;
+  int pluginIndex = 0;
+  uint paramId = 0;
+  float depth = 0.25f;
+  bool bipolar = true;
+  string paramName;
+}
+
+/// DAW-wide Global Modifier (`LFO`, `EnvelopeFollower`, `StepModulator`, `RandomSmooth`).
+struct GlobalModifierState {
+  ulong modifierId = 0;
+  string name = "LFO 1";
+  int type = 0; // 0=LFO, 1=EnvelopeFollower, 2=StepModulator, 3=RandomSmooth
+  bool enabled = true;
+  int lfoShape = 0;
+  float rateHz = 1.0f;
+  bool syncToTempo = false;
+  int sourceTrackIndex = 0;
+  ModDestState[] destinations;
+}
+
 /// Timeline / Playlist clip state for a track.
 struct TimelineClipState {
   ulong clipId = 0;
@@ -131,6 +163,7 @@ struct TimelineClipState {
   double originalBpm = 0.0;
   float pitchSemitones = 0.0f;
   WarpMarkerState[] warpMarkers;
+  ClipAutoLaneState[] clipAutoLanes;
 }
 
 /// Plugin parameter metadata & current normalized value.
@@ -462,6 +495,11 @@ struct TransportModel {
   TempoEventState[] tempoEvents;
   TimeSigEventState[] timeSigEvents;
   bool showTempoTrack = false;
+
+  // v2.2 Phase 5: Global Modifiers & Clip-Bound Automation Overlay
+  GlobalModifierState[] globalModifiers;
+  bool showGlobalModDrawer = false;
+  bool showClipAutoOverlay = false;
 
   static ulong deviceTelemetryKey(int trackIdx, int pluginIdx) pure nothrow @safe {
     return (cast(ulong)cast(uint)trackIdx << 32) | cast(ulong)cast(uint)pluginIdx;
@@ -1379,6 +1417,32 @@ struct TransportModel {
         c.warpMarkers[wi] = WarpMarkerState(wm.sample_pos, wm.beat_pos);
       }
     }
+    if (tc.clip_automation_lanes.length > 0) {
+      const double durB = tc.duration_beats > 0.0f ? cast(double)tc
+        .duration_beats : 4.0;
+      c.clipAutoLanes.length = tc.clip_automation_lanes.length;
+      foreach (li, const ref cal; tc.clip_automation_lanes) {
+        ClipAutoLaneState lane;
+        lane.pluginIndex = cast(int)cal.plugin_index;
+        lane.paramId = cal.param_id;
+        lane.paramName = cal.param_name.idup;
+        lane.targetTrackIndex = cal.target_track_index;
+        foreach (const ref pt; cal.points) {
+          double nt = durB > 0.0 ? (cast(double)pt.time_beats / durB) : 0.0;
+          if (nt < 0.0)
+            nt = 0.0;
+          else if (nt > 1.0)
+            nt = 1.0;
+          float v = pt.value;
+          if (v < 0.0f)
+            v = 0.0f;
+          else if (v > 1.0f)
+            v = 1.0f;
+          lane.points ~= AutomationPoint(nt, v);
+        }
+        c.clipAutoLanes[li] = lane;
+      }
+    }
     if (isPat) {
       c.kind = PlaylistClipKind.PATTERN;
       if (patIdx >= 0 && patIdx < cast(int)patterns.length) {
@@ -1841,6 +1905,24 @@ struct TransportModel {
       }
     } else if (timeSigEvents.length == 0) {
       timeSigEvents = [TimeSigEventState(0.0, 4, 4)];
+    }
+
+    globalModifiers.length = 0;
+    foreach (const ref gm; proj.global_modulators) {
+      GlobalModifierState st;
+      st.modifierId = gm.modifier_id;
+      st.name = gm.name.length > 0 ? gm.name.idup : "Modifier";
+      st.type = cast(int)gm.type;
+      st.enabled = gm.enabled;
+      st.lfoShape = cast(int)gm.lfo_shape;
+      st.rateHz = gm.rate_hz > 0.0f ? gm.rate_hz : 1.0f;
+      st.syncToTempo = gm.sync_to_tempo;
+      st.sourceTrackIndex = gm.source_track_index;
+      foreach (const ref dst; gm.destinations) {
+        st.destinations ~= ModDestState(dst.track_index, dst.plugin_index,
+            dst.param_id, dst.depth, dst.bipolar, dst.param_name.idup);
+      }
+      globalModifiers ~= st;
     }
   }
 
@@ -3544,5 +3626,69 @@ unittest {
     assert(tmModel.tempoEvents[1].beat > 7.9 && tmModel.tempoEvents[1].bpm > 159.9);
     assert(tmModel.timeSigEvents.length == 2);
     assert(tmModel.timeSigEvents[1].num == 3 && tmModel.timeSigEvents[1].denom == 4);
+  }
+
+  // v2.2 Phase 5: Global Modifiers & Clip-Bound Automation Lane sync from StateSync
+  {
+    import pb.core : PbAutoPt = AutomationPoint,
+      PbClipAutoLane = ClipAutomationLane, PbGlobalMod = GlobalModulator,
+      PbModDest = ModulationDestination, PbModType = ModulatorType;
+
+    TransportModel gmModel;
+    gmModel.initDefaultTemplate();
+    PbProject snap;
+    snap.state_revision = 8;
+    PbGlobalMod gm;
+    gm.modifier_id = 42;
+    gm.name = "Macro LFO";
+    gm.type = PbModType.MOD_TYPE_LFO;
+    gm.enabled = true;
+    gm.rate_hz = 2.0f;
+    PbModDest dst;
+    dst.track_index = 2;
+    dst.plugin_index = 0;
+    dst.param_id = 5;
+    dst.depth = 0.35f;
+    dst.bipolar = true;
+    dst.param_name = "Cutoff";
+    gm.destinations = [dst];
+    snap.global_modulators = [gm];
+
+    PbTrack t1;
+    t1.track_index = 1;
+    t1.name = "Lead";
+    PbTimelineClip tc;
+    tc.clip_index = 0;
+    tc.duration_beats = 4.0f;
+    PbClipAutoLane cal;
+    cal.plugin_index = 0;
+    cal.param_id = 5;
+    cal.param_name = "Cutoff";
+    cal.target_track_index = -1;
+    PbAutoPt ap0, ap1;
+    ap0.time_beats = 0.0f;
+    ap0.value = 0.2f;
+    ap1.time_beats = 4.0f;
+    ap1.value = 0.9f;
+    cal.points = [ap0, ap1];
+    tc.clip_automation_lanes = [cal];
+    t1.timeline_clips = [tc];
+    snap.tracks = [t1];
+
+    StateSync gmSs;
+    gmSs.revision = 8;
+    gmSs.is_full_snapshot = true;
+    gmSs.full_snapshot.set(snap);
+    Notification gmN;
+    gmN.state_sync.set(gmSs);
+    gmModel.applyNotification(gmN);
+
+    assert(gmModel.globalModifiers.length == 1);
+    assert(gmModel.globalModifiers[0].modifierId == 42 &&
+        gmModel.globalModifiers[0].destinations.length == 1);
+    assert(gmModel.globalModifiers[0].destinations[0].paramName == "Cutoff");
+    assert(gmModel.tracks.length > 0 && gmModel.tracks[0].clips.length == 1);
+    assert(gmModel.tracks[0].clips[0].clipAutoLanes.length == 1);
+    assert(gmModel.tracks[0].clips[0].clipAutoLanes[0].points.length == 2);
   }
 }

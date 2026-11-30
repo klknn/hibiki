@@ -52,6 +52,9 @@ enum BuiltinDeviceKind {
   SPECTRA,
   CHROMA,
   CHRONOCUT,
+  AETHERVERB,
+  KASSET,
+  DRIFTSHIFT,
 }
 
 /// Maps a plugin URI/name to its custom builtin device UI variant (`GENERIC` if none).
@@ -123,6 +126,12 @@ BuiltinDeviceKind resolveBuiltinDeviceKind(const(PluginSlotState)* plug) pure no
     return BuiltinDeviceKind.CHROMA;
   if (u == "builtin://chronocut")
     return BuiltinDeviceKind.CHRONOCUT;
+  if (u == "builtin://aetherverb")
+    return BuiltinDeviceKind.AETHERVERB;
+  if (u == "builtin://kasset")
+    return BuiltinDeviceKind.KASSET;
+  if (u == "builtin://driftshift")
+    return BuiltinDeviceKind.DRIFTSHIFT;
   return BuiltinDeviceKind.GENERIC;
 }
 
@@ -198,6 +207,12 @@ DevicePreferredSize preferredDeviceBodySize(BuiltinDeviceKind kind) pure nothrow
     return DevicePreferredSize(360, 225);
   case BuiltinDeviceKind.CHRONOCUT:
     return DevicePreferredSize(560, 320);
+  case BuiltinDeviceKind.AETHERVERB:
+    return DevicePreferredSize(520, 290);
+  case BuiltinDeviceKind.KASSET:
+    return DevicePreferredSize(540, 300);
+  case BuiltinDeviceKind.DRIFTSHIFT:
+    return DevicePreferredSize(440, 260);
   case BuiltinDeviceKind.GENERIC:
     return DevicePreferredSize(420, 240);
   }
@@ -2096,6 +2111,232 @@ DeviceLayout buildBuiltinDeviceLayout(Rect bodyRc, const(PluginSlotState)* plug,
       ], [pal.accentCyan, pal.accentOrange, pal.accentPurple, pal.accentGreen], pal);
       break;
     }
+  case BuiltinDeviceKind.AETHERVERB: {
+      static immutable string[4] AV_MODES = [
+        "Serial", "Parallel", "Algo", "Conv"
+      ];
+      static immutable string[8] PD_DIVS = [
+        "1/64", "1/32", "1/32D", "1/16", "1/16D", "1/8", "1/8D", "1/4"
+      ];
+      const int topH = dp(20);
+      const int botH = dp(116);
+      const int auxW = dp(82);
+
+      // Top bar: Routing mode selector (left) + Freeze / Shimmer ±12st / PD Sync toggles (right)
+      Rect topBar = Rect(inner.left, inner.top, inner.right, inner.top + topH);
+      const int modeAreaW = dp(216);
+      const int curMode = cast(int)(readPlugParam(plug, 0, 0.0f) * 3.0f + 0.5f);
+      const int mw = modeAreaW / 4;
+      foreach (mi; 0 .. 4) {
+        const int mx = topBar.left + mi * mw;
+        dl.pills ~= DevicePillSpec(Rect(mx + dp(1), topBar.top, mx + mw - dp(1),
+            topBar.bottom), AV_MODES[mi], curMode == mi, pal.accentPurple, 0,
+            0u, cast(float)mi / 3.0f, mi, true);
+      }
+
+      const bool freezeOn = readPlugParam(plug, 6, 0.0f) >= 0.5f;
+      const bool shimUp = readPlugParam(plug, 5, 1.0f) >= 0.5f;
+      const bool pdSync = readPlugParam(plug, 8, 0.0f) >= 0.5f;
+      const int rRight = topBar.right;
+      dl.pills ~= DevicePillSpec(Rect(rRight - dp(188), topBar.top,
+          rRight - dp(128), topBar.bottom), "Freeze", freezeOn, pal.accentCyan,
+          1, 6u, freezeOn ? 0.0f : 1.0f, 0, true);
+      dl.pills ~= DevicePillSpec(Rect(rRight - dp(124), topBar.top,
+          rRight - dp(64), topBar.bottom), shimUp ? "+12 st" : "-12 st", shimUp,
+          pal.accentOrange, 1, 5u, shimUp ? 0.0f : 1.0f, 1, true);
+      dl.pills ~= DevicePillSpec(Rect(rRight - dp(60), topBar.top, rRight,
+          topBar.bottom), "PD Sync", pdSync, pal.accentGreen, 1, 8u, pdSync ? 0.0f : 1.0f,
+          2, true);
+
+      // Middle: Reverb decay/shimmer canvas (left) + IR/FDN blend vertical fader & ducking card (right)
+      Rect midRc = Rect(inner.left, topBar.bottom + dp(5), inner.right, inner
+          .bottom - botH - dp(5));
+      dl.canvasRc = Rect(midRc.left, midRc.top, midRc.right - auxW - dp(6), midRc
+          .bottom);
+      dl.auxRc = Rect(dl.canvasRc.right + dp(6), midRc.top, midRc.right, midRc
+          .bottom);
+
+      Rect blendFaderRc = Rect(dl.auxRc.left + dp(10), dl.auxRc.top + dp(18),
+          dl.auxRc.left + dp(32), dl.auxRc.bottom - dp(16));
+      dl.sliders ~= DeviceSliderSpec(blendFaderRc, 1u, "IR/FDN", 0.5f, pal
+          .accentPurple);
+
+      // Bottom: 2 rows of knobs (Row 1: Decay, Damping, Shimmer, Mod; Row 2: Pre-Delay, Ducking, Mix)
+      dl.footerRc = Rect(inner.left, midRc.bottom + dp(5), inner.right, inner
+          .bottom);
+      const int rowH = dl.footerRc.height / 2;
+      Rect row1 = Rect(dl.footerRc.left, dl.footerRc.top, dl.footerRc.right,
+          dl.footerRc.top + rowH);
+      Rect row2 = Rect(dl.footerRc.left, dl.footerRc.top + rowH,
+          dl.footerRc.right, dl.footerRc.bottom);
+
+      const float dec = readPlugParam(plug, 2, 0.7f);
+      const float dmp = readPlugParam(plug, 3, 0.3f);
+      const float shm = readPlugParam(plug, 4, 0.0f);
+      const float mod = readPlugParam(plug, 9, 0.25f);
+      const float pd = readPlugParam(plug, 7, 0.05f);
+      const float dck = readPlugParam(plug, 10, 0.0f);
+      const float mix = readPlugParam(plug, 11, 0.4f);
+
+      int pdIdx = cast(int)(pd * 7.0f + 0.5f);
+      if (pdIdx < 0)
+        pdIdx = 0;
+      if (pdIdx > 7)
+        pdIdx = 7;
+      const string pdStr = pdSync ? PD_DIVS[pdIdx] : format("%.0fms", pd * 250.0f);
+
+      appendKnobRow(dl.knobs, row1, plug, [2u, 3u, 4u, 9u], [
+        "Decay", "Damping", "Shimmer", "Mod"
+      ], [0.7f, 0.3f, 0.0f, 0.25f], [
+        formatPercent(dec), formatPercent(dmp), formatPercent(shm),
+        formatPercent(mod)
+      ], [pal.accentPurple, pal.accentCyan, pal.accentOrange, pal.accentGreen], pal);
+      appendKnobRow(dl.knobs, row2, plug, [7u, 10u, 11u], [
+        "Pre-Dly", "Ducking", "Mix"
+      ], [0.05f, 0.0f, 0.4f], [pdStr, formatPercent(dck), formatPercent(mix)],
+        [pal.accentCyan, pal.accentOrange, pal.accentGreen], pal);
+      break;
+    }
+  case BuiltinDeviceKind.KASSET: {
+      static immutable string[3] KS_MODES = ["Dual", "Ping-Pong", "M-S"];
+      static immutable string[16] KS_DIVS = [
+        "1/32T", "1/32", "1/16T", "1/32D", "1/16", "1/8T", "1/16D", "1/8",
+        "1/4T", "1/8D", "1/4", "1/2T", "1/4D", "1/2", "3/4", "1 Bar"
+      ];
+      const int topH = dp(20);
+      const int botH = dp(116);
+
+      // Top bar: Routing selector (Dual / Ping-Pong / M-S) + Tempo Sync toggle
+      Rect topBar = Rect(inner.left, inner.top, inner.right, inner.top + topH);
+      const int curMode = cast(int)(readPlugParam(plug, 0, 0.0f) * 2.0f + 0.5f);
+      const int modeAreaW = dp(216);
+      const int mw = modeAreaW / 3;
+      foreach (mi; 0 .. 3) {
+        const int mx = topBar.left + mi * mw;
+        dl.pills ~= DevicePillSpec(Rect(mx + dp(1), topBar.top, mx + mw - dp(1),
+            topBar.bottom), KS_MODES[mi], curMode == mi, pal.accentOrange, 0,
+            0u, cast(float)mi / 2.0f, mi, true);
+      }
+      const bool syncOn = readPlugParam(plug, 1, 1.0f) >= 0.5f;
+      dl.pills ~= DevicePillSpec(Rect(topBar.right - dp(72), topBar.top,
+          topBar.right, topBar.bottom), "Sync", syncOn, pal.accentGreen, 1, 1u,
+          syncOn ? 0.0f : 1.0f, 0, true);
+
+      // Middle: Tape deck aesthetic window
+      dl.canvasRc = Rect(inner.left, topBar.bottom + dp(5), inner.right,
+          inner.bottom - botH - dp(5));
+
+      // Bottom: 2 rows of 6 knobs
+      dl.footerRc = Rect(inner.left, dl.canvasRc.bottom + dp(5), inner.right, inner
+          .bottom);
+      const int rowH = dl.footerRc.height / 2;
+      Rect row1 = Rect(dl.footerRc.left, dl.footerRc.top, dl.footerRc.right,
+          dl.footerRc.top + rowH);
+      Rect row2 = Rect(dl.footerRc.left, dl.footerRc.top + rowH,
+          dl.footerRc.right, dl.footerRc.bottom);
+
+      const float tL = readPlugParam(plug, 2, 10.0f / 15.0f);
+      const float tR = readPlugParam(plug, 3, 10.0f / 15.0f);
+      const float fb = readPlugParam(plug, 4, 0.45f);
+      const float sat = readPlugParam(plug, 5, 0.3f);
+      const float wow = readPlugParam(plug, 6, 0.2f);
+      const float flt = readPlugParam(plug, 7, 0.15f);
+      const float dif = readPlugParam(plug, 8, 0.2f);
+      const float hp = readPlugParam(plug, 9, 0.15f);
+      const float lp = readPlugParam(plug, 10, 0.75f);
+      const float res = readPlugParam(plug, 11, 0.1f);
+      const float dck = readPlugParam(plug, 12, 0.0f);
+      const float mix = readPlugParam(plug, 13, 0.35f);
+
+      int idxL = cast(int)(tL * 15.0f + 0.5f);
+      int idxR = cast(int)(tR * 15.0f + 0.5f);
+      if (idxL < 0)
+        idxL = 0;
+      if (idxL > 15)
+        idxL = 15;
+      if (idxR < 0)
+        idxR = 0;
+      if (idxR > 15)
+        idxR = 15;
+      const string strL = syncOn ? KS_DIVS[idxL] : format("%.0fms", powf(2000.0f, tL));
+      const string strR = syncOn ? KS_DIVS[idxR] : format("%.0fms", powf(2000.0f, tR));
+
+      appendKnobRow(dl.knobs, row1, plug, [2u, 3u, 4u, 5u, 6u, 7u], [
+        "Time L", "Time R", "Feedbk", "Tape Sat", "Wow", "Flutter"
+      ], [10.0f / 15.0f, 10.0f / 15.0f, 0.45f, 0.3f, 0.2f, 0.15f], [
+        strL, strR, formatPercent(fb * 0.95f), formatPercent(sat),
+        formatPercent(wow), formatPercent(flt)
+      ], [
+        pal.accentOrange, pal.accentOrange, pal.accentRed, pal.accentOrange,
+        pal.accentCyan, pal.accentCyan
+      ], pal);
+      appendKnobRow(dl.knobs, row2, plug, [8u, 9u, 10u, 11u, 12u, 13u],
+          ["Diffuse", "HP Freq", "LP Freq", "Reso", "Ducking", "Mix"], [
+            0.2f, 0.15f, 0.75f, 0.1f, 0.0f, 0.35f
+      ], [
+            formatPercent(dif), formatFreq(20.0f * powf(100.0f, hp)),
+            formatFreq(1000.0f * powf(20.0f, lp)), formatPercent(res),
+            formatPercent(dck), formatPercent(mix)
+      ], [
+            pal.accentPurple, pal.accentCyan, pal.accentCyan, pal.accentOrange,
+            pal.accentOrange, pal.accentGreen
+      ], pal);
+      break;
+    }
+  case BuiltinDeviceKind.DRIFTSHIFT: {
+      static immutable string[3] DS_MODES = ["Pitch", "Freq", "Ring"];
+      const int topH = dp(20);
+      const int botH = dp(66);
+
+      // Top bar: Mode tabs (Pitch / Freq / Ring) + MIDI Track toggle
+      Rect topBar = Rect(inner.left, inner.top, inner.right, inner.top + topH);
+      const int curMode = cast(int)(readPlugParam(plug, 0, 0.0f) * 2.0f + 0.5f);
+      const int modeAreaW = dp(210);
+      const int mw = modeAreaW / 3;
+      foreach (mi; 0 .. 3) {
+        const int mx = topBar.left + mi * mw;
+        dl.pills ~= DevicePillSpec(Rect(mx + dp(1), topBar.top, mx + mw - dp(1),
+            topBar.bottom), DS_MODES[mi], curMode == mi, pal.accentCyan, 0, 0u,
+            cast(float)mi / 2.0f, mi, true);
+      }
+      const bool midiTrk = readPlugParam(plug, 5, 0.0f) >= 0.5f;
+      dl.pills ~= DevicePillSpec(Rect(topBar.right - dp(86), topBar.top,
+          topBar.right, topBar.bottom), "MIDI Track", midiTrk,
+          pal.accentOrange, 1, 5u, midiTrk ? 0.0f : 1.0f, 0, true);
+
+      // Middle: Large Semitone / Hz LCD readout canvas
+      dl.canvasRc = Rect(inner.left, topBar.bottom + dp(5), inner.right,
+          inner.bottom - botH - dp(5));
+
+      // Bottom: 6 knobs (Semitones, Fine, Formant, Freq Hz, Feedback, Mix)
+      dl.footerRc = Rect(inner.left, dl.canvasRc.bottom + dp(5), inner.right, inner
+          .bottom);
+      const float stN = readPlugParam(plug, 1, 0.5f);
+      const float fnN = readPlugParam(plug, 2, 0.5f);
+      const float fmN = readPlugParam(plug, 3, 0.0f);
+      const float fqN = readPlugParam(plug, 4, 0.5f);
+      const float fbN = readPlugParam(plug, 6, 0.0f);
+      const float mxN = readPlugParam(plug, 7, 1.0f);
+
+      const float stVal = (stN - 0.5f) * 48.0f;
+      const float ctVal = (fnN - 0.5f) * 200.0f;
+      const float fqVal = (curMode == 2) ? (fqN * 2000.0f) : ((fqN - 0.5f) * 2000.0f);
+      const string fqStr = (curMode == 2) ? format("%.0fHz", fqVal) : format("%+.0fHz",
+          fqVal);
+
+      appendKnobRow(dl.knobs, dl.footerRc, plug, [1u, 2u, 3u, 4u, 6u, 7u],
+          ["Semi", "Fine", "Formant", "Freq Hz", "Feedbk", "Mix"], [
+            0.5f, 0.5f, 0.0f, 0.5f, 0.0f, 1.0f
+      ], [
+            format("%+.1fst", stVal), format("%+.0fct", ctVal),
+            formatPercent(fmN),
+            fqStr, formatPercent(fbN * 0.85f), formatPercent(mxN)
+      ], [
+            pal.accentCyan, pal.accentCyan, pal.accentPurple, pal.accentOrange,
+            pal.accentRed, pal.accentGreen
+      ], pal);
+      break;
+    }
   default:
     break;
   }
@@ -3923,6 +4164,210 @@ void drawBuiltinDevicePanel(DrawBuf buf, Rect bodyRc,
       }
       break;
     }
+  case BuiltinDeviceKind.AETHERVERB: {
+      Rect c = dl.canvasRc;
+      drawThemeCard(buf, c, 0x000D1117, pal.borderSubtle, pal, 2.0f, true);
+      const float blend = readPlugParam(plug, 1, 0.5f);
+      const float dec = readPlugParam(plug, 2, 0.7f);
+      const float dmp = readPlugParam(plug, 3, 0.3f);
+      const float shm = readPlugParam(plug, 4, 0.0f);
+      const bool shimUp = readPlugParam(plug, 5, 1.0f) >= 0.5f;
+      const bool freezeOn = readPlugParam(plug, 6, 0.0f) >= 0.5f;
+      const float pd = readPlugParam(plug, 7, 0.05f);
+      const float dck = readPlugParam(plug, 10, 0.0f);
+      const int modeIdx = cast(int)(readPlugParam(plug, 0, 0.0f) * 3.0f + 0.5f);
+      static immutable string[4] AV_MODE_LBLS = [
+        "SERIAL (IR→FDN)", "PARALLEL (IR+FDN)", "ALGO FDN ONLY", "CONV IR ONLY"
+      ];
+
+      const int pad = dp(10);
+      const int sw = c.width - pad * 2;
+      const int sh = c.height - pad * 2;
+      if (sw > dp(24) && sh > dp(20)) {
+        const int pdPx = cast(int)(pd * sw * 0.22f);
+        const int tailW = sw - pdPx;
+        // Pre-delay gap marker
+        if (pdPx > dp(2)) {
+          buf.fillRect(Rect(c.left + pad, c.top + pad, c.left + pad + pdPx, c
+              .bottom - pad), 0xE838BDF8);
+        }
+        // Reverb decay envelope (IR + FDN hybrid tail)
+        const int steps = 40;
+        float px = c.left + pad + pdPx;
+        float py = c.bottom - pad - sh * 0.85f;
+        foreach (si; 1 .. steps + 1) {
+          const float t = cast(float)si / cast(float)steps;
+          const float rate = freezeOn ? 0.08f : (0.9f + (1.0f - dec) * 4.5f + dmp * 1.6f);
+          const float env = freezeOn ? (0.85f - 0.08f * t) : expf(-t * rate);
+          const float x = c.left + pad + pdPx + t * tailW;
+          const float y = c.bottom - pad - clamp01(env) * (sh * 0.85f);
+          if (cast(int)y < c.bottom - pad) {
+            const uint fillCol = freezeOn ? 0xCC38BDF8 : 0xCCA855F7;
+            buf.fillRect(Rect(cast(int)px, cast(int)y, cast(int)x + dp(1), c
+                .bottom - pad), fillCol);
+          }
+          drawThickLine(buf, px, py, x, y, dpf(2.0f), freezeOn ? pal.accentCyan : pal
+              .accentPurple);
+          // Shimmer overtone sparkle curve
+          if (shm > 0.02f) {
+            const float sEnv = env * shm * (0.65f + 0.35f * sinf(t * 25.0f));
+            const float sy = c.bottom - pad - clamp01(sEnv) * (sh * 0.85f);
+            drawFilledCircle(buf, cast(int)x, cast(int)sy, dp(2), shimUp ?
+                pal.accentOrange : pal.accentCyan);
+          }
+          px = x;
+          py = y;
+        }
+        drawVCenteredText(buf, valFnt, c.left + dp(6), Rect(c.left + dp(4),
+            c.top + dp(2), c.right - dp(4), c.top + dp(15)),
+            toUTF32(format("AETHERVERB · %s%s", AV_MODE_LBLS[modeIdx < 4 ?
+  modeIdx
+                : 0], freezeOn ? " · FROZEN" : "")), freezeOn ? pal.accentCyan : pal
+              .accentPurple);
+      }
+
+      // Right card: IR/FDN Blend label + Ducking meter bar
+      drawThemeCard(buf, dl.auxRc, pal.bgPanelAlt, pal.borderSubtle, pal, 2.0f, false);
+      drawVCenteredText(buf, valFnt, dl.auxRc.left + dp(6),
+          Rect(dl.auxRc.left + dp(4), dl.auxRc.top + dp(2),
+            dl.auxRc.right - dp(4), dl.auxRc.top + dp(15)),
+          toUTF32(format("FDN %.0f%%", blend * 100.0f)), pal.accentPurple);
+      // Ducking meter bar beside blend fader
+      Rect duckBar = Rect(dl.auxRc.left + dp(44), dl.auxRc.top + dp(18),
+          dl.auxRc.right - dp(8), dl.auxRc.bottom - dp(16));
+      buf.fillRect(duckBar, 0x00131820);
+      const int dFill = cast(int)(dck * duckBar.height);
+      if (dFill > 0) {
+        buf.fillRect(Rect(duckBar.left + dp(2), duckBar.top,
+            duckBar.right - dp(2), duckBar.top + dFill), pal.accentOrange);
+      }
+      drawCenteredText(buf, valFnt, Rect(duckBar.left - dp(4),
+          dl.auxRc.bottom - dp(14), duckBar.right + dp(4), dl.auxRc.bottom - dp(1)),
+          toUTF32("DUCK"), pal.accentOrange);
+      break;
+    }
+  case BuiltinDeviceKind.KASSET: {
+      Rect c = dl.canvasRc;
+      // Warm analog cassette deck housing
+      drawThemeCard(buf, c, 0x00161310, pal.borderSubtle, pal, 2.5f, true);
+      const float sat = readPlugParam(plug, 5, 0.3f);
+      const float wow = readPlugParam(plug, 6, 0.2f);
+      const float flt = readPlugParam(plug, 7, 0.15f);
+      const float hp = readPlugParam(plug, 9, 0.15f);
+      const float lp = readPlugParam(plug, 10, 0.75f);
+      const int pad = dp(10);
+      const int cy = c.middley + dp(4);
+      const int rReel = (c.height > dp(76)) ? dp(24) : dp(18);
+      const int leftCx = c.left + dp(56);
+      const int rightCx = c.right - dp(56);
+
+      // Tape path bridge between reels
+      buf.fillRect(Rect(leftCx, cy - dp(6), rightCx, cy + dp(6)), 0x00241C14);
+      drawThickLine(buf, leftCx, cy - dp(4), rightCx, cy - dp(4), dpf(1.5f), pal
+          .accentOrange);
+      drawThickLine(buf, leftCx, cy + dp(4), rightCx, cy + dp(4), dpf(1.5f),
+          adjustColorBrightness(pal.accentOrange, -45));
+
+      // Dual cassette reels with spokes
+      foreach (rcx; [leftCx, rightCx]) {
+        drawFilledCircle(buf, rcx, cy, rReel, 0x002B221A);
+        drawFilledCircle(buf, rcx, cy, rReel - dp(5), 0x0014100C);
+        drawFilledCircle(buf, rcx, cy, dp(7), pal.accentOrange);
+        drawFilledCircle(buf, rcx, cy, dp(3), 0x00161310);
+      }
+
+      // Center tape window showing HP/LP filter bandpass & saturation warmth
+      Rect winRc = Rect(leftCx + rReel + dp(10), c.top + dp(18),
+          rightCx - rReel - dp(10), c.bottom - dp(10));
+      if (winRc.width > dp(40) && winRc.height > dp(20)) {
+        drawThemeCard(buf, winRc, 0x000D1117, pal.borderSubtle, pal, 2.0f, true);
+        const int hpX = winRc.left + dp(4) + cast(int)(hp * (winRc.width - dp(8)) * 0.45f);
+        const int lpX = winRc.left + dp(4) + cast(int)((0.45f + lp * 0.55f) * (winRc
+            .width - dp(8)));
+        if (lpX > hpX) {
+          buf.fillRect(Rect(hpX, winRc.top + dp(6), lpX, winRc.bottom - dp(4)), 0xCCF97316);
+          drawThickLine(buf, winRc.left + dp(4), winRc.bottom - dp(4), hpX,
+              winRc.top + dp(8), dpf(1.6f), pal.accentCyan);
+          drawThickLine(buf, hpX, winRc.top + dp(8), lpX, winRc.top + dp(8),
+              dpf(1.8f), pal.accentOrange);
+          drawThickLine(buf, lpX, winRc.top + dp(8), winRc.right - dp(4),
+              winRc.bottom - dp(4), dpf(1.6f), pal.accentCyan);
+        }
+        drawCenteredText(buf, valFnt, Rect(winRc.left, winRc.bottom - dp(15),
+            winRc.right, winRc.bottom - dp(2)),
+            toUTF32(format("SAT %.0f%% · W/F %.0f%%",
+              sat * 100.0f, (wow + flt) * 50.0f)), pal.fgText);
+      }
+
+      drawVCenteredText(buf, valFnt, c.left + dp(6), Rect(c.left + dp(4),
+          c.top + dp(2), c.right - dp(4), c.top + dp(15)),
+          toUTF32("KASSET · ANALOG TAPE & BBD ECHO"), pal.accentOrange);
+      break;
+    }
+  case BuiltinDeviceKind.DRIFTSHIFT: {
+      Rect c = dl.canvasRc;
+      drawThemeCard(buf, c, 0x000D1117, pal.borderSubtle, pal, 2.0f, true);
+      const int curMode = cast(int)(readPlugParam(plug, 0, 0.0f) * 2.0f + 0.5f);
+      const float stVal = (readPlugParam(plug, 1, 0.5f) - 0.5f) * 48.0f;
+      const float ctVal = (readPlugParam(plug, 2, 0.5f) - 0.5f) * 200.0f;
+      const float fmVal = readPlugParam(plug, 3, 0.0f);
+      const float fqNorm = readPlugParam(plug, 4, 0.5f);
+      const bool midiTrk = readPlugParam(plug, 5, 0.0f) >= 0.5f;
+
+      string mainReadout;
+      string subReadout;
+      float barNorm = 0.5f;
+      uint modeCol = pal.accentCyan;
+      if (curMode == 0) {
+        mainReadout = format("%+.1f st", stVal);
+        subReadout = format("PITCH VOCODER · Fine %+.0f ct · Formant %.0f%%",
+            ctVal, fmVal * 100.0f);
+        barNorm = clamp01((stVal + 24.0f) / 48.0f);
+        modeCol = pal.accentCyan;
+      } else if (curMode == 1) {
+        const float hz = (fqNorm - 0.5f) * 2000.0f;
+        mainReadout = format("%+.1f Hz", hz);
+        subReadout = "HILBERT SSB FREQUENCY SHIFTER";
+        barNorm = fqNorm;
+        modeCol = pal.accentOrange;
+      } else {
+        const float hz = fqNorm * 2000.0f;
+        mainReadout = midiTrk ? "MIDI RING" : format("%.1f Hz", hz);
+        subReadout = midiTrk ? "RING MODULATOR · Tracking MIDI Pitch"
+          : "RING MODULATOR · Internal Carrier";
+        barNorm = fqNorm;
+        modeCol = pal.accentPurple;
+      }
+
+      FontRef bigFnt = getDawMonoFont(24, fnt, FontWeight.Bold);
+      drawCenteredText(buf, bigFnt, Rect(c.left, c.top + dp(10), c.right, c.top + dp(
+          56)), toUTF32(mainReadout), modeCol);
+      drawCenteredText(buf, valFnt, Rect(c.left, c.top + dp(58), c.right, c.top + dp(
+          74)), toUTF32(subReadout), pal.fgText);
+
+      // Visual shift deviation bar
+      const int pad = dp(18);
+      Rect barRc = Rect(c.left + pad, c.bottom - dp(24), c.right - pad, c.bottom - dp(
+          10));
+      buf.fillRect(barRc, 0x00181F2A);
+      const int midX = barRc.middlex;
+      const int posX = barRc.left + cast(int)(barNorm * barRc.width);
+      if (curMode == 2) {
+        if (posX > barRc.left)
+          buf.fillRect(Rect(barRc.left, barRc.top + dp(2), posX, barRc.bottom - dp(
+              2)), modeCol);
+      } else {
+        buf.fillRect(Rect(midX - dp(1), barRc.top - dp(2), midX + dp(1), barRc
+            .bottom + dp(2)), 0x00FFFFFF);
+        const int x0 = posX < midX ? posX : midX;
+        const int x1 = posX > midX ? posX : midX;
+        if (x1 > x0)
+          buf.fillRect(Rect(x0, barRc.top + dp(2), x1, barRc.bottom - dp(2)), modeCol);
+      }
+      buf.fillRect(Rect(posX - dp(2), barRc.top - dp(3), posX + dp(2), barRc
+          .bottom + dp(3)), 0x00FFFFFF);
+      break;
+    }
   default:
     break;
   }
@@ -5115,5 +5560,159 @@ unittest {
         &model, &ccSlot, ccUi, 1, null, null, null, null, null);
     assert(ccUi.chronoDragPoint == -1, "Expected ButtonUp to release breakpoint drag");
     drawBuiltinDevicePanel(ccBuf, ccRc, &model, &ccSlot, ccUi, FontRef.init);
+  }
+
+  // 15. v2.2 Phase 2: AetherVerb custom panel (routing selector, IR/FDN blend fader, Shimmer/Freeze/PD Sync)
+  {
+    PluginSlotState avSlot;
+    avSlot.uri = "builtin://aetherverb";
+    avSlot.name = "AetherVerb";
+    assert(hasCustomBuiltinDeviceUi(&avSlot), "Expected custom AetherVerb device UI");
+    BuiltinDeviceUiState avUi;
+    Rect avRc = Rect(0, 32, 520, 322);
+    auto avBuf = new ColorDrawBuf(520, 330);
+    drawBuiltinDevicePanel(avBuf, avRc, &model, &avSlot, avUi, FontRef.init);
+    const dlAv = buildBuiltinDeviceLayout(avRc, &avSlot, avUi, model.palette());
+    assert(dlAv.pills.length >= 7,
+        "Expected 4 routing pills + Freeze + Shimmer Pitch + PD Sync pills");
+    assert(dlAv.sliders.length >= 1, "Expected IR/FDN vertical Blend fader");
+    assert(dlAv.knobs.length >= 7, "Expected Decay/Damping/Shimmer/Mod/Pre-Delay/Ducking/Mix knobs");
+
+    // Click 'Parallel' routing pill (index 1 -> param 0 = 1/3)
+    int avPid = -1;
+    float avVal = -1.0f;
+    const auto parPill = dlAv.pills[1];
+    handleBuiltinDeviceMouse(new MouseEvent(MouseAction.ButtonDown,
+        MouseButton.Left,
+        MouseFlag.LButton, cast(short)parPill.rc.middlex, cast(short)parPill.rc
+        .middley), avRc, &model, &avSlot, avUi, 1, (int t, int p, uint pid, float v) {
+      avPid = cast(int)pid;
+      avVal = v;
+    }, null, null, null, null);
+    assert(avPid == 0 && avVal > 0.30f && avVal < 0.36f,
+        "Expected Parallel pill click to emit param 0 = 1/3");
+
+    // Click Freeze toggle pill (param 6)
+    avPid = -1;
+    avVal = -1.0f;
+    foreach (const ref pl; dlAv.pills) {
+      if (pl.label == "Freeze") {
+        handleBuiltinDeviceMouse(new MouseEvent(MouseAction.ButtonDown,
+            MouseButton.Left,
+            MouseFlag.LButton, cast(short)pl.rc.middlex, cast(short)pl.rc.middley),
+            avRc, &model, &avSlot, avUi, 1, (int t, int p, uint pid, float v) {
+          avPid = cast(int)pid;
+          avVal = v;
+        }, null, null, null, null);
+        break;
+      }
+    }
+    assert(avPid == 6 && avVal > 0.5f, "Expected Freeze pill click to toggle param 6 on");
+
+    // Drag IR/FDN Blend fader (param 1)
+    avPid = -1;
+    const auto blendSl = dlAv.sliders[0];
+    handleBuiltinDeviceMouse(new MouseEvent(MouseAction.ButtonDown,
+        MouseButton.Left,
+        MouseFlag.LButton, cast(short)blendSl.rc.middlex, cast(short)(blendSl.rc
+        .top + dp(4))), avRc, &model, &avSlot, avUi, 1, (int t, int p, uint pid, float v) {
+      avPid = cast(int)pid;
+      avVal = v;
+    }, null, null, null, null);
+    assert(avPid == 1 && avVal > 0.7f, "Expected Blend fader click near top to emit param 1 > 0.7");
+    drawBuiltinDevicePanel(avBuf, avRc, &model, &avSlot, avUi, FontRef.init);
+  }
+
+  // 16. v2.2 Phase 2: Kasset custom panel (tape deck aesthetic, Dual/Ping-Pong/M-S, Sync, 12 knobs)
+  {
+    PluginSlotState ksSlot;
+    ksSlot.uri = "builtin://kasset";
+    ksSlot.name = "Kasset";
+    assert(hasCustomBuiltinDeviceUi(&ksSlot), "Expected custom Kasset device UI");
+    BuiltinDeviceUiState ksUi;
+    Rect ksRc = Rect(0, 32, 540, 332);
+    auto ksBuf = new ColorDrawBuf(540, 340);
+    drawBuiltinDevicePanel(ksBuf, ksRc, &model, &ksSlot, ksUi, FontRef.init);
+    const dlKs = buildBuiltinDeviceLayout(ksRc, &ksSlot, ksUi, model.palette());
+    assert(dlKs.pills.length >= 4, "Expected Dual/Ping-Pong/M-S routing pills + Sync toggle");
+    assert(dlKs.knobs.length == 12, "Expected 12 Kasset knobs (Time L/R, FB, Sat, Wow, Flut, Diff, HP, LP, Res, Duck, Mix)");
+
+    // Click 'Ping-Pong' pill (index 1 -> param 0 = 0.5)
+    int ksPid = -1;
+    float ksVal = -1.0f;
+    const auto ppPill = dlKs.pills[1];
+    handleBuiltinDeviceMouse(new MouseEvent(MouseAction.ButtonDown,
+        MouseButton.Left,
+        MouseFlag.LButton, cast(short)ppPill.rc.middlex, cast(short)ppPill.rc
+        .middley), ksRc, &model, &ksSlot, ksUi, 1, (int t, int p, uint pid, float v) {
+      ksPid = cast(int)pid;
+      ksVal = v;
+    }, null, null, null, null);
+    assert(ksPid == 0 && ksVal > 0.45f && ksVal < 0.55f,
+        "Expected Ping-Pong pill click to emit param 0 = 0.5");
+
+    // Click 'Sync' toggle pill (param 1)
+    ksPid = -1;
+    foreach (const ref pl; dlKs.pills) {
+      if (pl.label == "Sync") {
+        handleBuiltinDeviceMouse(new MouseEvent(MouseAction.ButtonDown,
+            MouseButton.Left,
+            MouseFlag.LButton, cast(short)pl.rc.middlex, cast(short)pl.rc.middley),
+            ksRc, &model, &ksSlot, ksUi, 1, (int t, int p, uint pid, float v) {
+          ksPid = cast(int)pid;
+          ksVal = v;
+        }, null, null, null, null);
+        break;
+      }
+    }
+    assert(ksPid == 1 && ksVal < 0.5f, "Expected Sync pill click to toggle param 1 off");
+    drawBuiltinDevicePanel(ksBuf, ksRc, &model, &ksSlot, ksUi, FontRef.init);
+  }
+
+  // 17. v2.2 Phase 2: DriftShift custom panel (Pitch/Freq/Ring tabs, LCD readout, MIDI Track, 6 knobs)
+  {
+    PluginSlotState dsSlot;
+    dsSlot.uri = "builtin://driftshift";
+    dsSlot.name = "DriftShift";
+    assert(hasCustomBuiltinDeviceUi(&dsSlot), "Expected custom DriftShift device UI");
+    BuiltinDeviceUiState dsUi;
+    Rect dsRc = Rect(0, 32, 440, 292);
+    auto dsBuf = new ColorDrawBuf(440, 300);
+    drawBuiltinDevicePanel(dsBuf, dsRc, &model, &dsSlot, dsUi, FontRef.init);
+    const dlDs = buildBuiltinDeviceLayout(dsRc, &dsSlot, dsUi, model.palette());
+    assert(dlDs.pills.length >= 4, "Expected Pitch/Freq/Ring mode tabs + MIDI Track toggle");
+    assert(dlDs.knobs.length == 6,
+        "Expected Semitones, Fine, Formant, Freq Hz, Feedback, Mix knobs");
+
+    // Click 'Ring' mode tab (index 2 -> param 0 = 1.0)
+    int dsPid = -1;
+    float dsVal = -1.0f;
+    const auto ringPill = dlDs.pills[2];
+    handleBuiltinDeviceMouse(new MouseEvent(MouseAction.ButtonDown,
+        MouseButton.Left,
+        MouseFlag.LButton, cast(short)ringPill.rc.middlex, cast(short)ringPill.rc
+        .middley), dsRc, &model, &dsSlot, dsUi, 1, (int t, int p, uint pid, float v) {
+      dsPid = cast(int)pid;
+      dsVal = v;
+    }, null, null, null, null);
+    assert(dsPid == 0 && dsVal > 0.95f, "Expected Ring mode tab click to emit param 0 = 1.0");
+
+    // Click 'MIDI Track' toggle pill (param 5)
+    dsPid = -1;
+    dsVal = -1.0f;
+    foreach (const ref pl; dlDs.pills) {
+      if (pl.label == "MIDI Track") {
+        handleBuiltinDeviceMouse(new MouseEvent(MouseAction.ButtonDown,
+            MouseButton.Left,
+            MouseFlag.LButton, cast(short)pl.rc.middlex, cast(short)pl.rc.middley),
+            dsRc, &model, &dsSlot, dsUi, 1, (int t, int p, uint pid, float v) {
+          dsPid = cast(int)pid;
+          dsVal = v;
+        }, null, null, null, null);
+        break;
+      }
+    }
+    assert(dsPid == 5 && dsVal > 0.5f, "Expected MIDI Track pill click to toggle param 5 on");
+    drawBuiltinDevicePanel(dsBuf, dsRc, &model, &dsSlot, dsUi, FontRef.init);
   }
 }

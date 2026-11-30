@@ -51,6 +51,7 @@ enum BuiltinDeviceKind {
   TRIM,
   SPECTRA,
   CHROMA,
+  CHRONOCUT,
 }
 
 /// Maps a plugin URI/name to its custom builtin device UI variant (`GENERIC` if none).
@@ -120,6 +121,8 @@ BuiltinDeviceKind resolveBuiltinDeviceKind(const(PluginSlotState)* plug) pure no
     return BuiltinDeviceKind.SPECTRA;
   if (u == "builtin://chroma")
     return BuiltinDeviceKind.CHROMA;
+  if (u == "builtin://chronocut")
+    return BuiltinDeviceKind.CHRONOCUT;
   return BuiltinDeviceKind.GENERIC;
 }
 
@@ -193,6 +196,8 @@ DevicePreferredSize preferredDeviceBodySize(BuiltinDeviceKind kind) pure nothrow
     return DevicePreferredSize(520, 255);
   case BuiltinDeviceKind.CHROMA:
     return DevicePreferredSize(360, 225);
+  case BuiltinDeviceKind.CHRONOCUT:
+    return DevicePreferredSize(560, 320);
   case BuiltinDeviceKind.GENERIC:
     return DevicePreferredSize(420, 240);
   }
@@ -235,6 +240,14 @@ struct BuiltinDeviceUiState {
   int sylphFxTab = 0; // 0=DIST, 1=CHORUS, 2=DELAY, 3=REVERB
   int kizamiDragMarker = -1; // 0..7 dragged slice marker index
   int kizamiSelSlice = 0; // 0..7 selected slice index
+  int chronoCurveTab = 0; // 0=Time curve, 1=Vol curve
+  int chronoDragPoint = -1; // 0..8 dragged ChronoCut breakpoint index
+  int chronoSyncedTimeSlot = -1;
+  int chronoSyncedVolSlot = -1;
+  float[9] chronoTimePts = [
+    0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f
+  ];
+  float[9] chronoVolPts = [1.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f];
 
   int activeDragParamId = -1;
   int dragStartY = 0;
@@ -2011,6 +2024,78 @@ DeviceLayout buildBuiltinDeviceLayout(Rect bodyRc, const(PluginSlotState)* plug,
           0, true);
       break;
     }
+  case BuiltinDeviceKind.CHRONOCUT: {
+      static immutable string[12] TIME_PRESETS = [
+        "Bypass", "Half-Time", "1/2 Stut", "Reverse", "Tape Stop", "Scratch",
+        "1/4 Time", "1/4 Stut", "1/8 Glitch", "Rev Half", "Fast Stop", "2x Fast"
+      ];
+      static immutable string[12] VOL_PRESETS = [
+        "Flat", "Sidechain", "1/8 Gate", "1/16 Gate", "Sync Gate",
+        "Half Swell",
+        "1/8 Chop", "1/16 Chop", "Offbt Duck", "Triplet", "Fade Out", "Mute"
+      ];
+      const int topH = dp(20);
+      const int padGridH = dp(48);
+      const int botH = dp(60);
+
+      // Top bar: Time/Vol curve view tabs (left) + 1 Bar / 2 Bars cycle sync (right)
+      Rect topBar = Rect(inner.left, inner.top, inner.right, inner.top + topH);
+      dl.pills ~= DevicePillSpec(Rect(topBar.left, topBar.top,
+          topBar.left + dp(82), topBar.bottom), "Time Curve",
+          ui.chronoCurveTab == 0, pal.accentCyan, 2, 0u, 0.0f, 0, true);
+      dl.pills ~= DevicePillSpec(Rect(topBar.left + dp(86), topBar.top,
+          topBar.left + dp(164), topBar.bottom), "Vol Curve",
+          ui.chronoCurveTab == 1, pal.accentOrange, 2, 0u, 0.0f, 1, true);
+
+      const bool twoBars = readPlugParam(plug, 4, 1.0f) >= 0.5f;
+      dl.pills ~= DevicePillSpec(Rect(topBar.right - dp(112), topBar.top,
+          topBar.right - dp(58), topBar.bottom), "1 Bar", !twoBars,
+          pal.accentGreen, 0, 4u, 0.0f, 0, true);
+      dl.pills ~= DevicePillSpec(Rect(topBar.right - dp(54), topBar.top,
+          topBar.right, topBar.bottom), "2 Bars", twoBars, pal.accentGreen, 0, 4u,
+          1.0f, 1, true);
+
+      // Interactive 2-bar breakpoint curve editor canvas
+      dl.canvasRc = Rect(inner.left, topBar.bottom + dp(5), inner.right,
+          inner.bottom - padGridH - botH - dp(10));
+
+      // 12-slot preset trigger pad grid (2 rows x 6 cols)
+      dl.auxRc = Rect(inner.left, dl.canvasRc.bottom + dp(5), inner.right,
+          dl.canvasRc.bottom + dp(5) + padGridH);
+      const bool isVol = (ui.chronoCurveTab == 1);
+      const uint slotPid = isVol ? 1u : 0u;
+      const int activeSlot = cast(int)(readPlugParam(plug, slotPid, 0.0f) * 11.0f + 0.5f);
+      const int padW = dl.auxRc.width / 6;
+      const int padH = dl.auxRc.height / 2;
+      foreach (si; 0 .. 12) {
+        const int col = si % 6;
+        const int row = si / 6;
+        const int px0 = dl.auxRc.left + col * padW + dp(1);
+        const int py0 = dl.auxRc.top + row * padH + dp(1);
+        const int px1 = (col == 5) ? (dl.auxRc.right - dp(1)) : (px0 + padW - dp(
+            2));
+        const int py1 = py0 + padH - dp(2);
+        const string lbl = isVol ? VOL_PRESETS[si] : TIME_PRESETS[si];
+        dl.pills ~= DevicePillSpec(Rect(px0, py0, px1, py1), lbl,
+            activeSlot == si, isVol ? pal.accentOrange : pal.accentCyan, 0,
+            slotPid, cast(float)si / 11.0f, si, true);
+      }
+
+      // Bottom Mix / Smoothing controls
+      dl.footerRc = Rect(inner.left, dl.auxRc.bottom + dp(5), inner.right, inner
+          .bottom);
+      const float tMix = readPlugParam(plug, 2, 1.0f);
+      const float vMix = readPlugParam(plug, 3, 1.0f);
+      const float sm = readPlugParam(plug, 5, 0.2f);
+      const float dw = readPlugParam(plug, 6, 1.0f);
+      appendKnobRow(dl.knobs, dl.footerRc, plug, [2u, 3u, 5u, 6u], [
+        "Time Mix", "Vol Mix", "Smooth", "Dry/Wet"
+      ], [1.0f, 1.0f, 0.2f, 1.0f], [
+        formatPercent(tMix), formatPercent(vMix),
+        format("%.1fms", 0.5f + sm * 19.5f), formatPercent(dw)
+      ], [pal.accentCyan, pal.accentOrange, pal.accentPurple, pal.accentGreen], pal);
+      break;
+    }
   default:
     break;
   }
@@ -2020,6 +2105,116 @@ DeviceLayout buildBuiltinDeviceLayout(Rect bodyRc, const(PluginSlotState)* plug,
 // =========================================================================
 // Rendering of Java Swing-Ported Device UIs in FL Studio 2026 Theme Flavor
 // =========================================================================
+
+private float chronoPresetTimeNorm(int slot, float phase, float cycleBeats) pure nothrow @safe {
+  const float tb = phase * cycleBeats;
+  float offBeats = 0.0f;
+  switch (slot) {
+  case 1: // Half-Time
+    offBeats = 0.5f * tb;
+    break;
+  case 2: // 1/2 Stutter
+    offBeats = cast(int)(tb / 0.5f) * 0.5f;
+    break;
+  case 3: // Reverse
+    offBeats = 2.0f * (tb - cast(int)tb);
+    break;
+  case 4: // Tape Stop
+    offBeats = 0.5f * cycleBeats * phase * phase;
+    break;
+  case 5: // Vinyl Scratch
+    offBeats = 0.25f * (1.0f - cosf(6.2831853f * phase * 4.0f));
+    break;
+  case 6: // Quarter-Time
+    offBeats = 0.75f * tb;
+    break;
+  case 7: // 1/4 Stutter
+    offBeats = cast(int)(tb / 0.25f) * 0.25f;
+    break;
+  case 8: // 1/8 Glitch Roll
+    offBeats = cast(int)(tb / 0.125f) * 0.125f;
+    break;
+  case 9: // Reverse Half-Time
+    offBeats = 1.5f * (tb - cast(int)(tb * 0.5f) * 2.0f);
+    break;
+  case 10: { // Fast Tape Stop
+      const float u = (tb - cast(int)(tb * 0.5f) * 2.0f) * 0.5f;
+      offBeats = u * u * 2.0f;
+      break;
+    }
+  case 11: // 2x Speed
+    offBeats = (1.0f - phase) * cycleBeats;
+    break;
+  default:
+    offBeats = 0.0f;
+    break;
+  }
+  return clamp01(1.0f - offBeats / (cycleBeats > 0.0f ? cycleBeats : 8.0f));
+}
+
+private float chronoPresetVolNorm(int slot, float phase, float cycleBeats) pure nothrow @safe {
+  static immutable ubyte[16] SYNC_GATE = [
+    1, 0, 1, 1, 0, 1, 1, 0, 1, 0, 1, 0, 1, 1, 0, 1
+  ];
+  const float tb = phase * cycleBeats;
+  switch (slot) {
+  case 1: { // Sidechain Pump
+      const float b = tb - cast(int)tb;
+      const float g = clamp01(b * 1.4f);
+      return g * g;
+    }
+  case 2:
+  case 6: { // 1/8 Gate / Chop
+      const float s = (tb * 2.0f) - cast(int)(tb * 2.0f);
+      return s < 0.5f ? 1.0f : 0.0f;
+    }
+  case 3: { // 1/16 Gate
+      const float s = (tb * 4.0f) - cast(int)(tb * 4.0f);
+      return s < 0.5f ? 1.0f : 0.0f;
+    }
+  case 4: // Syncopated Gate
+    return SYNC_GATE[cast(int)(tb * 4.0f) & 15] ? 1.0f : 0.0f;
+  case 5: // Half-Bar Swell
+    return (tb * 0.5f) - cast(int)(tb * 0.5f);
+  case 7: { // 1/16 Chop
+      const float s = (tb * 4.0f) - cast(int)(tb * 4.0f);
+      return s < 0.25f ? 1.0f : 0.0f;
+    }
+  case 8: { // Offbeat Duck
+      const float b = (tb + 0.5f) - cast(int)(tb + 0.5f);
+      return clamp01(b * 1.6f);
+    }
+  case 9: { // Triplet Gate
+      const float s = (tb * 3.0f) - cast(int)(tb * 3.0f);
+      return s < 0.5f ? 1.0f : 0.0f;
+    }
+  case 10: // Bar Fade-Out
+    return clamp01(1.0f - phase);
+  case 11: // Mute
+    return 0.0f;
+  default:
+    return 1.0f;
+  }
+}
+
+private void syncChronoCutBreakpoints(ref BuiltinDeviceUiState ui,
+    const(PluginSlotState)* plug, bool forceReset = false) pure nothrow @safe {
+  const float cycleBeats = readPlugParam(plug, 4, 1.0f) >= 0.5f ? 8.0f : 4.0f;
+  const int tSlot = cast(int)(readPlugParam(plug, 0, 0.0f) * 11.0f + 0.5f);
+  const int vSlot = cast(int)(readPlugParam(plug, 1, 0.0f) * 11.0f + 0.5f);
+  if (forceReset || ui.chronoSyncedTimeSlot != tSlot) {
+    foreach (i; 0 .. 9) {
+      ui.chronoTimePts[i] = chronoPresetTimeNorm(tSlot, cast(float)i / 8.0f, cycleBeats);
+    }
+    ui.chronoSyncedTimeSlot = tSlot;
+  }
+  if (forceReset || ui.chronoSyncedVolSlot != vSlot) {
+    foreach (i; 0 .. 9) {
+      ui.chronoVolPts[i] = chronoPresetVolNorm(vSlot, cast(float)i / 8.0f, cycleBeats);
+    }
+    ui.chronoSyncedVolSlot = vSlot;
+  }
+}
 
 private void drawPanelGrid(DrawBuf buf, Rect rc, const ref FlPalette pal) {
   buf.fillRect(Rect(rc.left, rc.middley, rc.right, rc.middley + dp(1)), pal
@@ -3633,6 +3828,101 @@ void drawBuiltinDevicePanel(DrawBuf buf, Rect bodyRc,
             1)), toUTF32("+50"), pal.fgMuted);
       break;
     }
+  case BuiltinDeviceKind.CHRONOCUT: {
+      Rect c = dl.canvasRc;
+      drawThemeCard(buf, c, 0x000D1117, pal.borderSubtle, pal, 2.0f, true);
+      const int pad = dp(10);
+      const int sw = c.width - pad * 2;
+      const int sh = c.height - pad * 2;
+      if (sw > dp(24) && sh > dp(20)) {
+        const bool twoBars = readPlugParam(plug, 4, 1.0f) >= 0.5f;
+        const int numBeats = twoBars ? 8 : 4;
+        const float cycleBeats = cast(float)numBeats;
+        const int tSlot = cast(int)(readPlugParam(plug, 0, 0.0f) * 11.0f + 0.5f);
+        const int vSlot = cast(int)(readPlugParam(plug, 1, 0.0f) * 11.0f + 0.5f);
+
+        // Beat gridlines (4 beats or 8 beats) + bar midpoint highlight
+        foreach (bi; 0 .. numBeats + 1) {
+          const int gx = c.left + pad + cast(int)((cast(float)bi / cycleBeats) * sw);
+          const uint col = (bi == 0 || bi == numBeats || (twoBars && bi == 4)) ? 0xD0FFFFFF : 0xEBFFFFFF;
+          buf.fillRect(Rect(gx, c.top + dp(2), gx + dp(1), c.bottom - dp(2)), col);
+          if (bi < numBeats) {
+            drawVCenteredText(buf, valFnt, gx + dp(3), Rect(gx,
+                c.bottom - dp(13), gx + dp(20), c.bottom - dp(1)),
+                toUTF32(format("%d", bi + 1)), 0x88FFFFFF);
+          }
+        }
+        // Horizontal quarter lines
+        foreach (hi; 1 .. 4) {
+          const int gy = c.top + pad + (sh * hi) / 4;
+          buf.fillRect(Rect(c.left + dp(2), gy, c.right - dp(2), gy + dp(1)), 0xECFFFFFF);
+        }
+
+        const bool isVol = (ui.chronoCurveTab == 1);
+        float[9] tPts;
+        float[9] vPts;
+        foreach (i; 0 .. 9) {
+          const float ph = cast(float)i / 8.0f;
+          tPts[i] = (ui.chronoSyncedTimeSlot == tSlot) ? ui.chronoTimePts[i]
+            : chronoPresetTimeNorm(tSlot, ph, cycleBeats);
+          vPts[i] = (ui.chronoSyncedVolSlot == vSlot) ? ui.chronoVolPts[i]
+            : chronoPresetVolNorm(vSlot, ph, cycleBeats);
+        }
+
+        // Draw inactive reference curve faintly
+        const float[9] bgPts = isVol ? tPts : vPts;
+        const uint bgCol = isVol ? 0x9038BDF8 : 0x90F97316;
+        foreach (i; 0 .. 8) {
+          const float x0 = c.left + pad + (cast(float)i / 8.0f) * sw;
+          const float y0 = c.bottom - pad - clamp01(bgPts[i]) * sh;
+          const float x1 = c.left + pad + (cast(float)(i + 1) / 8.0f) * sw;
+          const float y1 = c.bottom - pad - clamp01(bgPts[i + 1]) * sh;
+          drawThickLine(buf, x0, y0, x1, y1, dpf(1.1f), bgCol);
+        }
+
+        // Draw active editable curve with translucent fill + thick polyline + draggable nodes
+        const float[9] actPts = isVol ? vPts : tPts;
+        const uint actCol = isVol ? pal.accentOrange : pal.accentCyan;
+        const uint fillCol = isVol ? 0xD4F97316 : 0xD438BDF8;
+        foreach (i; 0 .. 8) {
+          const float x0 = c.left + pad + (cast(float)i / 8.0f) * sw;
+          const float y0 = c.bottom - pad - clamp01(actPts[i]) * sh;
+          const float x1 = c.left + pad + (cast(float)(i + 1) / 8.0f) * sw;
+          const float y1 = c.bottom - pad - clamp01(actPts[i + 1]) * sh;
+          const int fy = cast(int)((y0 + y1) * 0.5f);
+          if (fy < c.bottom - pad) {
+            buf.fillRect(Rect(cast(int)x0, fy, cast(int)x1, c.bottom - pad), fillCol);
+          }
+          drawThickLine(buf, x0, y0, x1, y1, dpf(2.2f), actCol);
+        }
+        foreach (i; 0 .. 9) {
+          const int nx = c.left + pad + cast(int)((cast(float)i / 8.0f) * sw);
+          const int ny = c.bottom - pad - cast(int)(clamp01(actPts[i]) * sh);
+          const bool grabbed = (ui.chronoDragPoint == i);
+          drawFilledCircle(buf, nx, ny, grabbed ? dp(5) : dp(4), grabbed ? 0x00FFFFFF : actCol);
+          drawFilledCircle(buf, nx, ny, dp(2), 0x000D1117);
+        }
+
+        // Active beat playhead cursor
+        if (model) {
+          const double bpm = model.bpm > 1.0 ? model.bpm : 120.0;
+          const double totalBeats = model.playheadPosSec * (bpm / 60.0);
+          double beatPhase = (totalBeats / cast(double)cycleBeats);
+          beatPhase = beatPhase - cast(double)(cast(long)beatPhase);
+          if (beatPhase < 0.0)
+            beatPhase += 1.0;
+          const int playX = c.left + pad + cast(int)(beatPhase * sw);
+          buf.fillRect(Rect(playX - dp(1), c.top + dp(2), playX + dp(1), c.bottom - dp(
+              2)), pal.accentOrange);
+        }
+
+        drawVCenteredText(buf, valFnt, c.left + dp(6), Rect(c.left + dp(4),
+            c.top + dp(2), c.right - dp(4), c.top + dp(15)), toUTF32(format(
+            "CHRONOCUT · %s ENVELOPE (%s) · Drag nodes / R-Click reset",
+            isVol ? "VOLUME" : "TIME", twoBars ? "2 BARS" : "1 BAR")), actCol);
+      }
+      break;
+    }
   default:
     break;
   }
@@ -3739,6 +4029,17 @@ bool handleBuiltinDeviceMouse(MouseEvent event, Rect bodyRc,
         continue;
       if (pl.actionKind == 0) {
         emitParam(pl.paramId, pl.targetVal, 0.5f, pl.label);
+        if (dl.kind == BuiltinDeviceKind.CHRONOCUT) {
+          if (pl.paramId == 0u)
+            ui.chronoSyncedTimeSlot = -1;
+          else if (pl.paramId == 1u)
+            ui.chronoSyncedVolSlot = -1;
+          else if (pl.paramId == 4u) {
+            ui.chronoSyncedTimeSlot = -1;
+            ui.chronoSyncedVolSlot = -1;
+          }
+          syncChronoCutBreakpoints(ui, plug, false);
+        }
       } else if (pl.actionKind == 1) {
         emitParam(pl.paramId, pl.active ? 0.0f : 1.0f, pl.active ? 1.0f : 0.0f, pl
             .label);
@@ -3757,6 +4058,9 @@ bool handleBuiltinDeviceMouse(MouseEvent event, Rect bodyRc,
           ui.maximBandTab = pl.uiTabVal;
         } else if (dl.kind == BuiltinDeviceKind.FILM) {
           ui.filmTab = pl.uiTabVal;
+        } else if (dl.kind == BuiltinDeviceKind.CHRONOCUT) {
+          ui.chronoCurveTab = pl.uiTabVal;
+          syncChronoCutBreakpoints(ui, plug, false);
         }
       } else if (pl.actionKind == 3) {
         if (dl.kind == BuiltinDeviceKind.ACID_BASS) {
@@ -4099,10 +4403,56 @@ bool handleBuiltinDeviceMouse(MouseEvent event, Rect bodyRc,
       }
     }
 
+    // 6d. ChronoCut interactive 2-bar breakpoint curve editor drag / right-click reset
+    if (dl.kind == BuiltinDeviceKind.CHRONOCUT && dl.canvasRc.isPointInside(event
+        .x, event.y)) {
+      syncChronoCutBreakpoints(ui, plug, false);
+      if (event.button == MouseButton.Right) {
+        syncChronoCutBreakpoints(ui, plug, true);
+        return true;
+      }
+      const int pad = dp(10);
+      const int sw = dl.canvasRc.width - pad * 2;
+      const int sh = dl.canvasRc.height - pad * 2;
+      if (sw > dp(16) && sh > dp(16)) {
+        const float normX = clamp01(cast(float)(event.x - (dl.canvasRc.left + pad)) / cast(
+            float)sw);
+        int nearIdx = cast(int)(normX * 8.0f + 0.5f);
+        if (nearIdx < 0)
+          nearIdx = 0;
+        if (nearIdx > 8)
+          nearIdx = 8;
+        const float yVal = clamp01(
+            1.0f - cast(float)(event.y - (dl.canvasRc.top + pad)) / cast(float)sh);
+        ui.chronoDragPoint = nearIdx;
+        if (ui.chronoCurveTab == 1) {
+          ui.chronoVolPts[nearIdx] = yVal;
+        } else {
+          ui.chronoTimePts[nearIdx] = yVal;
+        }
+        return true;
+      }
+    }
+
     return true;
   }
 
   if (event.action == MouseAction.Move) {
+    if (ui.chronoDragPoint >= 0 && ui.chronoDragPoint < 9 && dl.kind == BuiltinDeviceKind
+        .CHRONOCUT) {
+      const int pad = dp(10);
+      const int sh = dl.canvasRc.height - pad * 2;
+      if (sh > dp(16)) {
+        const float yVal = clamp01(
+            1.0f - cast(float)(event.y - (dl.canvasRc.top + pad)) / cast(float)sh);
+        if (ui.chronoCurveTab == 1) {
+          ui.chronoVolPts[ui.chronoDragPoint] = yVal;
+        } else {
+          ui.chronoTimePts[ui.chronoDragPoint] = yVal;
+        }
+      }
+      return true;
+    }
     if (ui.kizamiDragMarker >= 0 && ui.kizamiDragMarker < 8 && dl.kind == BuiltinDeviceKind
         .KIZAMI) {
       const int pad = dp(6);
@@ -4222,6 +4572,7 @@ bool handleBuiltinDeviceMouse(MouseEvent event, Rect bodyRc,
     ui.hottDragBand = -1;
     ui.filmDragCell = -1;
     ui.kizamiDragMarker = -1;
+    ui.chronoDragPoint = -1;
     ui.envDragPoint = -1;
     ui.acidActiveNote = -1;
     ui.activeDragParamId = -1;
@@ -4674,5 +5025,95 @@ unittest {
     }, null, null, null, null);
     assert(chPid == 0 && chVal > 0.45f && chVal < 0.55f,
         "Expected 440Hz pill to set Ref A4 param 0 to 0.5");
+  }
+
+  // 14. v2.2 Phase 2: ChronoCut custom panel (2-bar breakpoint curve editor + 12-slot preset pads + playhead)
+  {
+    PluginSlotState ccSlot;
+    ccSlot.uri = "builtin://chronocut";
+    ccSlot.name = "ChronoCut";
+    assert(hasCustomBuiltinDeviceUi(&ccSlot), "Expected custom ChronoCut device UI");
+    model.bpm = 120.0;
+    model.playheadPosSec = 1.25;
+    BuiltinDeviceUiState ccUi;
+    Rect ccRc = Rect(0, 32, 560, 352);
+    auto ccBuf = new ColorDrawBuf(560, 360);
+    drawBuiltinDevicePanel(ccBuf, ccRc, &model, &ccSlot, ccUi, FontRef.init);
+    const dlCc = buildBuiltinDeviceLayout(ccRc, &ccSlot, ccUi, model.palette());
+    assert(dlCc.pills.length >= 16, "Expected Time/Vol curve tabs, 1/2 Bar sync toggles, and 12 preset trigger pads");
+    assert(dlCc.knobs.length == 4, "Expected Time Mix, Vol Mix, Smooth, Dry/Wet knobs");
+
+    // Click 'Half-Time' Time preset pad (slot 1 -> param 0 = 1/11)
+    int ccPid = -1;
+    float ccVal = -1.0f;
+    bool clickedHalfTime = false;
+    foreach (const ref pl; dlCc.pills) {
+      if (pl.label == "Half-Time") {
+        clickedHalfTime = true;
+        handleBuiltinDeviceMouse(new MouseEvent(MouseAction.ButtonDown,
+            MouseButton.Left,
+            MouseFlag.LButton, cast(short)pl.rc.middlex, cast(short)pl.rc.middley),
+            ccRc, &model, &ccSlot, ccUi, 1, (int t, int p, uint pid, float v) {
+          ccPid = cast(int)pid;
+          ccVal = v;
+        }, null, null, null, null);
+        break;
+      }
+    }
+    assert(clickedHalfTime && ccPid == 0 && ccVal > 0.08f && ccVal < 0.10f,
+        "Expected Half-Time pad click to emit param 0 = 1/11");
+
+    // Switch to Vol Curve tab and click 'Sidechain' Vol preset pad (slot 1 -> param 1 = 1/11)
+    foreach (const ref pl; dlCc.pills) {
+      if (pl.label == "Vol Curve") {
+        handleBuiltinDeviceMouse(new MouseEvent(MouseAction.ButtonDown,
+            MouseButton.Left,
+            MouseFlag.LButton, cast(short)pl.rc.middlex, cast(short)pl.rc.middley),
+            ccRc, &model, &ccSlot, ccUi, 1, null, null, null, null, null);
+        break;
+      }
+    }
+    assert(ccUi.chronoCurveTab == 1, "Expected Vol Curve tab click to switch chronoCurveTab to 1");
+    const dlCcVol = buildBuiltinDeviceLayout(ccRc, &ccSlot, ccUi, model.palette());
+    ccPid = -1;
+    ccVal = -1.0f;
+    bool clickedSc = false;
+    foreach (const ref pl; dlCcVol.pills) {
+      if (pl.label == "Sidechain") {
+        clickedSc = true;
+        handleBuiltinDeviceMouse(new MouseEvent(MouseAction.ButtonDown,
+            MouseButton.Left,
+            MouseFlag.LButton, cast(short)pl.rc.middlex, cast(short)pl.rc.middley),
+            ccRc, &model, &ccSlot, ccUi, 1, (int t, int p, uint pid, float v) {
+          ccPid = cast(int)pid;
+          ccVal = v;
+        }, null, null, null, null);
+        break;
+      }
+    }
+    assert(clickedSc && ccPid == 1 && ccVal > 0.08f && ccVal < 0.10f,
+        "Expected Sidechain pad click to emit param 1 = 1/11");
+
+    // Click and drag a breakpoint on the 2-bar curve canvas
+    const int dragX = dlCcVol.canvasRc.middlex;
+    const int dragY0 = dlCcVol.canvasRc.top + dp(14);
+    const int dragY1 = dlCcVol.canvasRc.bottom - dp(16);
+    handleBuiltinDeviceMouse(new MouseEvent(MouseAction.ButtonDown,
+        MouseButton.Left,
+        MouseFlag.LButton, cast(short)dragX, cast(short)dragY0), ccRc, &model,
+        &ccSlot, ccUi, 1, null, null, null, null, null);
+    assert(ccUi.chronoDragPoint >= 0 && ccUi.chronoDragPoint < 9,
+        "Expected canvas click to grab nearest breakpoint");
+    const int grabbedIdx = ccUi.chronoDragPoint;
+    handleBuiltinDeviceMouse(new MouseEvent(MouseAction.Move, MouseButton.None,
+        MouseFlag.LButton, cast(short)dragX, cast(short)dragY1), ccRc, &model,
+        &ccSlot, ccUi, 1, null, null, null, null, null);
+    assert(ccUi.chronoVolPts[grabbedIdx] < 0.35f,
+        "Expected dragging breakpoint downward to lower curve point Y value");
+    handleBuiltinDeviceMouse(new MouseEvent(MouseAction.ButtonUp,
+        MouseButton.Left, 0, cast(short)dragX, cast(short)dragY1), ccRc,
+        &model, &ccSlot, ccUi, 1, null, null, null, null, null);
+    assert(ccUi.chronoDragPoint == -1, "Expected ButtonUp to release breakpoint drag");
+    drawBuiltinDevicePanel(ccBuf, ccRc, &model, &ccSlot, ccUi, FontRef.init);
   }
 }

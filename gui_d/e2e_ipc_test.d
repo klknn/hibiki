@@ -478,6 +478,32 @@ unittest {
     client.sendRequest(makeTransportRequest(TransportCmd.Action.ACTION_STOP));
   }
 
+  // 8b. v2.2 Phase 4: Verify adding, bypassing, and tweaking ArpGen -> ScaleLock over live IPC
+  {
+    const int genTrk = 100; // Channel 0 generator track
+    client.sendRequest(makeMidiFxAddRequest(genTrk, "midi://arp"));
+    client.sendRequest(makeMidiFxAddRequest(genTrk, "midi://scale"));
+    assert(waitUntil(() => model.channels.length > 0 &&
+        model.channels[0].midiEffects.length == 2 &&
+        model.channels[0].midiEffects[0].path == "midi://arp" &&
+        model.channels[0].midiEffects[1].path == "midi://scale", 4000),
+        "Expected ArpGen -> ScaleLock MIDI FX chain to sync back to Channel 0");
+
+    // Tweak ArpGen Mode (param 0 -> 0.5 = Up-Down) and bypass ScaleLock (slot 1 -> true)
+    client.sendRequest(makeMidiFxSetParamRequest(genTrk, 0, 0, 0.5f));
+    client.sendRequest(makeMidiFxBypassRequest(genTrk, 1, true));
+    assert(waitUntil(() => model.channels[0].midiEffects.length == 2 &&
+        model.channels[0].midiEffects[0].params.length > 0 &&
+        model.channels[0].midiEffects[0].params[0].currentValue > 0.49f &&
+        model.channels[0].midiEffects[0].params[0].currentValue < 0.51f &&
+        model.channels[0].midiEffects[1].bypassed, 4000), "Expected MidiFxCmd param tweak and bypass state to sync via StateSync");
+
+    // Remove ScaleLock (slot 1) and verify chain shrinks to 1
+    client.sendRequest(makeMidiFxRemoveRequest(genTrk, 1));
+    assert(waitUntil(() => model.channels[0].midiEffects.length == 1 &&
+        model.channels[0].midiEffects[0].path == "midi://arp", 4000), "Expected MidiFxCmd ACTION_REMOVE to shrink Channel 0 MIDI FX chain to 1");
+  }
+
   // 9. Verify EngineProcessClient.onError surfaces process spawn failure
   string capturedErr;
   auto errClient = new EngineProcessClient((Notification n) {}, (string err) {

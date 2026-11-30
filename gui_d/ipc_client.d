@@ -4,9 +4,10 @@ import core.stdc.string : memcpy;
 import dproto.proto : Arena, computeProtoSize, decodeProto, encodeProto;
 import gui_d.transport_model : WarpMarkerState;
 import pb.commands : AudioEditorCmd, AutomationCmd, DrumPadCmd, ListAudioInputs,
-  ListMidiInputs, MidiCmd, PluginCmd, PluginHostMode,
-  ProjectCmd, Request, RequestFullSync,
-  ScanRemotePlugins, SendVirtualMidi, SequencerCmd, SetAudioBufferSize,
+  ListMidiInputs, MidiCmd, MidiFxCmd, PluginCmd,
+  PluginHostMode, ProjectCmd,
+  Request, RequestFullSync, ScanRemotePlugins, SendVirtualMidi, SequencerCmd,
+  SetAudioBufferSize,
   SetPluginHostMode, SetProcessingPrecision, TrackCmd, TransportCmd;
 import pb.core : Clip, EntityRef, MidiEvent, PbAutoPoint = AutomationPoint,
   PbPlaybackMode = PlaybackMode, TrackType;
@@ -165,6 +166,57 @@ Request makeQuitRequest() @safe {
   ProjectCmd cmd;
   cmd.action = ProjectCmd.Action.ACTION_QUIT;
   req.project.set(cmd);
+  return req;
+}
+
+Request makeMidiFxAddRequest(int trackIdx, string path) @safe {
+  Request req;
+  MidiFxCmd cmd;
+  cmd.action = MidiFxCmd.Action.ACTION_ADD;
+  EntityRef target;
+  target.track_index = cast(uint)trackIdx;
+  cmd.target = target;
+  cmd.path = path;
+  req.midi_fx.set(cmd);
+  return req;
+}
+
+Request makeMidiFxRemoveRequest(int trackIdx, int slotIdx) @safe {
+  Request req;
+  MidiFxCmd cmd;
+  cmd.action = MidiFxCmd.Action.ACTION_REMOVE;
+  EntityRef target;
+  target.track_index = cast(uint)trackIdx;
+  target.plugin_index.set(cast(uint)slotIdx);
+  cmd.target = target;
+  req.midi_fx.set(cmd);
+  return req;
+}
+
+Request makeMidiFxBypassRequest(int trackIdx, int slotIdx, bool bypassed) @safe {
+  Request req;
+  MidiFxCmd cmd;
+  cmd.action = MidiFxCmd.Action.ACTION_SET_BYPASS;
+  EntityRef target;
+  target.track_index = cast(uint)trackIdx;
+  target.plugin_index.set(cast(uint)slotIdx);
+  cmd.target = target;
+  cmd.flag = bypassed;
+  req.midi_fx.set(cmd);
+  return req;
+}
+
+Request makeMidiFxSetParamRequest(int trackIdx, int slotIdx, uint paramId, float value) @safe {
+  Request req;
+  MidiFxCmd cmd;
+  cmd.action = MidiFxCmd.Action.ACTION_SET_PARAM;
+  EntityRef target;
+  target.track_index = cast(uint)trackIdx;
+  target.plugin_index.set(cast(uint)slotIdx);
+  cmd.target = target;
+  cmd.param_id = paramId;
+  cmd.param_value = value;
+  req.midi_fx.set(cmd);
   return req;
 }
 
@@ -1598,6 +1650,45 @@ unittest {
       "Expected extractNextFrame to recover shifted HBKI frame via 1-byte stride");
   Notification decoded2;
   assert(decodeProto(outP2, decoded2) && decoded2.playhead_info.hasValue);
+
+  // 10. v2.2 Phase 4: MidiFxCmd request builders round-trip
+  {
+    auto rAdd = makeMidiFxAddRequest(100, "midi://arp");
+    Request addDec;
+    assert(decodeProto(encodeLengthPrefixedRequest(rAdd)[4 .. $], addDec));
+    assert(addDec.midi_fx.hasValue && addDec.midi_fx.value.action == MidiFxCmd
+        .Action.ACTION_ADD);
+    assert(addDec.midi_fx.value.target.track_index == 100);
+    assert(addDec.midi_fx.value.path == "midi://arp");
+
+    auto rRem = makeMidiFxRemoveRequest(100, 1);
+    Request remDec;
+    assert(decodeProto(encodeLengthPrefixedRequest(rRem)[4 .. $], remDec));
+    assert(remDec.midi_fx.hasValue && remDec.midi_fx.value.action == MidiFxCmd
+        .Action.ACTION_REMOVE);
+    assert(remDec.midi_fx.value.target.track_index == 100);
+    assert(remDec.midi_fx.value.target.plugin_index.value == 1);
+
+    auto rByp = makeMidiFxBypassRequest(102, 0, true);
+    Request bypMidiDec;
+    assert(decodeProto(encodeLengthPrefixedRequest(rByp)[4 .. $], bypMidiDec));
+    assert(bypMidiDec.midi_fx.hasValue &&
+        bypMidiDec.midi_fx.value.action == MidiFxCmd.Action.ACTION_SET_BYPASS);
+    assert(bypMidiDec.midi_fx.value.target.track_index == 102);
+    assert(bypMidiDec.midi_fx.value.target.plugin_index.value == 0);
+    assert(bypMidiDec.midi_fx.value.flag);
+
+    auto rParam = makeMidiFxSetParamRequest(100, 0, 2, 0.75f);
+    Request paramMidiDec;
+    assert(decodeProto(encodeLengthPrefixedRequest(rParam)[4 .. $], paramMidiDec));
+    assert(paramMidiDec.midi_fx.hasValue &&
+        paramMidiDec.midi_fx.value.action == MidiFxCmd.Action.ACTION_SET_PARAM);
+    assert(paramMidiDec.midi_fx.value.target.track_index == 100);
+    assert(paramMidiDec.midi_fx.value.target.plugin_index.value == 0);
+    assert(paramMidiDec.midi_fx.value.param_id == 2);
+    assert(paramMidiDec.midi_fx.value.param_value > 0.74f &&
+        paramMidiDec.midi_fx.value.param_value < 0.76f);
+  }
   assert(decoded2.playhead_info.value.bpm > 151.0f && decoded2.playhead_info
       .value.bpm < 153.0f);
 

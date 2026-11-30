@@ -14,7 +14,8 @@ import gui_d.theme : adjustColorBrightness, dp, dpf, drawCard, drawCenteredText,
   drawRotaryKnob, drawThemeCard, drawThickLine,
   drawVCenteredText, FlPalette,
   getDawFont, getDawMonoFont, getFlPalette, safeWidgetFont, ScopedRetroAntialias, truncateLabel;
-import gui_d.transport_model : DrumPadSlotState, ParamItemState, PluginSlotState, TransportModel;
+import gui_d.transport_model : DrumPadSlotState, MidiEffectSlotState,
+  ParamItemState, PluginSlotState, TransportModel;
 import gui_d.workspace : activateParentWindow;
 import std.algorithm : canFind, startsWith;
 import std.format : format;
@@ -28,12 +29,19 @@ enum WrapperTargetKind {
 }
 
 private enum int WRAP_HDR_H = 32;
+private enum int MIDI_FX_STRIP_H = 26;
+private enum int MIDI_FX_PANEL_H = 76;
 private enum int SCOPE_H = 74;
 
 struct PluginWrapperMetrics {
   int hdrH;
+  int midiFxStripH;
+  int midiFxPanelH;
   int scopeH;
   Rect hdrRc;
+  Rect midiFxStripRc;
+  Rect midiFxPanelRc;
+  Rect bodyRc;
   Rect prevRc;
   Rect presRc;
   Rect nextRc;
@@ -48,11 +56,20 @@ struct PluginWrapperMetrics {
   int gridH;
 }
 
-PluginWrapperMetrics computePluginWrapperMetrics(Rect rc, bool showRouting = false) nothrow @safe {
+PluginWrapperMetrics computePluginWrapperMetrics(Rect rc,
+    bool showRouting = false, bool showMidiFxStrip = false, bool midiFxPanelOpen = false) nothrow @safe {
   PluginWrapperMetrics m;
   m.hdrH = dp(WRAP_HDR_H);
+  m.midiFxStripH = showMidiFxStrip ? dp(MIDI_FX_STRIP_H) : 0;
+  m.midiFxPanelH = (showMidiFxStrip && midiFxPanelOpen) ? dp(MIDI_FX_PANEL_H) : 0;
   m.scopeH = dp(SCOPE_H);
   m.hdrRc = Rect(rc.left, rc.top, rc.right, rc.top + m.hdrH);
+  m.midiFxStripRc = Rect(rc.left, m.hdrRc.bottom, rc.right, m.hdrRc.bottom + m
+      .midiFxStripH);
+  m.midiFxPanelRc = Rect(rc.left, m.midiFxStripRc.bottom, rc.right,
+      m.midiFxStripRc.bottom + m.midiFxPanelH);
+  const int bodyTop = m.midiFxPanelRc.bottom;
+  m.bodyRc = Rect(rc.left, bodyTop, rc.right, rc.bottom);
   m.guiRc = Rect(m.hdrRc.right - dp(86), m.hdrRc.top + dp(5),
       m.hdrRc.right - dp(28), m.hdrRc.bottom - dp(5));
   m.bypRc = Rect(m.hdrRc.right - dp(28), m.hdrRc.top + dp(5),
@@ -101,11 +118,11 @@ PluginWrapperMetrics computePluginWrapperMetrics(Rect rc, bool showRouting = fal
     m.prevRc = Rect(m.presRc.left - btnW, m.hdrRc.top + dp(5), m.presRc.left,
         m.hdrRc.bottom - dp(5));
   }
-  m.scopeRc = Rect(rc.left + dp(10), m.hdrRc.bottom + dp(8), rc.right - dp(10),
-      m.hdrRc.bottom + dp(8) + m.scopeH);
+  m.scopeRc = Rect(rc.left + dp(10), bodyTop + dp(8), rc.right - dp(10), bodyTop + dp(
+      8) + m.scopeH);
   m.sampleLoadRc = Rect(m.scopeRc.right - dp(86), m.scopeRc.top + dp(4),
       m.scopeRc.right - dp(4), m.scopeRc.top + dp(22));
-  m.editorDstRc = Rect(rc.left + dp(8), m.hdrRc.bottom + dp(6), rc.right - dp(8), rc
+  m.editorDstRc = Rect(rc.left + dp(8), bodyTop + dp(6), rc.right - dp(8), rc
       .bottom - dp(8));
   m.gridTop = m.scopeRc.bottom + dp(10);
   m.gridH = rc.bottom - m.gridTop - dp(8);
@@ -114,7 +131,7 @@ PluginWrapperMetrics computePluginWrapperMetrics(Rect rc, bool showRouting = fal
 
 /// Returns preferred client size `(width, height)` in device pixels for `plug`'s Fruity Wrapper body+header.
 Point preferredPluginWrapperSize(const(PluginSlotState)* plug, bool showRawParams = false) nothrow @safe {
-  const int hdrH = dp(WRAP_HDR_H);
+  const int hdrH = dp(WRAP_HDR_H) + ((plug && plug.isInstrument) ? dp(MIDI_FX_STRIP_H) : 0);
   if (plug && plug.remoteEditorOpen && plug.editorW > 0 && plug.editorH > 0) {
     int ew = plug.editorW + dp(16);
     int eh = plug.editorH + hdrH + dp(14);
@@ -261,17 +278,425 @@ private bool hasActiveRemoteEditorFrame(const(PluginSlotState)* plug) pure nothr
         .editorH * 4);
 }
 
+/// Layout of one MIDI FX chip in the pre-generator MIDI FX strip.
+struct MidiFxChipLayout {
+  int slotIdx = -1;
+  Rect chipRc;
+  Rect ledRc;
+  Rect closeRc;
+}
+
+/// Complete geometry for the pre-generator MIDI FX strip bar.
+struct MidiFxStripLayout {
+  MidiFxChipLayout[] chips;
+  Rect addBtnRc;
+}
+
+/// Computes deterministic chip + `[+]` add button geometry inside `stripRc`.
+MidiFxStripLayout buildMidiFxStripLayout(Rect stripRc, const(MidiEffectSlotState)[] midiEffects) nothrow @safe {
+  MidiFxStripLayout lay;
+  const int addW = dp(46);
+  lay.addBtnRc = Rect(stripRc.right - addW - dp(6), stripRc.top + dp(3),
+      stripRc.right - dp(6), stripRc.bottom - dp(3));
+  int x = stripRc.left + dp(56);
+  const int maxX = lay.addBtnRc.left - dp(6);
+  const int chipH = stripRc.height - dp(6);
+  const int chipW = dp(86);
+  const int gap = dp(4);
+  foreach (i, const ref fx; midiEffects) {
+    if (x + dp(54) > maxX)
+      break;
+    int w = chipW;
+    if (x + w > maxX)
+      w = maxX - x;
+    MidiFxChipLayout c;
+    c.slotIdx = cast(int)i;
+    c.chipRc = Rect(x, stripRc.top + dp(3), x + w, stripRc.top + dp(3) + chipH);
+    c.ledRc = Rect(c.chipRc.left + dp(3), c.chipRc.top + dp(4),
+        c.chipRc.left + dp(13), c.chipRc.bottom - dp(4));
+    c.closeRc = Rect(c.chipRc.right - dp(15), c.chipRc.top + dp(2),
+        c.chipRc.right - dp(2), c.chipRc.bottom - dp(2));
+    lay.chips ~= c;
+    x += w + gap;
+  }
+  return lay;
+}
+
+/// Interactive control inside a dedicated MIDI FX mini-panel (segmented button or rotary knob).
+struct MidiFxMiniCtrl {
+  uint paramId = 0;
+  string label;
+  string valueText;
+  Rect rc;
+  int cx = 0;
+  int cy = 0;
+  int radius = 0;
+  bool isButton = false;
+  float clickValue = 0.0f;
+  float currentValue = 0.0f;
+  bool active = false;
+}
+
+/// Computed layout for the expanded MIDI FX mini-panel (`ArpGen`, `ScaleLock`, `Chordify`, `Humanize`).
+struct MidiFxMiniLayout {
+  MidiFxMiniCtrl[] ctrls;
+  ushort scaleMask = 0;
+  int scaleRoot = 0;
+  bool showScaleBar = false;
+  Rect scaleBarRc;
+}
+
+private float midiFxParamVal(const ref MidiEffectSlotState fx, uint paramId, float fallback = 0.0f) pure nothrow @safe {
+  foreach (const ref pm; fx.params) {
+    if (pm.id == paramId)
+      return pm.currentValue;
+  }
+  return fallback;
+}
+
+private static immutable string[5] ARP_MODE_LBLS = [
+  "Up", "Dn", "U/D", "Rnd", "Chd"
+];
+private static immutable string[8] ARP_RATE_LBLS = [
+  "1/4", "1/4T", "1/8", "1/8T", "1/16", "1/16T", "1/32", "1/32T"
+];
+private static immutable string[12] NOTE_NAMES = [
+  "C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B"
+];
+private static immutable string[15] SCALE_NAMES = [
+  "Major", "Minor", "HarmMin", "MelMin", "Dorian", "Phryg", "Lydian", "Mixo",
+  "Locrian", "MajPent", "MinPent", "Blues", "Whole", "Dim", "Chrom"
+];
+private static immutable ushort[15] SCALE_MASKS = [
+  0b101010110101, 0b010110101101, 0b100110101101, 0b101010101101,
+  0b011010101101, 0b010110101011, 0b101011010101, 0b011010110101,
+  0b010101101011, 0b001010010101, 0b010010101001,
+  0b010011101001, 0b010101010101, 0b011011011011, 0b111111111111,
+];
+
+/// Builds dedicated mini-panel controls for `ArpGen`, `ScaleLock`, `Chordify`, or `Humanize`.
+MidiFxMiniLayout buildMidiFxMiniLayout(Rect panelRc, const ref MidiEffectSlotState fx) @safe {
+  MidiFxMiniLayout lay;
+  const int padX = dp(8);
+  const int topY = panelRc.top + dp(18);
+  const int botY = panelRc.bottom - dp(4);
+  const int innerW = panelRc.width - padX * 2;
+  if (innerW <= dp(60) || botY <= topY)
+    return lay;
+
+  if (fx.path == "midi://arp") {
+    // Left: Mode segmented buttons (5) + Octaves segmented buttons (4)
+    const int modeVal = cast(int)(midiFxParamVal(fx, 0, 0.0f) * 4.0f + 0.5f);
+    const int octVal = cast(int)(midiFxParamVal(fx, 1, 0.0f) * 3.0f + 0.5f);
+    const int leftW = innerW * 50 / 100;
+    const int btnH = dp(20);
+    const int mBtnW = leftW / 5;
+    foreach (i; 0 .. 5) {
+      MidiFxMiniCtrl c;
+      c.paramId = 0;
+      c.label = ARP_MODE_LBLS[i];
+      c.rc = Rect(panelRc.left + padX + i * mBtnW, topY,
+          panelRc.left + padX + (i + 1) * mBtnW - dp(2), topY + btnH);
+      c.isButton = true;
+      c.clickValue = cast(float)i / 4.0f;
+      c.active = (i == modeVal);
+      lay.ctrls ~= c;
+    }
+    const int oBtnW = leftW / 4;
+    const int octTop = topY + btnH + dp(6);
+    foreach (i; 0 .. 4) {
+      MidiFxMiniCtrl c;
+      c.paramId = 1;
+      c.label = format("%d Oct", i + 1);
+      c.rc = Rect(panelRc.left + padX + i * oBtnW, octTop,
+          panelRc.left + padX + (i + 1) * oBtnW - dp(2), octTop + btnH);
+      c.isButton = true;
+      c.clickValue = cast(float)i / 3.0f;
+      c.active = (i == octVal);
+      lay.ctrls ~= c;
+    }
+    // Right: Rate, Gate, Swing knobs
+    const int rightX = panelRc.left + padX + leftW + dp(8);
+    const int rightW = panelRc.right - padX - rightX;
+    const int colW = rightW / 3;
+    const int cy = (topY + botY) / 2 - dp(4);
+    const int kr = dp(13);
+    const float rateV = midiFxParamVal(fx, 2, 4.0f / 7.0f);
+    int rIdx = cast(int)(rateV * 7.0f + 0.5f);
+    if (rIdx < 0)
+      rIdx = 0;
+    else if (rIdx > 7)
+      rIdx = 7;
+    const float gateV = midiFxParamVal(fx, 3, 0.5f);
+    const float swingV = midiFxParamVal(fx, 4, 0.0f);
+    string[3] kLbls = ["Rate", "Gate", "Swing"];
+    string[3] kVals = [
+      ARP_RATE_LBLS[rIdx],
+      format("%d%%", cast(int)((0.05f + gateV * 0.95f) * 100.0f + 0.5f)),
+      format("%d%%", cast(int)(swingV * 50.0f + 0.5f)),
+    ];
+    uint[3] kIds = [2, 3, 4];
+    float[3] kCur = [rateV, gateV, swingV];
+    foreach (k; 0 .. 3) {
+      MidiFxMiniCtrl c;
+      c.paramId = kIds[k];
+      c.label = kLbls[k];
+      c.valueText = kVals[k];
+      c.cx = rightX + k * colW + colW / 2;
+      c.cy = cy;
+      c.radius = kr;
+      c.rc = Rect(rightX + k * colW, topY, rightX + (k + 1) * colW, botY);
+      c.currentValue = kCur[k];
+      lay.ctrls ~= c;
+    }
+  } else if (fx.path == "midi://scale") {
+    const float rootV = midiFxParamVal(fx, 0, 0.0f);
+    const float scaleV = midiFxParamVal(fx, 1, 0.0f);
+    const float modeV = midiFxParamVal(fx, 2, 0.0f);
+    int rootIdx = cast(int)(rootV * 11.0f + 0.5f);
+    if (rootIdx < 0)
+      rootIdx = 0;
+    else if (rootIdx > 11)
+      rootIdx = 11;
+    int scaleIdx = cast(int)(scaleV * 14.0f + 0.5f);
+    if (scaleIdx < 0)
+      scaleIdx = 0;
+    else if (scaleIdx > 14)
+      scaleIdx = 14;
+    const bool filterMode = modeV >= 0.5f;
+
+    lay.showScaleBar = true;
+    lay.scaleRoot = rootIdx;
+    lay.scaleMask = SCALE_MASKS[scaleIdx];
+
+    const int knobSecW = innerW * 42 / 100;
+    const int colW = knobSecW / 2;
+    const int cy = (topY + botY) / 2 - dp(4);
+    const int kr = dp(13);
+    // Root knob
+    {
+      MidiFxMiniCtrl c;
+      c.paramId = 0;
+      c.label = "Root";
+      c.valueText = NOTE_NAMES[rootIdx];
+      c.cx = panelRc.left + padX + colW / 2;
+      c.cy = cy;
+      c.radius = kr;
+      c.rc = Rect(panelRc.left + padX, topY, panelRc.left + padX + colW, botY);
+      c.currentValue = rootV;
+      lay.ctrls ~= c;
+    }
+    // Scale knob
+    {
+      MidiFxMiniCtrl c;
+      c.paramId = 1;
+      c.label = "Scale";
+      c.valueText = SCALE_NAMES[scaleIdx];
+      c.cx = panelRc.left + padX + colW + colW / 2;
+      c.cy = cy;
+      c.radius = kr;
+      c.rc = Rect(panelRc.left + padX + colW, topY, panelRc.left + padX + knobSecW,
+          botY);
+      c.currentValue = scaleV;
+      lay.ctrls ~= c;
+    }
+    // Right: Snap / Filter buttons + 12-semitone scale mask LED bar
+    const int rx = panelRc.left + padX + knobSecW + dp(8);
+    const int rw = panelRc.right - padX - rx;
+    const int bw = rw / 2;
+    MidiFxMiniCtrl bSnap;
+    bSnap.paramId = 2;
+    bSnap.label = "Snap";
+    bSnap.rc = Rect(rx, topY, rx + bw - dp(2), topY + dp(20));
+    bSnap.isButton = true;
+    bSnap.clickValue = 0.0f;
+    bSnap.active = !filterMode;
+    lay.ctrls ~= bSnap;
+
+    MidiFxMiniCtrl bFilt;
+    bFilt.paramId = 2;
+    bFilt.label = "Filter";
+    bFilt.rc = Rect(rx + bw + dp(2), topY, rx + rw, topY + dp(20));
+    bFilt.isButton = true;
+    bFilt.clickValue = 1.0f;
+    bFilt.active = filterMode;
+    lay.ctrls ~= bFilt;
+
+    lay.scaleBarRc = Rect(rx, topY + dp(26), rx + rw, botY - dp(2));
+  } else if (fx.path == "midi://chord") {
+    // 8 compact knobs: I1..I6 (-24..+24 st), Strum (0..100ms), Inv (0..3)
+    const int colW = innerW / 8;
+    const int cy = (topY + botY) / 2 - dp(4);
+    const int kr = dp(11);
+    foreach (k; 0 .. 8) {
+      const float v = midiFxParamVal(fx, cast(uint)k, k == 1 ?
+          28.0f / 48.0f : (k == 2 ? 31.0f / 48.0f : (k < 6 ? 0.5f : 0.0f)));
+      MidiFxMiniCtrl c;
+      c.paramId = cast(uint)k;
+      c.cx = panelRc.left + padX + k * colW + colW / 2;
+      c.cy = cy;
+      c.radius = kr;
+      c.rc = Rect(panelRc.left + padX + k * colW, topY, panelRc.left + padX + (k + 1) * colW,
+          botY);
+      c.currentValue = v;
+      if (k < 6) {
+        const int st = cast(int)(v * 48.0f + 0.5f) - 24;
+        c.label = format("Int %d", k + 1);
+        c.valueText = (k > 0 && st == 0) ? "OFF" : format("%+dst", st);
+      } else if (k == 6) {
+        c.label = "Strum";
+        c.valueText = format("%dms", cast(int)(v * 100.0f + 0.5f));
+      } else {
+        c.label = "Inv";
+        c.valueText = format("%d", cast(int)(v * 3.0f + 0.5f));
+      }
+      lay.ctrls ~= c;
+    }
+  } else if (fx.path == "midi://velocity") {
+    // 7 compact knobs: Curve, Comp, Min, Max, Jitter, Timing, Seed
+    const int colW = innerW / 7;
+    const int cy = (topY + botY) / 2 - dp(4);
+    const int kr = dp(11);
+    static immutable string[7] H_LBLS = [
+      "Curve", "Comp", "Min", "Max", "Jitter", "Time", "Seed"
+    ];
+    static immutable float[7] H_DEF = [0.5f, 0.0f, 0.0f, 1.0f, 0.0f, 0.0f, 0.0f];
+    foreach (k; 0 .. 7) {
+      const float v = midiFxParamVal(fx, cast(uint)k, H_DEF[k]);
+      MidiFxMiniCtrl c;
+      c.paramId = cast(uint)k;
+      c.label = H_LBLS[k];
+      c.cx = panelRc.left + padX + k * colW + colW / 2;
+      c.cy = cy;
+      c.radius = kr;
+      c.rc = Rect(panelRc.left + padX + k * colW, topY, panelRc.left + padX + (k + 1) * colW,
+          botY);
+      c.currentValue = v;
+      if (k == 0)
+        c.valueText = format("%+d%%", cast(int)((v - 0.5f) * 200.0f));
+      else if (k == 2 || k == 3)
+        c.valueText = format("%d", cast(int)(v * 127.0f + 0.5f));
+      else if (k == 5)
+        c.valueText = format("%.0fms", v * 50.0f);
+      else if (k == 6)
+        c.valueText = format("#%d", cast(int)(v * 99.0f + 0.5f));
+      else
+        c.valueText = format("%d%%", cast(int)(v * 100.0f + 0.5f));
+      lay.ctrls ~= c;
+    }
+  }
+  return lay;
+}
+
+/// Renders the compact pre-generator MIDI FX Chain Strip bar.
+void drawMidiFxStrip(DrawBuf buf, Rect stripRc, const(TransportModel)* model,
+    const(MidiEffectSlotState)[] midiEffects, int selectedSlot, FontRef fnt) {
+  const pal = model ? model.palette() : getFlPalette();
+  FontRef uiFnt = getDawFont(10, fnt, FontWeight.Normal);
+  FontRef monoFnt = getDawMonoFont(9, fnt, FontWeight.Normal);
+
+  buf.fillRect(stripRc, pal.bgPanel);
+  buf.fillRect(Rect(stripRc.left, stripRc.bottom - dp(1), stripRc.right,
+      stripRc.bottom), pal.borderSubtle);
+  drawVCenteredText(buf, monoFnt, stripRc.left + dp(8), stripRc, "MIDI FX"d, pal
+      .fgMuted);
+
+  const lay = buildMidiFxStripLayout(stripRc, midiEffects);
+  if (midiEffects.length == 0) {
+    drawVCenteredText(buf, uiFnt, stripRc.left + dp(58), stripRc,
+        "No MIDI FX — click + Add"d, pal.fgMuted);
+  } else {
+    foreach (const ref c; lay.chips) {
+      const fx = midiEffects[c.slotIdx];
+      const bool isSel = (c.slotIdx == selectedSlot);
+      const uint bg = isSel ? pal.accentOrange : (fx.bypassed ? pal.bgWindow : pal
+          .bgControl);
+      const uint brd = isSel ? pal.accentAmber : pal.borderSubtle;
+      const uint fg = isSel ? pal.bgWindow : (fx.bypassed ? pal.fgMuted : pal
+          .fgText);
+      drawThemeCard(buf, c.chipRc, bg, brd, pal, 2.0f, false);
+      // Bypass LED
+      buf.fillRect(c.ledRc, fx.bypassed ? pal.ledOff : pal.accentGreen);
+      // Name
+      Rect txtRc = Rect(c.ledRc.right + dp(3), c.chipRc.top, c.closeRc.left, c
+          .chipRc.bottom);
+      drawVCenteredText(buf, uiFnt, txtRc.left, txtRc, toUTF32(truncateLabel(fx
+          .name, 9)), fg);
+      // Remove [x]
+      drawCenteredText(buf, monoFnt, c.closeRc, "×"d, fg);
+    }
+  }
+
+  // [+ Add] button
+  drawThemeCard(buf, lay.addBtnRc, pal.bgControl, pal.borderSubtle, pal, 1.5f, false);
+  drawCenteredText(buf, uiFnt, lay.addBtnRc, "+ Add"d, pal.accentCyan);
+}
+
+/// Renders the dedicated mini-panel for the selected MIDI FX (`ArpGen`, `ScaleLock`, `Chordify`, `Humanize`).
+void drawMidiFxMiniPanel(DrawBuf buf, Rect panelRc, const(TransportModel)* model,
+    const ref MidiEffectSlotState fx, FontRef fnt) {
+  const pal = model ? model.palette() : getFlPalette();
+  FontRef uiFnt = getDawFont(9, fnt, FontWeight.Normal);
+  FontRef monoFnt = getDawMonoFont(9, fnt, FontWeight.Normal);
+
+  buf.fillRect(panelRc, pal.bgLcd);
+  buf.fillRect(Rect(panelRc.left, panelRc.bottom - dp(1), panelRc.right,
+      panelRc.bottom), pal.borderStrong);
+
+  const string hdrTxt = format("%s  [%s]", fx.name, fx.bypassed ? "BYPASSED" : "ACTIVE");
+  drawVCenteredText(buf, monoFnt, panelRc.left + dp(8), Rect(panelRc.left,
+      panelRc.top + dp(1), panelRc.right, panelRc.top + dp(16)),
+      toUTF32(hdrTxt), fx.bypassed ? pal.fgMuted : pal.accentCyan);
+
+  const lay = buildMidiFxMiniLayout(panelRc, fx);
+  foreach (i, const ref c; lay.ctrls) {
+    if (c.isButton) {
+      drawThemeCard(buf, c.rc, c.active ? pal.accentOrange : pal.bgControl,
+          c.active ? pal.accentAmber : pal.borderSubtle, pal, 1.5f, false);
+      drawCenteredText(buf, uiFnt, c.rc, toUTF32(c.label), c.active ? pal
+          .bgWindow : pal.fgText);
+    } else {
+      const uint arcCol = (i % 2 == 0) ? pal.accentCyan : pal.accentOrange;
+      drawRotaryKnob(buf, c.cx, c.cy, c.radius, c.currentValue, pal.bgWindow,
+          arcCol, pal.bgControl, pal.borderSubtle, false);
+      drawCenteredText(buf, monoFnt, Rect(c.rc.left, c.cy + c.radius + dp(1),
+          c.rc.right, c.cy + c.radius + dp(13)), toUTF32(c.valueText), pal.fgText);
+      drawCenteredText(buf, uiFnt, Rect(c.rc.left, c.rc.bottom - dp(11), c.rc
+          .right, c.rc.bottom), toUTF32(c.label), pal.fgMuted);
+    }
+  }
+
+  if (lay.showScaleBar && lay.scaleBarRc.width >= dp(48)) {
+    const int keyW = lay.scaleBarRc.width / 12;
+    foreach (deg; 0 .. 12) {
+      const bool inScale = ((lay.scaleMask >> deg) & 1) != 0;
+      const int noteIdx = (lay.scaleRoot + deg) % 12;
+      Rect kRc = Rect(lay.scaleBarRc.left + deg * keyW, lay.scaleBarRc.top,
+          lay.scaleBarRc.left + (deg + 1) * keyW - dp(1), lay.scaleBarRc.bottom);
+      buf.fillRect(kRc, deg == 0 ? pal.accentOrange : (inScale ? pal.accentCyan : pal
+          .bgControl));
+      drawCenteredText(buf, monoFnt, kRc, toUTF32(NOTE_NAMES[noteIdx]),
+          (deg == 0 || inScale) ? pal.bgWindow : pal.fgMuted);
+    }
+  }
+}
+
 void drawPluginWrapperCanvas(DrawBuf buf, Rect rc, const(TransportModel)* model,
     const(PluginSlotState)* plug,
     FontRef fnt = FontRef.init, DrawBuf remoteFrameBuf = null,
-    const(BuiltinDeviceUiState)* builtinUi = null, bool showRawParams = false) {
+    const(BuiltinDeviceUiState)* builtinUi = null,
+    bool showRawParams = false, const(MidiEffectSlotState)[] midiEffects = null,
+    int selectedMidiFxSlot = -1, bool showMidiFxStrip = false) {
   const pal = model ? model.palette() : getFlPalette();
   auto aaGuard = ScopedRetroAntialias(pal.retroBevel);
   buf.fillRect(rc, pal.bgWindow);
   if (rc.width < dp(180) || rc.height < dp(140))
     return;
 
-  const m = computePluginWrapperMetrics(rc, plug !is null && !plug.isInstrument);
+  const bool midiPanelOpen = showMidiFxStrip && selectedMidiFxSlot >= 0 &&
+    selectedMidiFxSlot < cast(int)midiEffects.length;
+  const m = computePluginWrapperMetrics(rc, plug !is null && !plug.isInstrument,
+      showMidiFxStrip, midiPanelOpen);
   FontRef boldFnt = getDawFont(11, fnt, FontWeight.Normal);
   FontRef uiFnt = getDawFont(10, fnt, FontWeight.Normal);
   FontRef valFnt = getDawMonoFont(10, fnt, FontWeight.Normal);
@@ -342,6 +767,15 @@ void drawPluginWrapperCanvas(DrawBuf buf, Rect rc, const(TransportModel)* model,
   if (!plug)
     return;
 
+  // 1a. Pre-Generator MIDI FX Chain Strip & Dedicated Mini-Panel
+  if (showMidiFxStrip) {
+    drawMidiFxStrip(buf, m.midiFxStripRc, model, midiEffects, selectedMidiFxSlot, fnt);
+    if (midiPanelOpen) {
+      drawMidiFxMiniPanel(buf, m.midiFxPanelRc, model, midiEffects[selectedMidiFxSlot],
+          fnt);
+    }
+  }
+
   // 1b. Remote VST3 Offscreen Editor Framebuffer mode
   if (hasActiveRemoteEditorFrame(plug)) {
     drawThemeCard(buf, m.editorDstRc, pal.bgLcd, pal.borderSubtle, pal, 2.0f, true);
@@ -358,8 +792,7 @@ void drawPluginWrapperCanvas(DrawBuf buf, Rect rc, const(TransportModel)* model,
   if (customBuiltin && !showRawParams) {
     BuiltinDeviceUiState fallbackUi;
     const auto uiPtr = builtinUi ? builtinUi : &fallbackUi;
-    drawBuiltinDevicePanel(buf, Rect(rc.left, m.hdrRc.bottom, rc.right,
-        rc.bottom), model, plug, *uiPtr, fnt);
+    drawBuiltinDevicePanel(buf, m.bodyRc, model, plug, *uiPtr, fnt);
     return;
   }
 
@@ -569,6 +1002,10 @@ class PluginWrapperWidget : Widget {
   private int dragParamIdx_ = -1;
   private int dragStartY_ = 0;
   private float dragStartVal_ = 0.0f;
+  private int selectedMidiFxSlot_ = -1;
+  private int dragMidiFxParamId_ = -1;
+  private int dragMidiFxStartY_ = 0;
+  private float dragMidiFxStartVal_ = 0.0f;
   private BuiltinDeviceUiState builtinUi_;
   private bool showRawParams_ = false;
   private ColorDrawBuf remoteBuf_;
@@ -586,6 +1023,10 @@ class PluginWrapperWidget : Widget {
   void delegate(int trackIdx, int pluginIdx) onLoadSample;
   void delegate(int trackIdx, uint notePitch) onTriggerPad;
   void delegate(int trackIdx, int pluginIdx, int padIdx) onPromptPadSample;
+  void delegate(int trackIdx, string uri) onAddMidiFx;
+  void delegate(int trackIdx, int slotIdx) onRemoveMidiFx;
+  void delegate(int trackIdx, int slotIdx, bool bypassed) onSetMidiFxBypass;
+  void delegate(int trackIdx, int slotIdx, uint paramId, float value) onSetMidiFxParam;
 
   this(string id, TransportModel* model) {
     super(id);
@@ -600,6 +1041,8 @@ class PluginWrapperWidget : Widget {
       builtinUi_ = BuiltinDeviceUiState.init;
       showRawParams_ = false;
       dragParamIdx_ = -1;
+      selectedMidiFxSlot_ = -1;
+      dragMidiFxParamId_ = -1;
     }
     targetKind = WrapperTargetKind.CHANNEL_GENERATOR;
     targetIndex = channelIdx;
@@ -612,11 +1055,25 @@ class PluginWrapperWidget : Widget {
       builtinUi_ = BuiltinDeviceUiState.init;
       showRawParams_ = false;
       dragParamIdx_ = -1;
+      selectedMidiFxSlot_ = -1;
+      dragMidiFxParamId_ = -1;
     }
     targetKind = WrapperTargetKind.MIXER_FX;
     targetIndex = mixerInsert;
     targetFxSlot = slotIdx;
     invalidate();
+  }
+
+  private const(MidiEffectSlotState)[] activeMidiEffects() const nothrow @safe {
+    if (!model_ || targetKind != WrapperTargetKind.CHANNEL_GENERATOR)
+      return null;
+    foreach (const ref ch; model_.channels) {
+      if (ch.index == targetIndex)
+        return ch.midiEffects;
+    }
+    if (model_.channels.length > 0)
+      return model_.channels[0].midiEffects;
+    return null;
   }
 
   int resolvedTrackIndex() const nothrow @safe {
@@ -672,8 +1129,13 @@ class PluginWrapperWidget : Widget {
       return;
     auto plug = resolveActiveWrapperPlugin(model_, targetKind, targetIndex, targetFxSlot);
     syncRemoteFrameBuffer(plug);
+    const bool showStrip = (targetKind == WrapperTargetKind.CHANNEL_GENERATOR);
+    const auto midiFx = activeMidiEffects();
+    if (selectedMidiFxSlot_ >= cast(int)midiFx.length)
+      selectedMidiFxSlot_ = cast(int)midiFx.length - 1;
     drawPluginWrapperCanvas(buf, _pos, model_, plug, safeWidgetFont(this),
-        remoteBuf_, &builtinUi_, showRawParams_);
+        remoteBuf_,
+        &builtinUi_, showRawParams_, midiFx, selectedMidiFxSlot_, showStrip);
   }
 
   private void forwardEditorMouse(const(PluginSlotState)* plug, int inputType,
@@ -740,7 +1202,7 @@ class PluginWrapperWidget : Widget {
       builtinUi_.eqDragBand >= 0 ||
       builtinUi_.hottDragBand >= 0 || builtinUi_.envDragPoint >= 0;
     if (event.action == MouseAction.FocusOut) {
-      return dragParamIdx_ >= 0 || hasCustomDrag;
+      return dragParamIdx_ >= 0 || dragMidiFxParamId_ >= 0 || hasCustomDrag;
     }
     if (!model_)
       return super.onMouseEvent(event);
@@ -748,8 +1210,40 @@ class PluginWrapperWidget : Widget {
     if (!plug)
       return super.onMouseEvent(event);
 
-    const m = computePluginWrapperMetrics(_pos, plug !is null && !plug
-        .isInstrument);
+    const bool showStrip = (targetKind == WrapperTargetKind.CHANNEL_GENERATOR);
+    const auto midiFx = activeMidiEffects();
+    if (selectedMidiFxSlot_ >= cast(int)midiFx.length)
+      selectedMidiFxSlot_ = cast(int)midiFx.length - 1;
+    const bool midiPanelOpen = showStrip && selectedMidiFxSlot_ >= 0 &&
+      selectedMidiFxSlot_ < cast(int)midiFx.length;
+    const m = computePluginWrapperMetrics(_pos, plug !is null &&
+        !plug.isInstrument, showStrip, midiPanelOpen);
+
+    // Handle ongoing MIDI FX mini-panel knob drag
+    if (dragMidiFxParamId_ >= 0) {
+      if (event.action == MouseAction.Move && midiPanelOpen) {
+        const float delta = cast(float)(dragMidiFxStartY_ - event.y) / dpf(90.0f);
+        float v = dragMidiFxStartVal_ + delta;
+        if (v < 0.0f)
+          v = 0.0f;
+        else if (v > 1.0f)
+          v = 1.0f;
+        const int trk = resolveTargetMixerTrack();
+        if (!model_.engineConnected)
+          model_.setMidiEffectParamLocal(trk, selectedMidiFxSlot_,
+              cast(uint)dragMidiFxParamId_, v);
+        if (onSetMidiFxParam !is null)
+          onSetMidiFxParam(trk, selectedMidiFxSlot_, cast(uint)dragMidiFxParamId_,
+              v);
+        invalidate();
+        return true;
+      }
+      if (event.action == MouseAction.ButtonUp || event.action == MouseAction
+          .Cancel) {
+        dragMidiFxParamId_ = -1;
+        return true;
+      }
+    }
 
     if (event.action == MouseAction.ButtonDown) {
       activateParentWindow(this);
@@ -897,8 +1391,117 @@ class PluginWrapperWidget : Widget {
         return true;
       }
 
+      // Pre-generator MIDI FX Chain Strip clicks
+      if (showStrip && event.y >= m.midiFxStripRc.top && event.y < m
+          .midiFxStripRc.bottom) {
+        const int trk = resolveTargetMixerTrack();
+        const stripLay = buildMidiFxStripLayout(m.midiFxStripRc, midiFx);
+        if (stripLay.addBtnRc.isPointInside(event.x, event.y)) {
+          static immutable string[4] MIDI_FX_URIS = [
+            "midi://arp", "midi://scale", "midi://chord", "midi://velocity"
+          ];
+          static immutable string[4] MIDI_FX_NAMES = [
+            "ArpGen (Arpeggiator)", "ScaleLock (Scale Quantizer)",
+            "Chordify (Chord Generator)", "Humanize (Velocity/Timing)"
+          ];
+          if (window !is null) {
+            auto rootItem = new MenuItem();
+            foreach (i, lbl; MIDI_FX_NAMES) {
+              rootItem.add(new Action(1300 + cast(int)i, toUTF32(lbl)));
+            }
+            auto pop = new PopupMenu(rootItem);
+            pop.menuItemClick = delegate(MenuItem item) {
+              const int chosen = item.id - 1300;
+              if (chosen >= 0 && chosen < 4) {
+                if (!model_.engineConnected)
+                  model_.addMidiEffectLocal(trk, MIDI_FX_URIS[chosen]);
+                selectedMidiFxSlot_ = cast(int)activeMidiEffects().length - 1;
+                if (onAddMidiFx !is null)
+                  onAddMidiFx(trk, MIDI_FX_URIS[chosen]);
+                model_.hintText = format("Added MIDI FX: %s", MIDI_FX_NAMES[chosen]);
+                invalidate();
+              }
+              return true;
+            };
+            auto pw = window.showPopup(pop, this,
+                PopupAlign.Point | PopupAlign.Right,
+                stripLay.addBtnRc.left, stripLay.addBtnRc.bottom);
+            pw.flags = PopupFlags.CloseOnClickOutside;
+          } else {
+            const string nextUri = MIDI_FX_URIS[midiFx.length % 4];
+            if (!model_.engineConnected)
+              model_.addMidiEffectLocal(trk, nextUri);
+            selectedMidiFxSlot_ = cast(int)activeMidiEffects().length - 1;
+            if (onAddMidiFx !is null)
+              onAddMidiFx(trk, nextUri);
+            invalidate();
+          }
+          return true;
+        }
+        foreach (const ref c; stripLay.chips) {
+          if (!c.chipRc.isPointInside(event.x, event.y))
+            continue;
+          if (c.ledRc.isPointInside(event.x, event.y)) {
+            const bool nextByp = !midiFx[c.slotIdx].bypassed;
+            if (!model_.engineConnected)
+              model_.setMidiEffectBypassLocal(trk, c.slotIdx, nextByp);
+            if (onSetMidiFxBypass !is null)
+              onSetMidiFxBypass(trk, c.slotIdx, nextByp);
+            model_.hintText = format("%s: %s", midiFx[c.slotIdx].name, nextByp ?
+                "Bypassed" : "Active");
+            invalidate();
+            return true;
+          }
+          if (c.closeRc.isPointInside(event.x, event.y)) {
+            if (!model_.engineConnected)
+              model_.removeMidiEffectLocal(trk, c.slotIdx);
+            if (selectedMidiFxSlot_ == c.slotIdx)
+              selectedMidiFxSlot_ = -1;
+            else if (selectedMidiFxSlot_ > c.slotIdx)
+              --selectedMidiFxSlot_;
+            if (onRemoveMidiFx !is null)
+              onRemoveMidiFx(trk, c.slotIdx);
+            invalidate();
+            return true;
+          }
+          selectedMidiFxSlot_ = (selectedMidiFxSlot_ == c.slotIdx) ? -1 : c
+            .slotIdx;
+          invalidate();
+          return true;
+        }
+        return true;
+      }
+
+      // Expanded MIDI FX Mini-Panel interactions
+      if (midiPanelOpen && event.y >= m.midiFxPanelRc.top && event.y < m
+          .midiFxPanelRc.bottom) {
+        const int trk = resolveTargetMixerTrack();
+        const miniLay = buildMidiFxMiniLayout(m.midiFxPanelRc, midiFx[selectedMidiFxSlot_]);
+        foreach (const ref c; miniLay.ctrls) {
+          if (!c.rc.isPointInside(event.x, event.y))
+            continue;
+          if (c.isButton) {
+            if (!model_.engineConnected)
+              model_.setMidiEffectParamLocal(trk, selectedMidiFxSlot_, c.paramId, c
+                  .clickValue);
+            if (onSetMidiFxParam !is null)
+              onSetMidiFxParam(trk, selectedMidiFxSlot_, c.paramId, c.clickValue);
+            model_.hintText = format("%s: %s", midiFx[selectedMidiFxSlot_].name, c
+                .label);
+            invalidate();
+            return true;
+          } else {
+            dragMidiFxParamId_ = cast(int)c.paramId;
+            dragMidiFxStartY_ = event.y;
+            dragMidiFxStartVal_ = c.currentValue;
+            return true;
+          }
+        }
+        return true;
+      }
+
       // Remote VST3 editor framebuffer mouse down forwarding
-      if (hasActiveRemoteEditorFrame(plug) && event.y >= m.hdrRc.bottom) {
+      if (hasActiveRemoteEditorFrame(plug) && event.y >= m.bodyRc.top) {
         const int btn = (event.button == MouseButton.Right) ? 1 : 0;
         forwardEditorMouse(plug, 1, event.x, event.y, btn, 0);
         return true;
@@ -907,8 +1510,8 @@ class PluginWrapperWidget : Widget {
 
     // Builtin Swing-ported custom device UI mouse interactions
     if (!hasActiveRemoteEditorFrame(plug) && hasCustomBuiltinDeviceUi(plug) &&
-        !showRawParams_ && (event.y >= m.hdrRc.bottom || hasCustomDrag)) {
-      Rect bodyRc = Rect(_pos.left, m.hdrRc.bottom, _pos.right, _pos.bottom);
+        !showRawParams_ && (event.y >= m.bodyRc.top || hasCustomDrag)) {
+      Rect bodyRc = m.bodyRc;
       const int trk = resolveTargetMixerTrack();
       const bool handled = handleBuiltinDeviceMouse(event, bodyRc, model_,
           plug, builtinUi_, trk,
@@ -1068,8 +1671,10 @@ unittest {
   };
   // Phase 15: Builtin plugin opens custom Swing-ported UI directly without extra EDITOR click
   assert(!pw.showRawParams_ && hasCustomBuiltinDeviceUi(plug));
-  const dlAcid = buildBuiltinDeviceLayout(Rect(0, WRAP_HDR_H, 440, 280), plug,
-      pw.builtinUi_, model.palette());
+  const auto mGenAcid = computePluginWrapperMetrics(Rect(0, 0, 440, 280), false, true,
+      false);
+  const dlAcid = buildBuiltinDeviceLayout(mGenAcid.bodyRc, plug, pw.builtinUi_, model
+      .palette());
   assert(dlAcid.knobs.length >= 1);
   const short acKx = cast(short)dlAcid.knobs[0].cx;
   const short acKy = cast(short)dlAcid.knobs[0].cy;
@@ -1092,7 +1697,7 @@ unittest {
       "Expected PARAMS click on builtin plugin to show raw parameter knobs");
 
   // Click and drag param 0 knob in raw param view
-  const int gridTop = WRAP_HDR_H + 8 + SCOPE_H + 10;
+  const int gridTop = mGenAcid.gridTop;
   pw.onMouseEvent(new MouseEvent(MouseAction.ButtonDown, MouseButton.Left,
       MouseFlag.LButton, cast(short)60, cast(short)(gridTop + 20)));
   pw.onMouseEvent(new MouseEvent(MouseAction.Move, MouseButton.None,
@@ -1266,5 +1871,95 @@ unittest {
     assert(slot.presetIndex == 1 && emitted == pe.expectedParamCount,
         "Expected unified preset dropdown to emit all curated parameters for " ~
         pe.name);
+  }
+
+  // v2.2 Phase 4: Pre-generator MIDI FX Chain Strip + 4 Dedicated Mini-Panels (render + interactions)
+  {
+    model.engineConnected = false;
+    pw.setTargetChannel(3); // Acid Bass -> track 103
+    pw.measure(520, 380);
+    pw.layout(Rect(0, 0, 520, 380));
+
+    string[] addedUris;
+    int removedSlot = -1;
+    bool lastBypVal = false;
+    int lastBypSlot = -1;
+    uint lastMfParamId = 999;
+    float lastMfParamVal = -1.0f;
+
+    pw.onAddMidiFx = (int trk, string uri) { assert(trk == 103); addedUris ~= uri; };
+    pw.onRemoveMidiFx = (int trk, int slotIdx) {
+      assert(trk == 103);
+      removedSlot = slotIdx;
+    };
+    pw.onSetMidiFxBypass = (int trk, int slotIdx, bool byp) {
+      assert(trk == 103);
+      lastBypSlot = slotIdx;
+      lastBypVal = byp;
+    };
+    pw.onSetMidiFxParam = (int trk, int slotIdx, uint pid, float val) {
+      assert(trk == 103);
+      lastMfParamId = pid;
+      lastMfParamVal = val;
+    };
+
+    // 1. Click [+ Add] twice in headless mode -> adds ArpGen then ScaleLock
+    const mEmpty = computePluginWrapperMetrics(Rect(0, 0, 520, 380), false, true, false);
+    const stripEmpty = buildMidiFxStripLayout(mEmpty.midiFxStripRc, null);
+    const short addX = cast(short)stripEmpty.addBtnRc.middlex;
+    const short addY = cast(short)stripEmpty.addBtnRc.middley;
+    pw.onMouseEvent(new MouseEvent(MouseAction.ButtonDown, MouseButton.Left,
+        MouseFlag.LButton, addX, addY));
+    pw.onMouseEvent(new MouseEvent(MouseAction.ButtonDown, MouseButton.Left,
+        MouseFlag.LButton, addX, addY));
+    assert(addedUris.length == 2 && addedUris[0] == "midi://arp" &&
+        addedUris[1] == "midi://scale",
+        "Expected + Add clicks to add ArpGen then ScaleLock");
+    assert(model.channels[3].midiEffects.length == 2);
+    assert(pw.selectedMidiFxSlot_ == 1);
+
+    // 2. Render all 4 MIDI FX mini-panels offscreen onto ColorDrawBuf
+    auto mfBuf = new ColorDrawBuf(520, 380);
+    model.addMidiEffectLocal(103, "midi://chord");
+    model.addMidiEffectLocal(103, "midi://velocity");
+    assert(model.channels[3].midiEffects.length == 4);
+    foreach (si; 0 .. 4) {
+      drawPluginWrapperCanvas(mfBuf, Rect(0, 0, 520, 380), &model, plug,
+          FontRef.init, null, &pw.builtinUi_, false, model.channels[3]
+            .midiEffects, si, true);
+    }
+
+    // 3. Click ArpGen chip to select it, then click Mode="Dn" button & drag Gate knob
+    const mOpen = computePluginWrapperMetrics(Rect(0, 0, 520, 380), false, true, true);
+    const stripLay = buildMidiFxStripLayout(mOpen.midiFxStripRc, model.channels[3]
+        .midiEffects);
+    pw.onMouseEvent(new MouseEvent(MouseAction.ButtonDown, MouseButton.Left,
+        MouseFlag.LButton, cast(short)stripLay.chips[0].chipRc.middlex,
+        cast(short)stripLay.chips[0].chipRc.middley));
+    assert(pw.selectedMidiFxSlot_ == 0, "Expected clicking ArpGen chip to select slot 0");
+
+    const arpLay = buildMidiFxMiniLayout(mOpen.midiFxPanelRc, model.channels[3]
+        .midiEffects[0]);
+    // Button index 1 is "Dn" (Mode = 0.25)
+    pw.onMouseEvent(new MouseEvent(MouseAction.ButtonDown, MouseButton.Left,
+        MouseFlag.LButton, cast(short)arpLay.ctrls[1].rc.middlex,
+        cast(short)arpLay.ctrls[1].rc.middley));
+    assert(lastMfParamId == 0 && lastMfParamVal > 0.24f && lastMfParamVal < 0.26f,
+        "Expected clicking ArpGen 'Dn' button to emit param 0 = 0.25");
+
+    // 4. Click Bypass LED on slot 1 (ScaleLock)
+    pw.onMouseEvent(new MouseEvent(MouseAction.ButtonDown, MouseButton.Left,
+        MouseFlag.LButton, cast(short)stripLay.chips[1].ledRc.middlex,
+        cast(short)stripLay.chips[1].ledRc.middley));
+    assert(lastBypSlot == 1 && lastBypVal &&
+        model.channels[3].midiEffects[1].bypassed,
+        "Expected clicking ScaleLock bypass LED to bypass slot 1");
+
+    // 5. Click [x] on slot 3 (Humanize) to remove it
+    pw.onMouseEvent(new MouseEvent(MouseAction.ButtonDown, MouseButton.Left,
+        MouseFlag.LButton, cast(short)stripLay.chips[3].closeRc.middlex,
+        cast(short)stripLay.chips[3].closeRc.middley));
+    assert(removedSlot == 3 && model.channels[3].midiEffects.length == 3,
+        "Expected clicking remove [x] to remove slot 3");
   }
 }

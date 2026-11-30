@@ -181,8 +181,24 @@ void drawChannelRackCanvas(DrawBuf buf, Rect rc, const(TransportModel)* model,
       buf.fillRect(Rect(pillRc.left + dp(1), pillRc.top + dp(2),
           pillRc.left + dp(4), pillRc.bottom - dp(3)), pal.accentOrange);
     }
+    const bool hasMidiFx = ch.midiEffects.length > 0;
+    const int maxChChars = hasMidiFx ? 9 : 14;
     drawVCenteredText(buf, boldFnt, pillRc.left + dp(9), pillRc,
-        toUTF32(truncateLabel(ch.name, 14)), contrastTextColor(ch.color));
+        toUTF32(truncateLabel(ch.name, maxChChars)), contrastTextColor(ch.color));
+    if (hasMidiFx) {
+      int activeMidiFx = 0;
+      foreach (const ref mf; ch.midiEffects) {
+        if (!mf.bypassed)
+          ++activeMidiFx;
+      }
+      Rect badgeRc = Rect(pillRc.right - dp(40), pillRc.top + dp(7),
+          pillRc.right - dp(4), pillRc.bottom - dp(7));
+      const uint badgeFill = (activeMidiFx > 0) ? pal.accentCyan : pal.bgControl;
+      const uint badgeFg = (activeMidiFx > 0) ? pal.bgWindow : pal.fgMuted;
+      drawThemeCard(buf, badgeRc, badgeFill, COLOR_TRANSPARENT, pal, 1.5f, false);
+      drawCenteredText(buf, monoFnt, badgeRc, toUTF32(format("M:%d",
+          ch.midiEffects.length)), badgeFg);
+    }
 
     // 16/32/64-Step Sequencer Pads (4 groups of 4: cool slate vs warm muted slate)
     foreach (s; 0 .. m.patSteps) {
@@ -816,4 +832,10 @@ unittest {
       MouseFlag.LButton, cast(short)(m32.stepAreaLeft + 31 * m32.stepW + 2),
       cast(short)(m32.bodyTop + 10)));
   assert(model.channels[0].steps[31], "Expected toggling step 31 in 32-step mode");
+
+  // v2.2 Phase 4: Channel Rack renders MIDI FX badge when channel has pre-generator MIDI FX
+  model.addMidiEffectLocal(100, "midi://arp");
+  model.addMidiEffectLocal(100, "midi://scale");
+  assert(model.channels[0].midiEffects.length == 2);
+  drawChannelRackCanvas(buf, Rect(0, 0, 720, 320), &model);
 }

@@ -138,8 +138,17 @@ immutable BrowserEntry[] DEFAULT_BROWSER_ENTRIES = [
       "FX: DriftShift (Pitch/Freq Shift)", "builtin://driftshift", false),
   BrowserEntry(BrowserCategory.PLUGINS, "Effects", "FX: Kumi (Modular Rack)",
       "builtin://kumi", false),
-  BrowserEntry(BrowserCategory.PLUGINS, "Effects", "FX: Aux Bus", "builtin://aux",
-      false),
+  BrowserEntry(BrowserCategory.PLUGINS, "Effects", "FX: Aux Bus",
+      "builtin://aux", false),
+  // Built-in MIDI FX (Pre-Generator)
+  BrowserEntry(BrowserCategory.PLUGINS, "MIDI FX",
+      "MIDI: ArpGen (Arpeggiator)", "midi://arp", false),
+  BrowserEntry(BrowserCategory.PLUGINS, "MIDI FX",
+      "MIDI: ScaleLock (Scale Quantizer)", "midi://scale", false),
+  BrowserEntry(BrowserCategory.PLUGINS, "MIDI FX",
+      "MIDI: Chordify (Chord Generator)", "midi://chord", false),
+  BrowserEntry(BrowserCategory.PLUGINS, "MIDI FX",
+      "MIDI: Humanize (Velocity/Timing)", "midi://velocity", false),
 ];
 
 private uint readLE32(const(ubyte)[] b, size_t off) pure nothrow @safe {
@@ -388,6 +397,7 @@ class BrowserPanel : VerticalLayout {
 
   void delegate(string label, string uri, bool isInstrument) onAddGenerator;
   void delegate(string label, string uri) onAddEffect;
+  void delegate(string label, string uri) onAddMidiFx;
   void delegate(string path) onAddSampleClip;
   void delegate(string path) onAuditionSample;
   void delegate() onAddSampleDir;
@@ -689,7 +699,10 @@ class BrowserPanel : VerticalLayout {
       btn.customBorderColor = COLOR_TRANSPARENT;
       btn.click = (Widget s) {
         if (entry.category == BrowserCategory.PLUGINS) {
-          if (entry.isInstrument) {
+          if (entry.uri.startsWith("midi://")) {
+            if (onAddMidiFx !is null)
+              onAddMidiFx(entry.label, entry.uri);
+          } else if (entry.isInstrument) {
             if (onAddGenerator !is null)
               onAddGenerator(entry.label, entry.uri, true);
           } else {
@@ -1058,4 +1071,36 @@ unittest {
     }
   }
   assert(foundKizami, "Expected Kizami (builtin://kizami) in DEFAULT_BROWSER_ENTRIES");
+
+  // v2.2 Phase 4: Verify MIDI FX section lists ArpGen, ScaleLock, Chordify, Humanize and invokes onAddMidiFx
+  bool foundArp = false, foundScale = false, foundChord = false, foundHuman = false;
+  foreach (e; DEFAULT_BROWSER_ENTRIES) {
+    if (e.section == "MIDI FX") {
+      if (e.uri == "midi://arp")
+        foundArp = true;
+      if (e.uri == "midi://scale")
+        foundScale = true;
+      if (e.uri == "midi://chord")
+        foundChord = true;
+      if (e.uri == "midi://velocity")
+        foundHuman = true;
+    }
+  }
+  assert(foundArp && foundScale && foundChord && foundHuman,
+      "Expected all 4 MIDI FX entries in DEFAULT_BROWSER_ENTRIES under MIDI FX");
+  string addedMidiFxUri;
+  bp.onAddMidiFx = (string lbl, string uri) { addedMidiFxUri = uri; };
+  bp.activeCat_ = BrowserCategory.PLUGINS;
+  bp.refresh();
+  Widget midiBtn;
+  foreach (li; 0 .. bp.listBody_.childCount) {
+    auto w = bp.listBody_.child(li);
+    if (canFind(toUTF8(w.text), "ArpGen")) {
+      midiBtn = w;
+      break;
+    }
+  }
+  assert(midiBtn !is null, "Expected ArpGen button in BrowserPanel");
+  midiBtn.click(midiBtn);
+  assert(addedMidiFxUri == "midi://arp", "Expected clicking ArpGen in BrowserPanel to invoke onAddMidiFx('midi://arp')");
 }

@@ -2,11 +2,12 @@ module gui_d.transport_model;
 
 import core.stdc.math : expf, sinf;
 import gui_d.theme : FlPalette, FlThemeId, getFlPalette;
-import pb.core : MidiEvent, PbClipType = ClipType, PbPlaybackMode = PlaybackMode,
-  PbPlugin = Plugin, PbProject = Project,
-  PbSequencerChannel = SequencerChannel,
-  PbSequencerPattern = SequencerPattern, PbTimelineClip = TimelineClip,
-  PbTrack = Track, TransportState;
+import pb.core : MidiEvent, PbClipType = ClipType,
+  PbMidiEffectState = MidiEffectState, PbParamInfo = ParamInfo,
+  PbPlaybackMode = PlaybackMode,
+  PbPlugin = Plugin, PbProject = Project, PbSequencerChannel = SequencerChannel,
+  PbSequencerPattern = SequencerPattern,
+  PbTimelineClip = TimelineClip, PbTrack = Track, TransportState;
 import pb.notifications : ChannelDiff, ClipDiff, DeviceTelemetry, Notification,
   PatternDiff, PluginDescription,
   PluginParamDiff, ProjectMetaDiff, StateDiff, StateSync, TrackDiff;
@@ -216,6 +217,16 @@ struct PluginSlotState {
   DeviceTelemetryState telemetry;
 }
 
+/// Pre-generator MIDI effect slot synced from `pb.core.Track.midi_effects`.
+struct MidiEffectSlotState {
+  ulong effectId = 0;
+  int index = 0;
+  string path; // "midi://arp", "midi://scale", "midi://chord", "midi://velocity"
+  string name = "MIDI FX";
+  bool bypassed = false;
+  ParamItemState[] params;
+}
+
 /// Channel Rack generator/sampler row with 16-step sequencer, Graph Editor values, and mixer routing.
 struct ChannelState {
   ulong channelId = 0;
@@ -236,6 +247,7 @@ struct ChannelState {
   float[64] stepShifts; // [0..1]
   MidiEvent[] notes;
   PluginSlotState generatorPlugin;
+  MidiEffectSlotState[] midiEffects;
 
   void initDefaults() @safe {
     foreach (i; 0 .. 64) {
@@ -304,6 +316,7 @@ struct TrackStripState {
   float sendLevel = 0.85f;
   TimelineClipState[] clips;
   PluginSlotState[] plugins; // Up to 10 Mixer FX slots in FL Studio
+  MidiEffectSlotState[] midiEffects;
 }
 
 /// Active MIDI clip state shown in the Piano Roll.
@@ -1358,6 +1371,135 @@ struct TransportModel {
     return c;
   }
 
+  static MidiEffectSlotState makeDefaultMidiEffectSlot(string path, int slotIdx = 0) pure @safe {
+    MidiEffectSlotState slot;
+    slot.index = slotIdx;
+    slot.path = path;
+    slot.bypassed = false;
+    if (path == "midi://arp") {
+      slot.name = "ArpGen";
+      slot.params = [
+        ParamItemState(0, "Mode", 0.0f, 0.0f),
+        ParamItemState(1, "Octaves", 0.0f, 0.0f),
+        ParamItemState(2, "Rate", 4.0f / 7.0f, 4.0f / 7.0f),
+        ParamItemState(3, "Gate", 0.5f, 0.5f),
+        ParamItemState(4, "Swing", 0.0f, 0.0f),
+      ];
+    } else if (path == "midi://scale") {
+      slot.name = "ScaleLock";
+      slot.params = [
+        ParamItemState(0, "Root", 0.0f, 0.0f),
+        ParamItemState(1, "Scale", 0.0f, 0.0f),
+        ParamItemState(2, "Mode", 0.0f, 0.0f),
+      ];
+    } else if (path == "midi://chord") {
+      slot.name = "Chordify";
+      slot.params = [
+        ParamItemState(0, "Interval 1", 0.5f, 0.5f),
+        ParamItemState(1, "Interval 2", 28.0f / 48.0f, 28.0f / 48.0f),
+        ParamItemState(2, "Interval 3", 31.0f / 48.0f, 31.0f / 48.0f),
+        ParamItemState(3, "Interval 4", 0.5f, 0.5f),
+        ParamItemState(4, "Interval 5", 0.5f, 0.5f),
+        ParamItemState(5, "Interval 6", 0.5f, 0.5f),
+        ParamItemState(6, "Strum", 0.0f, 0.0f),
+        ParamItemState(7, "Inversion", 0.0f, 0.0f),
+      ];
+    } else if (path == "midi://velocity") {
+      slot.name = "Humanize";
+      slot.params = [
+        ParamItemState(0, "Curve", 0.5f, 0.5f),
+        ParamItemState(1, "Comp", 0.0f, 0.0f),
+        ParamItemState(2, "Vel Min", 0.0f, 0.0f),
+        ParamItemState(3, "Vel Max", 1.0f, 1.0f),
+        ParamItemState(4, "Vel Jitter", 0.0f, 0.0f),
+        ParamItemState(5, "Timing Ms", 0.0f, 0.0f),
+        ParamItemState(6, "Seed", 0.0f, 0.0f),
+      ];
+    } else {
+      slot.name = "MIDI FX";
+    }
+    return slot;
+  }
+
+  private static MidiEffectSlotState[] convertPbMidiEffects(const(PbMidiEffectState)[] pbEffects) pure @safe {
+    MidiEffectSlotState[] outEffects;
+    foreach (i, const ref mf; pbEffects) {
+      MidiEffectSlotState slot = makeDefaultMidiEffectSlot(mf.path.idup, cast(int)i);
+      slot.effectId = mf.effect_id;
+      slot.index = cast(int)i;
+      if (mf.name.length > 0)
+        slot.name = mf.name.idup;
+      slot.bypassed = mf.bypassed;
+      if (mf.params.length > 0) {
+        slot.params.length = 0;
+        foreach (const ref pm; mf.params) {
+          slot.params ~= ParamItemState(pm.id, pm.name.idup, pm.default_value, pm
+              .current_value);
+        }
+      }
+      outEffects ~= slot;
+    }
+    return outEffects;
+  }
+
+  /// Resolves the mutable MIDI FX chain array for a generator track (`>= 100`) or mixer track (`< 100`).
+  MidiEffectSlotState[]* findMidiEffectsForTrack(int trackIdx) @trusted {
+    if (trackIdx >= 100) {
+      const int chIdx = trackIdx - 100;
+      if (chIdx >= 0 && chIdx < cast(int)channels.length) {
+        return &channels[chIdx].midiEffects;
+      }
+      return null;
+    }
+    foreach (ref t; tracks) {
+      if (t.index == trackIdx)
+        return &t.midiEffects;
+    }
+    return null;
+  }
+
+  void addMidiEffectLocal(int trackIdx, string path) @trusted {
+    if (auto chain = findMidiEffectsForTrack(trackIdx)) {
+      *chain ~= makeDefaultMidiEffectSlot(path, cast(int)(*chain).length);
+    }
+  }
+
+  void removeMidiEffectLocal(int trackIdx, int slotIdx) @trusted {
+    if (auto chain = findMidiEffectsForTrack(trackIdx)) {
+      if (slotIdx >= 0 && slotIdx < cast(int)(*chain).length) {
+        *chain = (*chain)[0 .. slotIdx] ~ (*chain)[slotIdx + 1 .. $];
+        foreach (i, ref s; *chain)
+          s.index = cast(int)i;
+      }
+    }
+  }
+
+  void setMidiEffectBypassLocal(int trackIdx, int slotIdx, bool bypassed) @trusted {
+    if (auto chain = findMidiEffectsForTrack(trackIdx)) {
+      if (slotIdx >= 0 && slotIdx < cast(int)(*chain).length) {
+        (*chain)[slotIdx].bypassed = bypassed;
+      }
+    }
+  }
+
+  void setMidiEffectParamLocal(int trackIdx, int slotIdx, uint paramId, float value) @trusted {
+    if (auto chain = findMidiEffectsForTrack(trackIdx)) {
+      if (slotIdx >= 0 && slotIdx < cast(int)(*chain).length) {
+        float v = value;
+        if (v < 0.0f)
+          v = 0.0f;
+        else if (v > 1.0f)
+          v = 1.0f;
+        foreach (ref pm; (*chain)[slotIdx].params) {
+          if (pm.id == paramId) {
+            pm.currentValue = v;
+            break;
+          }
+        }
+      }
+    }
+  }
+
   private void applyPbTrack(ref const(PbTrack) pbTrk) @safe {
     const int trkIdx = cast(int)pbTrk.track_index;
     if (trkIdx >= 100) {
@@ -1385,6 +1527,7 @@ struct TransportModel {
           channels[chIdx].generatorPlugin = convertPbPlugin(pbTrk.plugins[0],
               byp, mix, true, channels[chIdx].generatorPlugin);
         }
+        channels[chIdx].midiEffects = convertPbMidiEffects(pbTrk.midi_effects);
       }
       return;
     }
@@ -1450,6 +1593,7 @@ struct TransportModel {
       slot.pluginIndex = cast(int)pi;
       t.plugins ~= slot;
     }
+    t.midiEffects = convertPbMidiEffects(pbTrk.midi_effects);
 
     t.clips.length = 0;
     foreach (const ref tc; pbTrk.timeline_clips) {
@@ -1534,6 +1678,7 @@ struct TransportModel {
     ch.soloed = sc.soloed;
     if (hasPrev && prev.uri == ch.uri) {
       ch.generatorPlugin = prev.generatorPlugin;
+      ch.midiEffects = prev.midiEffects.dup;
       ch.steps = prev.steps;
       ch.stepVelocities = prev.stepVelocities;
       ch.stepPitches = prev.stepPitches;
@@ -3192,5 +3337,68 @@ unittest {
     assert(stored.truePeakDb == -1.1f);
     assert(dtModel.tracks[0].plugins[0].telemetry.hasTelemetry);
     assert(dtModel.tracks[0].plugins[0].telemetry.lufsIntegrated == -16.2f);
+  }
+
+  // v2.2 Phase 4: MidiEffectSlotState synced from StateSync (Track.midi_effects)
+  {
+    TransportModel mfModel;
+    mfModel.initDefaultTemplate();
+
+    PbTrack pbGenTrk;
+    pbGenTrk.track_index = 100;
+    PbMidiEffectState mf1;
+    mf1.index = 0;
+    mf1.path = "midi://arp";
+    mf1.name = "ArpGen";
+    mf1.bypassed = false;
+    mf1.effect_id = 9001;
+    PbParamInfo pMode;
+    pMode.id = 0;
+    pMode.name = "Mode";
+    pMode.default_value = 0.0f;
+    pMode.current_value = 0.5f;
+    mf1.params = [pMode];
+    PbMidiEffectState mf2;
+    mf2.index = 1;
+    mf2.path = "midi://scale";
+    mf2.name = "ScaleLock";
+    mf2.bypassed = true;
+    mf2.effect_id = 9002;
+    pbGenTrk.midi_effects = [mf1, mf2];
+
+    TrackDiff td;
+    td.track_index = 100;
+    td.track.set(pbGenTrk);
+    StateDiff sd;
+    sd.track_diffs = [td];
+    StateSync ssMf;
+    ssMf.revision = 1;
+    ssMf.is_full_snapshot = false;
+    ssMf.diff.set(sd);
+    Notification nMf;
+    nMf.state_sync.set(ssMf);
+    mfModel.applyNotification(nMf);
+
+    assert(mfModel.channels[0].midiEffects.length == 2,
+        "Expected Track 100 midi_effects to sync into channels[0].midiEffects");
+    assert(mfModel.channels[0].midiEffects[0].path == "midi://arp");
+    assert(mfModel.channels[0].midiEffects[0].effectId == 9001);
+    assert(!mfModel.channels[0].midiEffects[0].bypassed);
+    assert(mfModel.channels[0].midiEffects[0].params.length == 1 &&
+        mfModel.channels[0].midiEffects[0].params[0].currentValue == 0.5f);
+    assert(mfModel.channels[0].midiEffects[1].path == "midi://scale");
+    assert(mfModel.channels[0].midiEffects[1].bypassed);
+
+    // Also verify local mutation helpers
+    mfModel.addMidiEffectLocal(100, "midi://chord");
+    assert(mfModel.channels[0].midiEffects.length == 3);
+    assert(mfModel.channels[0].midiEffects[2].params.length == 8);
+    mfModel.setMidiEffectBypassLocal(100, 2, true);
+    assert(mfModel.channels[0].midiEffects[2].bypassed);
+    mfModel.setMidiEffectParamLocal(100, 2, 6, 0.4f);
+    assert(mfModel.channels[0].midiEffects[2].params[6].currentValue > 0.39f);
+    mfModel.removeMidiEffectLocal(100, 1);
+    assert(mfModel.channels[0].midiEffects.length == 2);
+    assert(mfModel.channels[0].midiEffects[1].path == "midi://chord");
   }
 }

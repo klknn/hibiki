@@ -1197,6 +1197,21 @@ extern (C) int UIAppMain(string[] args) {
     }
     refreshUi();
   };
+  browserPanel.onAddMidiFx = (string label, string uri) {
+    const int chIdx = (model.selectedChannelIndex >= 0 &&
+        model.selectedChannelIndex < cast(int)model.channels.length) ? model
+      .selectedChannelIndex : 0;
+    const int trkIdx = 100 + chIdx;
+    if (!client.isRunning()) {
+      model.addMidiEffectLocal(trkIdx, uri);
+    }
+    client.sendRequest(makeMidiFxAddRequest(trkIdx, uri));
+    model.hintText = format("Added %s to Channel %d MIDI FX chain", label, chIdx + 1);
+    const string chTitle = (chIdx >= 0 && chIdx < cast(int)model.channels.length) ? (
+        "Fruity Wrapper - " ~ model.channels[chIdx].name) : "Fruity Wrapper";
+    openWrapperForTarget(WrapperTargetKind.CHANNEL_GENERATOR, chIdx, 0, chTitle);
+    refreshUi();
+  };
   browserPanel.onAddSampleClip = (string path) {
     const int targetLane = (model.selectedTrack > 0) ? model.selectedTrack : 1;
     client.sendRequest(makeAddTimelineClipRequest(targetLane, path,
@@ -1809,6 +1824,22 @@ extern (C) int UIAppMain(string[] args) {
   };
   pluginWrapper.onSetMidiSource = (int trackIdx, int plugIdx, int midiTrackIdx) {
     client.sendRequest(makePluginSetMidiSourceRequest(trackIdx, plugIdx, midiTrackIdx));
+    refreshUi();
+  };
+  pluginWrapper.onAddMidiFx = (int trackIdx, string uri) {
+    client.sendRequest(makeMidiFxAddRequest(trackIdx, uri));
+    refreshUi();
+  };
+  pluginWrapper.onRemoveMidiFx = (int trackIdx, int slotIdx) {
+    client.sendRequest(makeMidiFxRemoveRequest(trackIdx, slotIdx));
+    refreshUi();
+  };
+  pluginWrapper.onSetMidiFxBypass = (int trackIdx, int slotIdx, bool bypassed) {
+    client.sendRequest(makeMidiFxBypassRequest(trackIdx, slotIdx, bypassed));
+    refreshUi();
+  };
+  pluginWrapper.onSetMidiFxParam = (int trackIdx, int slotIdx, uint paramId, float value) {
+    client.sendRequest(makeMidiFxSetParamRequest(trackIdx, slotIdx, paramId, value));
     refreshUi();
   };
   pluginWrapper.onShowNativeGui = (int trackIdx, int plugIdx) {

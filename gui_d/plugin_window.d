@@ -1233,4 +1233,38 @@ unittest {
   pw.onMouseEvent(new MouseEvent(MouseAction.ButtonDown, MouseButton.Right,
       MouseFlag.RButton, miX, miY));
   assert(lastMidiTrack == -1 && model.tracks[1].plugins[0].midiSourceTrackIndex == -1);
+
+  // v2.2 Phase 3: Unified factory preset dropdown for 4 flagship synths + 4 key FX
+  struct PresetExpect {
+    string name;
+    string uri;
+    bool isInst;
+    string secondPresetName;
+    int expectedParamCount;
+  }
+
+  static immutable PresetExpect[8] PHASE3_PRESETS = [
+    PresetExpect("PrismWT", "builtin://prism_wt", true, "Warm Analog Pad", 80),
+    PresetExpect("Nebula", "builtin://nebula", true, "Frozen Pad", 19),
+    PresetExpect("Resona", "builtin://resona", true, "Concert Marimba", 16),
+    PresetExpect("Harmonia", "builtin://harmonia", true, "Glass Prism Pad",
+        18),
+    PresetExpect("Flare", "builtin://flare", false, "Tape Saturation", 22),
+    PresetExpect("ChronoCut", "builtin://chronocut", false,
+        "Trance Gate 1/8", 8),
+    PresetExpect("AetherVerb", "builtin://aetherverb", false,
+        "Angel Shimmer", 13),
+    PresetExpect("Kasset", "builtin://kasset", false, "Ping-Pong 1/8D", 15),
+  ];
+  foreach (const ref pe; PHASE3_PRESETS) {
+    auto slot = TransportModel.makeDefaultPluginSlot(pe.name, pe.uri, pe.isInst, 0);
+    assert(slot.presets.length == 6 && slot.presets[1] == pe.secondPresetName,
+        "Expected 6 curated factory presets for " ~ pe.name);
+    int emitted = 0;
+    pw.onSetParam = (int t, int p, uint pid, float v) { ++emitted; };
+    pw.applySelectedPreset(&slot, 100, 1);
+    assert(slot.presetIndex == 1 && emitted == pe.expectedParamCount,
+        "Expected unified preset dropdown to emit all curated parameters for " ~
+        pe.name);
+  }
 }

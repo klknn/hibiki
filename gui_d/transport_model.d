@@ -583,6 +583,75 @@ struct TransportModel {
     return getFlPalette(themeId);
   }
 
+  /// Returns curated factory preset names for built-in flagship synths & FX, or generic defaults.
+  static string[] curatedPresetsForUri(string uri) @safe {
+    switch (uri) {
+    case "builtin://sylph":
+      return [
+        "Trance Lead", "Hard Kick", "909 Punch", "Pluck", "Hive Pad", "Psy Bass"
+      ];
+    case "builtin://prism_wt":
+      return [
+        "Saw Morph Lead", "Warm Analog Pad", "Vocal Choir", "FM Glass Bell",
+        "Sub Wobble Bass", "Digital Acid"
+      ];
+    case "builtin://nebula":
+      return [
+        "Shimmer Cloud", "Frozen Pad", "Percussive Grains", "Vinyl Texture",
+        "Octave Mist", "Looping Drone"
+      ];
+    case "builtin://resona":
+      return [
+        "Acoustic Pluck", "Concert Marimba", "Tubular Bell", "Bowed Cello",
+        "Metallic Plate", "Muted Nylon"
+      ];
+    case "builtin://harmonia":
+      return [
+        "Sawtooth Organ", "Glass Prism Pad", "Hollow Clarinet", "Octave Choir",
+        "Blurred Strings", "Metallic Shimmer"
+      ];
+    case "builtin://flare":
+      return [
+        "Warm Tube Bus", "Tape Saturation", "Parallel Crunch", "3-Band Master",
+        "Mid-Side Exciter", "Wavefold Lead"
+      ];
+    case "builtin://chronocut":
+      return [
+        "Half-Time Drop", "Trance Gate 1/8", "Tape Stop Break",
+        "Reverse Swell", "1/16 Stutter", "Sidechain Pump"
+      ];
+    case "builtin://aetherverb":
+      return [
+        "Concert Hall", "Angel Shimmer", "Sub Shimmer Drone",
+        "Small Studio Room", "Frozen Nebula", "Ducked Vocal Plate"
+      ];
+    case "builtin://kasset":
+      return [
+        "Warm Tape Echo", "Ping-Pong 1/8D", "Lo-Fi Wobble", "Dub Space Delay",
+        "Mid-Side Slapback", "Diffused Cloud"
+      ];
+    default:
+      return ["Default", "Warm Analog", "Punchy Club", "Wide Stereo", "Init"];
+    }
+  }
+
+  static bool hasCuratedPresets(string uri) pure nothrow @safe {
+    switch (uri) {
+    case "builtin://sylph":
+    case "builtin://prism_wt":
+    case "builtin://nebula":
+    case "builtin://resona":
+    case "builtin://harmonia":
+    case "builtin://flare":
+    case "builtin://chronocut":
+    case "builtin://aetherverb":
+    case "builtin://kasset":
+      return true;
+    default:
+      return false;
+    }
+  }
+
   /// Creates a metadata-only plugin slot stub (no fabricated dummy parameters;
   /// real parameters are populated exclusively by Engine `StateSync` / `ParamList`).
   static PluginSlotState makeDefaultPluginSlot(string name, string uri, bool isInst,
@@ -594,15 +663,7 @@ struct TransportModel {
     slot.enabled = true;
     slot.mix = 1.0f;
     slot.isInstrument = isInst;
-    if (uri == "builtin://sylph") {
-      slot.presets = [
-        "Trance Lead", "Hard Kick", "909 Punch", "Pluck", "Hive Pad", "Psy Bass"
-      ];
-    } else {
-      slot.presets = [
-        "Default", "Warm Analog", "Punchy Club", "Wide Stereo", "Init"
-      ];
-    }
+    slot.presets = curatedPresetsForUri(uri);
     return slot;
   }
 
@@ -1217,14 +1278,8 @@ struct TransportModel {
       pbPlug.sidechain_track_index.value : -1;
     slot.midiSourceTrackIndex = pbPlug.midi_source_track_index.hasValue ?
       pbPlug.midi_source_track_index.value : -1;
-    if (slot.uri == "builtin://sylph") {
-      slot.presets = [
-        "Trance Lead", "Hard Kick", "909 Punch", "Pluck", "Hive Pad", "Psy Bass"
-      ];
-    } else if (slot.presets.length == 0) {
-      slot.presets = [
-        "Default", "Warm Analog", "Punchy Club", "Wide Stereo", "Init"
-      ];
+    if (hasCuratedPresets(slot.uri) || slot.presets.length == 0) {
+      slot.presets = curatedPresetsForUri(slot.uri);
     }
     if (pbPlug.params.length > 0) {
       slot.params.length = 0;
@@ -2019,15 +2074,8 @@ struct TransportModel {
         slot.enabled = !pl.bypassed;
         if (pl.mix.hasValue)
           slot.mix = pl.mix.value;
-        if (slot.uri == "builtin://sylph") {
-          slot.presets = [
-            "Trance Lead", "Hard Kick", "909 Punch", "Pluck", "Hive Pad",
-            "Psy Bass"
-          ];
-        } else if (slot.presets.length == 0) {
-          slot.presets = [
-            "Default", "Warm Analog", "Punchy Club", "Wide Stereo", "Init"
-          ];
+        if (hasCuratedPresets(slot.uri) || slot.presets.length == 0) {
+          slot.presets = curatedPresetsForUri(slot.uri);
         }
         ParamItemState[] prevParams = slot.params.dup;
         slot.params.length = 0;

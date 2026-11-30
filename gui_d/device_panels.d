@@ -574,16 +574,361 @@ public immutable string[6] SYLPH_PRESET_NAMES = [
   "Trance Lead", "Hard Kick", "909 Punch", "Pluck", "Hive Pad", "Psy Bass",
 ];
 
-/// Applies built-in factory preset `presetIdx` directly into `plug.params` & updates `ui.sylphPresetIdx`.
+/// Applies built-in factory preset `presetIdx` directly into `plug.params`.
 bool applyBuiltinDevicePreset(PluginSlotState* plug, ref BuiltinDeviceUiState ui, int presetIdx) @safe {
-  if (!plug || resolveBuiltinDeviceKind(plug) != BuiltinDeviceKind.SYLPH)
+  if (!plug)
     return false;
   const int idx = ((presetIdx % 6) + 6) % 6;
-  ui.sylphPresetIdx = idx;
-  foreach (uint pid; 0 .. 71) {
-    writePlugParam(plug, pid, SYLPH_PRESETS[idx][pid], SYLPH_PRESETS[0][pid]);
+  const auto kind = resolveBuiltinDeviceKind(plug);
+  if (kind == BuiltinDeviceKind.SYLPH) {
+    ui.sylphPresetIdx = idx;
+    foreach (uint pid; 0 .. 71) {
+      writePlugParam(plug, pid, SYLPH_PRESETS[idx][pid], SYLPH_PRESETS[0][pid]);
+    }
+    return true;
   }
-  return true;
+  if (kind == BuiltinDeviceKind.PRISM_WT) {
+    // Initialize all 80 PrismWT parameters to clean defaults then apply curated overrides
+    foreach (uint pid; 0 .. 80) {
+      float defVal = 0.0f;
+      if (pid == 4 || pid == 5 || pid == 6 || pid == 8 || pid == 13 || pid == 14 ||
+          pid == 15 || pid == 17 || pid == 19 || pid == 26 || pid == 56 || pid == 59 ||
+          pid == 62 || pid == 65 || pid == 68 || pid == 71 || pid == 74 || pid == 77)
+        defVal = 0.5f;
+      else if (pid == 7)
+        defVal = 0.8f;
+      else if (pid == 25 || pid == 27 || pid == 37 || pid == 39)
+        defVal = 0.25f;
+      else if (pid == 28)
+        defVal = 0.85f;
+      else if (pid == 29)
+        defVal = 0.15f;
+      else if (pid == 32 || pid == 79)
+        defVal = 1.0f;
+      else if (pid == 36)
+        defVal = 0.02f;
+      else if (pid == 38 || pid == 78)
+        defVal = 0.8f;
+      writePlugParam(plug, pid, defVal, defVal);
+    }
+    switch (idx) {
+    case 0: // Saw Morph Lead
+      writePlugParam(plug, 0, 0.0f, 0.0f);
+      writePlugParam(plug, 1, 0.65f, 0.0f);
+      writePlugParam(plug, 7, 0.85f, 0.8f);
+      writePlugParam(plug, 9, 0.2f, 0.0f);
+      writePlugParam(plug, 10, 0.35f, 0.0f);
+      writePlugParam(plug, 16, 0.55f, 0.0f);
+      writePlugParam(plug, 23, 3.0f / 7.0f, 0.0f);
+      writePlugParam(plug, 25, 0.35f, 0.25f);
+      writePlugParam(plug, 26, 0.70f, 0.5f);
+      writePlugParam(plug, 27, 0.25f, 0.25f);
+      writePlugParam(plug, 28, 0.78f, 0.85f);
+      writePlugParam(plug, 29, 0.22f, 0.15f);
+      writePlugParam(plug, 54, 2.0f / 7.0f, 0.0f);
+      writePlugParam(plug, 55, 7.0f / 12.0f, 0.0f);
+      writePlugParam(plug, 56, 0.675f, 0.5f);
+      break;
+    case 1: // Warm Analog Pad
+      writePlugParam(plug, 0, 0.2f, 0.0f);
+      writePlugParam(plug, 1, 0.25f, 0.0f);
+      writePlugParam(plug, 7, 0.75f, 0.8f);
+      writePlugParam(plug, 9, 0.2f, 0.0f);
+      writePlugParam(plug, 10, 0.70f, 0.0f);
+      writePlugParam(plug, 16, 0.65f, 0.0f);
+      writePlugParam(plug, 23, 5.0f / 7.0f, 0.0f);
+      writePlugParam(plug, 24, 1.0f / 3.0f, 0.0f);
+      writePlugParam(plug, 25, 0.45f, 0.25f);
+      writePlugParam(plug, 26, 0.90f, 0.5f);
+      writePlugParam(plug, 27, 0.0f, 0.25f);
+      writePlugParam(plug, 28, 0.58f, 0.85f);
+      writePlugParam(plug, 29, 0.18f, 0.15f);
+      writePlugParam(plug, 36, 0.12f, 0.02f);
+      writePlugParam(plug, 37, 0.35f, 0.25f);
+      writePlugParam(plug, 38, 0.88f, 0.8f);
+      writePlugParam(plug, 39, 0.55f, 0.25f);
+      break;
+    case 2: // Vocal Choir
+      writePlugParam(plug, 0, 0.6f, 0.0f);
+      writePlugParam(plug, 1, 0.45f, 0.0f);
+      writePlugParam(plug, 7, 0.85f, 0.8f);
+      writePlugParam(plug, 9, 0.6f, 0.0f);
+      writePlugParam(plug, 10, 0.75f, 0.0f);
+      writePlugParam(plug, 16, 0.60f, 0.0f);
+      writePlugParam(plug, 23, 4.0f / 7.0f, 0.0f);
+      writePlugParam(plug, 24, 1.0f, 0.0f);
+      writePlugParam(plug, 25, 0.30f, 0.25f);
+      writePlugParam(plug, 26, 0.85f, 0.5f);
+      writePlugParam(plug, 35, 0.5f, 0.0f);
+      writePlugParam(plug, 28, 0.72f, 0.85f);
+      writePlugParam(plug, 29, 0.25f, 0.15f);
+      writePlugParam(plug, 31, 0.75f, 0.0f);
+      writePlugParam(plug, 32, 0.65f, 1.0f);
+      writePlugParam(plug, 33, 0.20f, 0.0f);
+      writePlugParam(plug, 36, 0.10f, 0.02f);
+      writePlugParam(plug, 39, 0.45f, 0.25f);
+      break;
+    case 3: // FM Glass Bell
+      writePlugParam(plug, 0, 0.8f, 0.0f);
+      writePlugParam(plug, 1, 0.35f, 0.0f);
+      writePlugParam(plug, 2, 1.0f, 0.0f);
+      writePlugParam(plug, 3, 0.35f, 0.0f);
+      writePlugParam(plug, 7, 0.85f, 0.8f);
+      writePlugParam(plug, 9, 0.4f, 0.0f);
+      writePlugParam(plug, 10, 0.60f, 0.0f);
+      writePlugParam(plug, 16, 0.45f, 0.0f);
+      writePlugParam(plug, 27, 0.0f, 0.25f);
+      writePlugParam(plug, 28, 0.88f, 0.85f);
+      writePlugParam(plug, 36, 0.005f, 0.02f);
+      writePlugParam(plug, 37, 0.45f, 0.25f);
+      writePlugParam(plug, 38, 0.25f, 0.8f);
+      writePlugParam(plug, 39, 0.55f, 0.25f);
+      break;
+    case 4: // Sub Wobble Bass
+      writePlugParam(plug, 0, 0.0f, 0.0f);
+      writePlugParam(plug, 1, 0.85f, 0.0f);
+      writePlugParam(plug, 2, 0.4f, 0.0f);
+      writePlugParam(plug, 3, 0.40f, 0.0f);
+      writePlugParam(plug, 4, 0.25f, 0.5f);
+      writePlugParam(plug, 7, 0.85f, 0.8f);
+      writePlugParam(plug, 19, 0.25f, 0.5f);
+      writePlugParam(plug, 20, 0.75f, 0.0f);
+      writePlugParam(plug, 28, 0.45f, 0.85f);
+      writePlugParam(plug, 29, 0.45f, 0.15f);
+      writePlugParam(plug, 30, 0.35f, 0.0f);
+      writePlugParam(plug, 49, 0.45f, 0.0f);
+      writePlugParam(plug, 54, 4.0f / 7.0f, 0.0f);
+      writePlugParam(plug, 55, 7.0f / 12.0f, 0.0f);
+      writePlugParam(plug, 56, 0.70f, 0.5f);
+      writePlugParam(plug, 78, 0.82f, 0.8f);
+      break;
+    default: // Digital Acid
+      writePlugParam(plug, 0, 0.4f, 0.0f);
+      writePlugParam(plug, 1, 0.75f, 0.0f);
+      writePlugParam(plug, 2, 0.2f, 0.0f);
+      writePlugParam(plug, 3, 0.45f, 0.0f);
+      writePlugParam(plug, 7, 0.90f, 0.8f);
+      writePlugParam(plug, 28, 0.48f, 0.85f);
+      writePlugParam(plug, 29, 0.62f, 0.15f);
+      writePlugParam(plug, 30, 0.40f, 0.0f);
+      writePlugParam(plug, 38, 0.55f, 0.8f);
+      writePlugParam(plug, 41, 0.18f, 0.0f);
+      writePlugParam(plug, 42, 0.10f, 0.0f);
+      writePlugParam(plug, 54, 2.0f / 7.0f, 0.0f);
+      writePlugParam(plug, 55, 7.0f / 12.0f, 0.0f);
+      writePlugParam(plug, 56, 0.775f, 0.5f);
+      break;
+    }
+    return true;
+  }
+  if (kind == BuiltinDeviceKind.NEBULA) {
+    static immutable float[19][6] NB_PRESETS = [
+      [
+        1.0f, 0.30f, 0.35f, 0.45f, 0.65f, 0.50f, 0.12f, 0.0f, 0.80f, 0.0f,
+        0.08f, 0.30f, 0.85f, 0.50f, 0.85f, 0.15f, 0.47f, 0.82f, 1.0f
+      ],
+      [
+        0.5f, 0.45f, 0.08f, 0.65f, 0.55f, 0.50f, 0.04f, 1.0f / 3.0f, 0.65f,
+        0.0f, 0.12f, 0.30f, 0.90f, 0.60f, 0.72f, 0.12f, 0.47f, 0.80f, 1.0f
+      ],
+      [
+        0.0f, 0.20f, 0.18f, 0.15f, 0.75f, 0.50f, 0.08f, 1.0f, 0.60f, 0.0f,
+        0.005f, 0.25f, 0.65f, 0.20f, 0.90f, 0.20f, 0.47f, 0.85f, 1.0f
+      ],
+      [
+        1.0f, 0.55f, 0.45f, 0.28f, 0.50f, 0.48f, 0.18f, 2.0f / 3.0f, 0.55f,
+        0.0f, 0.06f, 0.30f, 0.80f, 0.35f, 0.58f, 0.22f, 0.47f, 0.82f, 1.0f
+      ],
+      [
+        1.0f, 0.35f, 0.28f, 0.50f, 0.70f, 0.75f, 0.05f, 0.0f, 0.90f, 0.0f,
+        0.10f, 0.25f, 0.85f, 0.55f, 0.82f, 0.18f, 0.47f, 0.80f, 1.0f
+      ],
+      [
+        0.5f, 0.25f, 0.12f, 0.75f, 0.60f, 0.25f, 0.02f, 1.0f / 3.0f, 0.70f,
+        0.0f, 0.10f, 0.30f, 0.92f, 0.50f, 0.62f, 0.25f, 0.47f, 0.84f, 1.0f
+      ],
+    ];
+    foreach (uint pid; 0 .. 19)
+      writePlugParam(plug, pid, NB_PRESETS[idx][pid], NB_PRESETS[0][pid]);
+    return true;
+  }
+  if (kind == BuiltinDeviceKind.RESONA) {
+    static immutable float[16][6] RS_PRESETS = [
+      [
+        0.0f, 1.0f / 3.0f, 0.88f, 0.55f, 0.18f, 0.25f, 0.75f, 0.68f, 0.35f,
+        0.0f, 0.02f, 0.50f, 0.45f, 0.50f, 0.82f, 1.0f
+      ],
+      [
+        1.0f, 0.0f, 0.90f, 0.42f, 0.15f, 0.35f, 0.68f, 0.62f, 0.30f,
+        1.0f / 3.0f, 0.05f, 0.48f, 0.55f, 0.50f, 0.84f, 1.0f
+      ],
+      [
+        1.0f, 0.0f, 0.92f, 0.85f, 0.10f, 0.12f, 0.88f, 0.88f, 0.65f,
+        2.0f / 3.0f, 0.22f, 0.55f, 0.70f, 0.50f, 0.80f, 1.0f
+      ],
+      [
+        0.0f, 1.0f, 0.85f, 0.45f, 0.65f, 0.28f, 0.62f, 0.75f, 0.45f, 0.0f,
+        0.0f, 0.50f, 0.50f, 0.50f, 0.82f, 1.0f
+      ],
+      [
+        1.0f, 2.0f / 3.0f, 0.88f, 0.78f, 0.22f, 0.18f, 0.82f, 0.80f, 0.55f,
+        1.0f, 0.35f, 0.65f, 0.80f, 0.50f, 0.80f, 1.0f
+      ],
+      [
+        0.0f, 0.0f, 0.85f, 0.25f, 0.20f, 0.55f, 0.42f, 0.48f, 0.22f, 0.0f,
+        0.0f, 0.45f, 0.35f, 0.50f, 0.85f, 1.0f
+      ],
+    ];
+    foreach (uint pid; 0 .. 16)
+      writePlugParam(plug, pid, RS_PRESETS[idx][pid], RS_PRESETS[0][pid]);
+    return true;
+  }
+  if (kind == BuiltinDeviceKind.HARMONIA) {
+    static immutable float[18][6] HM_PRESETS = [
+      [
+        0.82f, 0.12f, 0.50f, 0.50f, 0.50f, 0.20f, 0.50f, 0.30f, 0.0f, 0.0f,
+        0.55f, 0.01f, 0.20f, 0.90f, 0.25f, 0.45f, 0.80f, 1.0f
+      ],
+      [
+        0.76f, 0.28f, 0.45f, 0.55f, 0.68f, 0.45f, 0.65f, 0.40f, 0.20f, 0.30f,
+        0.62f, 0.10f, 0.35f, 0.85f, 0.55f, 0.80f, 0.78f, 1.0f
+      ],
+      [
+        0.64f, 0.20f, 0.55f, 0.60f, 0.50f, 0.85f, 0.10f, 0.0f, 0.05f, 0.05f,
+        0.42f, 0.03f, 0.25f, 0.82f, 0.25f, 0.35f, 0.82f, 1.0f
+      ],
+      [
+        0.70f, 0.35f, 0.40f, 0.45f, 0.52f, 0.75f, 0.72f, 0.85f, 0.18f, 0.25f,
+        0.50f, 0.08f, 0.30f, 0.88f, 0.48f, 0.75f, 0.80f, 1.0f
+      ],
+      [
+        0.68f, 0.15f, 0.60f, 0.40f, 0.54f, 0.35f, 0.55f, 0.25f, 0.35f, 0.45f,
+        0.48f, 0.12f, 0.30f, 0.90f, 0.55f, 0.85f, 0.80f, 1.0f
+      ],
+      [
+        0.88f, 0.42f, 0.35f, 0.65f, 0.82f, 0.60f, 0.80f, 0.65f, 0.10f, 0.35f,
+        0.70f, 0.01f, 0.35f, 0.65f, 0.50f, 0.90f, 0.78f, 1.0f
+      ],
+    ];
+    foreach (uint pid; 0 .. 18)
+      writePlugParam(plug, pid, HM_PRESETS[idx][pid], HM_PRESETS[0][pid]);
+    return true;
+  }
+  if (kind == BuiltinDeviceKind.FLARE) {
+    static immutable float[22][6] FL_PRESETS = [
+      [
+        0.0f, 0.5f, 1.0f / 6.0f, 0.35f, 0.56f, 1.0f, 0.0f, 0.20f, 0.5f, 0.0f,
+        0.0f, 0.20f, 0.5f, 0.0f, 0.35f, 0.50f, 0.0f, 0.5f, 0.2f, 0.50f, 0.75f,
+        1.0f
+      ],
+      [
+        0.2f, 0.5f, 2.0f / 6.0f, 0.48f, 0.52f, 1.0f, 0.0f, 0.30f, 0.5f, 0.60f,
+        0.0f, 0.20f, 0.5f, 0.0f, 0.35f, 0.50f, 0.0f, 0.5f, 0.2f, 0.48f, 0.85f,
+        1.0f
+      ],
+      [
+        0.4f, 0.5f, 3.0f / 6.0f, 0.65f, 0.50f, 0.80f, 1.0f, 0.55f, 0.55f, 0.70f,
+        0.0f, 0.25f, 0.5f, 0.40f, 0.35f, 0.50f, 0.0f, 0.5f, 0.2f, 0.46f, 0.65f,
+        1.0f
+      ],
+      [
+        0.6f, 1.0f, 2.0f / 6.0f, 0.30f, 0.50f, 0.75f, 1.0f / 6.0f, 0.40f, 0.54f,
+        0.80f, 0.0f, 0.45f, 0.50f, 0.70f, 0.30f, 0.62f, 0.0f, 0.5f, 0.2f, 0.50f,
+        0.80f, 1.0f
+      ],
+      [
+        0.8f, 0.5f, 1.0f / 6.0f, 0.32f, 0.52f, 0.80f, 1.0f, 0.52f, 0.58f, 0.85f,
+        0.0f, 0.20f, 0.5f, 0.50f, 0.35f, 0.50f, 0.0f, 0.5f, 0.2f, 0.50f, 0.75f,
+        1.0f
+      ],
+      [
+        0.2f, 1.0f, 4.0f / 6.0f, 0.72f, 0.55f, 1.0f, 3.0f / 6.0f, 0.50f, 0.50f,
+        0.65f, 0.0f, 0.20f, 0.5f, 0.0f, 0.35f, 0.50f, 0.0f, 0.5f, 0.2f, 0.45f,
+        0.90f, 1.0f
+      ],
+    ];
+    foreach (uint pid; 0 .. 22)
+      writePlugParam(plug, pid, FL_PRESETS[idx][pid], FL_PRESETS[0][pid]);
+    return true;
+  }
+  if (kind == BuiltinDeviceKind.CHRONOCUT) {
+    static immutable float[8][6] CC_PRESETS = [
+      [1.0f / 11.0f, 0.0f, 1.0f, 0.0f, 1.0f, 0.25f, 1.0f, 1.0f],
+      [0.0f, 2.0f / 11.0f, 0.0f, 1.0f, 0.0f, 0.15f, 1.0f, 1.0f],
+      [4.0f / 11.0f, 0.0f, 1.0f, 0.0f, 0.0f, 0.20f, 1.0f, 1.0f],
+      [3.0f / 11.0f, 5.0f / 11.0f, 0.85f, 0.65f, 1.0f, 0.30f, 0.90f, 1.0f],
+      [7.0f / 11.0f, 7.0f / 11.0f, 0.80f, 0.70f, 0.0f, 0.12f, 0.90f, 1.0f],
+      [0.0f, 1.0f / 11.0f, 0.0f, 0.90f, 0.0f, 0.20f, 1.0f, 1.0f],
+    ];
+    foreach (uint pid; 0 .. 8)
+      writePlugParam(plug, pid, CC_PRESETS[idx][pid], CC_PRESETS[0][pid]);
+    ui.chronoSyncedTimeSlot = -1;
+    ui.chronoSyncedVolSlot = -1;
+    return true;
+  }
+  if (kind == BuiltinDeviceKind.AETHERVERB) {
+    static immutable float[13][6] AV_PRESETS = [
+      [
+        0.0f, 0.55f, 0.78f, 0.35f, 0.0f, 1.0f, 0.0f, 0.12f, 0.0f, 0.25f, 0.0f,
+        0.42f, 1.0f
+      ],
+      [
+        1.0f / 3.0f, 0.70f, 0.86f, 0.22f, 0.65f, 1.0f, 0.0f, 0.15f, 0.0f,
+        0.40f, 0.10f, 0.50f, 1.0f
+      ],
+      [
+        2.0f / 3.0f, 0.85f, 0.90f, 0.45f, 0.55f, 0.0f, 0.0f, 0.10f, 0.0f,
+        0.35f, 0.0f, 0.55f, 1.0f
+      ],
+      [
+        1.0f, 0.20f, 0.35f, 0.40f, 0.0f, 1.0f, 0.0f, 0.04f, 0.0f, 0.10f, 0.0f,
+        0.30f, 1.0f
+      ],
+      [
+        0.0f, 0.65f, 0.95f, 0.20f, 0.40f, 1.0f, 1.0f, 0.08f, 0.0f, 0.50f, 0.0f,
+        0.60f, 1.0f
+      ],
+      [
+        1.0f / 3.0f, 0.60f, 0.68f, 0.28f, 0.15f, 1.0f, 0.0f, 0.35f, 1.0f,
+        0.22f, 0.55f, 0.45f, 1.0f
+      ],
+    ];
+    foreach (uint pid; 0 .. 13)
+      writePlugParam(plug, pid, AV_PRESETS[idx][pid], AV_PRESETS[0][pid]);
+    return true;
+  }
+  if (kind == BuiltinDeviceKind.KASSET) {
+    static immutable float[15][6] KS_PRESETS = [
+      [
+        0.0f, 1.0f, 10.0f / 15.0f, 10.0f / 15.0f, 0.45f, 0.35f, 0.22f, 0.15f,
+        0.18f, 0.15f, 0.72f, 0.12f, 0.0f, 0.38f, 1.0f
+      ],
+      [
+        0.5f, 1.0f, 9.0f / 15.0f, 10.0f / 15.0f, 0.55f, 0.28f, 0.18f, 0.12f,
+        0.25f, 0.20f, 0.78f, 0.15f, 0.20f, 0.42f, 1.0f
+      ],
+      [
+        0.0f, 0.0f, 0.32f, 0.38f, 0.50f, 0.72f, 0.75f, 0.65f, 0.30f, 0.30f,
+        0.48f, 0.25f, 0.0f, 0.50f, 1.0f
+      ],
+      [
+        0.5f, 1.0f, 10.0f / 15.0f, 12.0f / 15.0f, 0.76f, 0.58f, 0.35f, 0.25f,
+        0.45f, 0.32f, 0.58f, 0.52f, 0.35f, 0.48f, 1.0f
+      ],
+      [
+        1.0f, 0.0f, 0.14f, 0.22f, 0.25f, 0.40f, 0.15f, 0.10f, 0.10f, 0.18f,
+        0.80f, 0.10f, 0.0f, 0.35f, 1.0f
+      ],
+      [
+        0.0f, 1.0f, 7.0f / 15.0f, 9.0f / 15.0f, 0.68f, 0.30f, 0.28f, 0.20f,
+        0.85f, 0.22f, 0.68f, 0.18f, 0.40f, 0.52f, 1.0f
+      ],
+    ];
+    foreach (uint pid; 0 .. 15)
+      writePlugParam(plug, pid, KS_PRESETS[idx][pid], KS_PRESETS[0][pid]);
+    return true;
+  }
+  return false;
 }
 
 /// Interactive vertical fader bar descriptor (bottom=0.0 -> top=1.0).
@@ -2509,13 +2854,13 @@ DeviceLayout buildBuiltinDeviceLayout(Rect bodyRc, const(PluginSlotState)* plug,
       appendKnobRow(dl.knobs, dl.footerRc, plug, [
         23u, 24u, 25u, 26u, 20u, 22u, 78u
       ], ["Voices", "U.Mode", "Detune", "Spread", "Sub", "Noise", "Volume"],
-          [0.0f, 0.0f, 0.25f, 0.5f, 0.0f, 0.0f, 0.75f], [
-            format("%dv", uVoices), PW_UNI_MODES[uModeIdx < 4 ? uModeIdx : 0],
-            formatPercent(uD), formatPercent(uS), formatPercent(subL),
-            formatPercent(noiL), formatPercent(vol)
+        [0.0f, 0.0f, 0.25f, 0.5f, 0.0f, 0.0f, 0.75f], [
+          format("%dv", uVoices), PW_UNI_MODES[uModeIdx < 4 ? uModeIdx : 0],
+          formatPercent(uD), formatPercent(uS), formatPercent(subL),
+          formatPercent(noiL), formatPercent(vol)
       ], [
-            pal.accentCyan, pal.accentPurple, pal.accentOrange, pal.accentCyan,
-            pal.accentGreen, pal.accentOrange, pal.accentGreen
+          pal.accentCyan, pal.accentPurple, pal.accentOrange, pal.accentCyan,
+          pal.accentGreen, pal.accentOrange, pal.accentGreen
       ], pal);
       break;
     }
@@ -2580,7 +2925,7 @@ DeviceLayout buildBuiltinDeviceLayout(Rect bodyRc, const(PluginSlotState)* plug,
       ], [0.25f, 0.1f, 0.35f, 0.45f, 0.5f, 0.0f], [
         formatPercent(pos), formatPercent(spr),
         format("%.0fms", 10.0f + gsz * 490.0f), format("%.1fHz",
-          1.0f + den * 59.0f), format("%+.1fst", (pit - 0.5f) * 48.0f),
+            1.0f + den * 59.0f), format("%+.1fst", (pit - 0.5f) * 48.0f),
         formatPercent(pRnd)
       ], [
         pal.accentCyan, pal.accentPurple, pal.accentOrange, pal.accentGreen,

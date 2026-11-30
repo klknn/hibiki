@@ -886,12 +886,15 @@ private bool decodeScalarValue(T)(ref const(ubyte)[] buf, WireType wt, ref T tar
   }
 }
 
-private void appendToSlice(T)(ref T[] slice, auto ref T elem, ref Arena arena) pure nothrow @nogc @safe {
+private bool appendToSlice(T)(ref T[] slice, auto ref T elem, ref Arena arena) pure nothrow @nogc @safe {
   size_t oldLen = slice.length;
-  slice = arena.reallocSlice!T(slice, oldLen + 1);
-  if (slice.length > oldLen) {
-    slice[oldLen] = elem;
+  T[] grown = arena.reallocSlice!T(slice, oldLen + 1);
+  if (grown.length <= oldLen) {
+    return false;
   }
+  grown[oldLen] = elem;
+  slice = grown;
+  return true;
 }
 
 private void clearOneofGroup(T, string groupName, uint keepFieldNum)(ref T msg) pure nothrow @nogc @safe {
@@ -935,7 +938,9 @@ private bool decodeField(FieldT)(ref const(ubyte)[] buf, WireType wt,
           if (!decodeScalarValue!ElemT(sub, wireTypeFor!ElemT, elem, arena)) {
             return false;
           }
-          appendToSlice!ElemT(fieldVal, elem, arena);
+          if (!appendToSlice!ElemT(fieldVal, elem, arena)) {
+            return false;
+          }
         }
         return true;
       }
@@ -944,8 +949,7 @@ private bool decodeField(FieldT)(ref const(ubyte)[] buf, WireType wt,
     if (!decodeScalarValue!ElemT(buf, wt, singleElem, arena)) {
       return false;
     }
-    appendToSlice!ElemT(fieldVal, singleElem, arena);
-    return true;
+    return appendToSlice!ElemT(fieldVal, singleElem, arena);
   } else {
     return decodeScalarValue!FieldT(buf, wt, fieldVal, arena);
   }

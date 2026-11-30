@@ -193,6 +193,7 @@ struct ProjectCmd {
     ACTION_LIST_HISTORY = 10,
     ACTION_SWITCH_HISTORY_NODE = 11,
     ACTION_EXPORT_STEMS = 12,
+    ACTION_SET_TEMPO_MAP = 13,
   }
 
   @ProtoField(1) Action action = Action.ACTION_UNSPECIFIED;
@@ -202,6 +203,8 @@ struct ProjectCmd {
   @ProtoField(5) ProtoOptional!(int) branch_index;
   @ProtoField(6) bool export_float32 = false;
   @ProtoField(7) float tail_sec = 0.0f;
+  @ProtoField(8) pb.core.TempoEvent[] tempo_events;
+  @ProtoField(9) pb.core.TimeSigEvent[] time_sig_events;
 }
 
 struct SetPluginHostMode {

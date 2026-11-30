@@ -207,6 +207,8 @@ message ProjectCmd {
         11;  // Jump to target_node_id in the Undo Tree via LCA path
     ACTION_EXPORT_STEMS =
         12;  // Batch multi-stem export (Master + active inserts, Phase 6)
+    ACTION_SET_TEMPO_MAP =
+        13;  // Replace project tempo & time-signature map (v2.2 Phase 5)
   }
   Action action = 1;
   string path = 2;
@@ -216,6 +218,8 @@ message ProjectCmd {
       5;                    // Optional child branch index for ACTION_REDO
   bool export_float32 = 6;  // true = 32-bit IEEE float WAV, false = 16-bit PCM
   float tail_sec = 7;       // Optional tail duration for stem export
+  repeated hibiki.pb.core.TempoEvent tempo_events = 8;
+  repeated hibiki.pb.core.TimeSigEvent time_sig_events = 9;
 }
 
 // ─── Settings ───────────────────────────────────────────────────────

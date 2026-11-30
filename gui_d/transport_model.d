@@ -328,6 +328,20 @@ struct HistoryTreeNodeState {
   ulong[] childrenIds;
 }
 
+/// Tempo map event synced from `pb.core.Project.tempo_events`.
+struct TempoEventState {
+  double beat = 0.0;
+  double bpm = 140.0;
+  bool isRamp = false;
+}
+
+/// Time-signature event synced from `pb.core.Project.time_sig_events`.
+struct TimeSigEventState {
+  double beat = 0.0;
+  int num = 4;
+  int denom = 4;
+}
+
 /// Active MIDI clip state shown in the Piano Roll.
 struct ActiveMidiClip {
   int trackIndex = 0;
@@ -443,6 +457,11 @@ struct TransportModel {
   HistoryTreeNodeState[] historyNodes;
   ulong currentHistoryNodeId = 0;
   ulong rootHistoryNodeId = 0;
+
+  // v2.2 Phase 5: Tempo & Time-Signature Track state
+  TempoEventState[] tempoEvents;
+  TimeSigEventState[] timeSigEvents;
+  bool showTempoTrack = false;
 
   static ulong deviceTelemetryKey(int trackIdx, int pluginIdx) pure nothrow @safe {
     return (cast(ulong)cast(uint)trackIdx << 32) | cast(ulong)cast(uint)pluginIdx;
@@ -697,6 +716,12 @@ struct TransportModel {
   /// Populates a full FL Studio 2026 starter template with Channels, Patterns, Playlist clips, Piano Roll, and Mixer FX.
   void initDefaultTemplate() @safe {
     const pal = palette();
+    if (tempoEvents.length == 0) {
+      tempoEvents = [TempoEventState(0.0, bpm > 0.0 ? bpm : 140.0, false)];
+    }
+    if (timeSigEvents.length == 0) {
+      timeSigEvents = [TimeSigEventState(0.0, 4, 4)];
+    }
     if (patterns.length == 0) {
       patterns = [
         PatternState(0, "Pattern 1 (Drums)", pal.clipPattern, 16),
@@ -1799,6 +1824,23 @@ struct TransportModel {
       if (activeMidi.channelIndex >= 0) {
         activeMidi.events = channels[activeMidi.channelIndex].notes.dup;
       }
+    }
+
+    if (proj.tempo_events.length > 0) {
+      tempoEvents.length = 0;
+      foreach (const ref te; proj.tempo_events) {
+        tempoEvents ~= TempoEventState(te.beat, te.bpm, te.is_ramp);
+      }
+    } else if (tempoEvents.length == 0) {
+      tempoEvents = [TempoEventState(0.0, bpm > 0.0 ? bpm : 140.0, false)];
+    }
+    if (proj.time_sig_events.length > 0) {
+      timeSigEvents.length = 0;
+      foreach (const ref tse; proj.time_sig_events) {
+        timeSigEvents ~= TimeSigEventState(tse.beat, tse.num, tse.denom);
+      }
+    } else if (timeSigEvents.length == 0) {
+      timeSigEvents = [TimeSigEventState(0.0, 4, 4)];
     }
   }
 
@@ -3461,5 +3503,46 @@ unittest {
     assert(hModel.historyNodes[0].label == "Initial");
     assert(hModel.historyNodes[0].childrenIds.length == 2);
     assert(hModel.historyNodes[2].nodeId == 3 && hModel.historyNodes[2].label == "Branch B");
+  }
+
+  // v2.2 Phase 5: StateSync tempo_events & time_sig_events sync
+  {
+    import pb.core : PbTempoEvent = TempoEvent, PbTimeSigEvent = TimeSigEvent;
+
+    TransportModel tmModel;
+    tmModel.initDefaultTemplate();
+    PbProject snap;
+    snap.bpm = 136.0f;
+    snap.state_revision = 5;
+    PbTempoEvent te0, te1;
+    te0.beat = 0.0;
+    te0.bpm = 136.0;
+    te0.is_ramp = true;
+    te1.beat = 8.0;
+    te1.bpm = 160.0;
+    te1.is_ramp = false;
+    snap.tempo_events = [te0, te1];
+    PbTimeSigEvent ts0, ts1;
+    ts0.beat = 0.0;
+    ts0.num = 4;
+    ts0.denom = 4;
+    ts1.beat = 8.0;
+    ts1.num = 3;
+    ts1.denom = 4;
+    snap.time_sig_events = [ts0, ts1];
+
+    StateSync tmSs;
+    tmSs.revision = 5;
+    tmSs.is_full_snapshot = true;
+    tmSs.full_snapshot.set(snap);
+    Notification tmN;
+    tmN.state_sync.set(tmSs);
+    tmModel.applyNotification(tmN);
+
+    assert(tmModel.tempoEvents.length == 2);
+    assert(tmModel.tempoEvents[0].bpm > 135.9 && tmModel.tempoEvents[0].isRamp);
+    assert(tmModel.tempoEvents[1].beat > 7.9 && tmModel.tempoEvents[1].bpm > 159.9);
+    assert(tmModel.timeSigEvents.length == 2);
+    assert(tmModel.timeSigEvents[1].num == 3 && tmModel.timeSigEvents[1].denom == 4);
   }
 }

@@ -2,7 +2,7 @@ module gui_d.ipc_client;
 
 import core.stdc.string : memcpy;
 import dproto.proto : Arena, computeProtoSize, decodeProto, encodeProto;
-import gui_d.transport_model : WarpMarkerState;
+import gui_d.transport_model : TempoEventState, TimeSigEventState, WarpMarkerState;
 import pb.commands : AudioEditorCmd, AutomationCmd, DrumPadCmd, ListAudioInputs,
   ListMidiInputs, MidiCmd, MidiFxCmd, PluginCmd,
   PluginHostMode, ProjectCmd,
@@ -184,6 +184,31 @@ Request makeSwitchHistoryNodeRequest(ulong targetNodeId, int branchIndex = -1) @
   cmd.target_node_id = targetNodeId;
   if (branchIndex >= 0) {
     cmd.branch_index.set(branchIndex);
+  }
+  req.project.set(cmd);
+  return req;
+}
+
+Request makeSetTempoMapRequest(const(TempoEventState)[] tempoEvents,
+    const(TimeSigEventState)[] timeSigEvents) @safe {
+  import pb.core : PbTempoEvent = TempoEvent, PbTimeSigEvent = TimeSigEvent;
+
+  Request req;
+  ProjectCmd cmd;
+  cmd.action = ProjectCmd.Action.ACTION_SET_TEMPO_MAP;
+  foreach (const ref te; tempoEvents) {
+    PbTempoEvent pe;
+    pe.beat = te.beat;
+    pe.bpm = te.bpm;
+    pe.is_ramp = te.isRamp;
+    cmd.tempo_events ~= pe;
+  }
+  foreach (const ref tse; timeSigEvents) {
+    PbTimeSigEvent pe;
+    pe.beat = tse.beat;
+    pe.num = tse.num;
+    pe.denom = tse.denom;
+    cmd.time_sig_events ~= pe;
   }
   req.project.set(cmd);
   return req;
@@ -1745,5 +1770,26 @@ unittest {
     assert(swDec.project.value.target_node_id == 77);
     assert(swDec.project.value.branch_index.hasValue && swDec.project.value
         .branch_index.value == 2);
+  }
+
+  // 13. v2.2 Phase 5: Tempo & Time-Signature Map request builder round-trip
+  {
+    import gui_d.transport_model : TempoEventState, TimeSigEventState;
+
+    auto rTm = makeSetTempoMapRequest([
+      TempoEventState(0.0, 128.0, true), TempoEventState(8.0, 150.0, false),
+    ], [TimeSigEventState(0.0, 4, 4), TimeSigEventState(8.0, 7, 8),]);
+    Request tmDec;
+    assert(decodeProto(encodeLengthPrefixedRequest(rTm)[4 .. $], tmDec));
+    assert(tmDec.project.hasValue &&
+        tmDec.project.value.action == ProjectCmd.Action.ACTION_SET_TEMPO_MAP);
+    assert(tmDec.project.value.tempo_events.length == 2);
+    assert(tmDec.project.value.tempo_events[0].bpm > 127.9 &&
+        tmDec.project.value.tempo_events[0].is_ramp);
+    assert(tmDec.project.value.tempo_events[1].beat > 7.9 &&
+        tmDec.project.value.tempo_events[1].bpm > 149.9);
+    assert(tmDec.project.value.time_sig_events.length == 2);
+    assert(tmDec.project.value.time_sig_events[1].num == 7 &&
+        tmDec.project.value.time_sig_events[1].denom == 8);
   }
 }

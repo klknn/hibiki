@@ -372,6 +372,36 @@ void handleProjectCmd(const pb::commands::ProjectCmd& cmd, ProjectState& state,
       }
       break;
     }
+    case pb::commands::ProjectCmd::ACTION_SET_TEMPO_MAP: {
+      std::lock_guard<std::mutex> lock(state.tracks_mutex);
+      if (cmd.tempo_events_size() > 0) {
+        state.tempo_sequence.clearTempoEvents();
+        for (const auto& te : cmd.tempo_events()) {
+          if (te.bpm() > 0.0) {
+            state.tempo_sequence.addTempoEvent(BeatPos(te.beat()), te.bpm(),
+                                               te.is_ramp());
+          }
+        }
+        TempoEventData first_ev;
+        if (state.tempo_sequence.getTempoEvent(0, first_ev) &&
+            first_ev.bpm > 0.0) {
+          state.bpm = first_ev.bpm;
+        }
+      }
+      if (cmd.time_sig_events_size() > 0) {
+        state.tempo_sequence.clearTimeSigEvents();
+        for (const auto& tse : cmd.time_sig_events()) {
+          if (tse.num() > 0 && tse.denom() > 0) {
+            state.tempo_sequence.addTimeSigEvent(BeatPos(tse.beat()), tse.num(),
+                                                 tse.denom());
+          }
+        }
+      }
+      state.bumpRevision();
+      SyncProjectToGui(state);
+      sendAck("SET_TEMPO_MAP", true);
+      break;
+    }
     default:
       break;
   }

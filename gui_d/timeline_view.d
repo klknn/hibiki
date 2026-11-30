@@ -12,7 +12,8 @@ import gui_d.theme : adjustColorBrightness, contrastTextColor, dp, dpf,
   drawThemeCard, drawThickLine, drawVCenteredText, FlPalette, getDawFont,
   getFlPalette, safeWidgetFont, ScopedRetroAntialias, truncateLabel, uiScale;
 import gui_d.transport_model : AutomationPoint, EditorTool, PatternState,
-  PlaylistClipKind, TimelineClipState, TransportModel, WarpMarkerState;
+  PlaylistClipKind, TempoEventState,
+  TimelineClipState, TimeSigEventState, TransportModel, WarpMarkerState;
 import gui_d.workspace : activateParentWindow;
 import std.format : format;
 import std.utf : toUTF32;
@@ -35,10 +36,38 @@ double beatDurationSec(double bpm) pure nothrow @safe {
   return (bpm > 0.0) ? (60.0 / bpm) : 0.5;
 }
 
+/// Maps a BPM value in `[40..240]` to vertical pixel coordinate inside `laneRc`.
+int tempoBpmToY(double bpm, Rect laneRc) nothrow @safe {
+  const double clamped = bpm < 40.0 ? 40.0 : (bpm > 240.0 ? 240.0 : bpm);
+  const double norm = (clamped - 40.0) / 200.0;
+  const int topPad = dp(12);
+  const int botPad = dp(6);
+  const int span = laneRc.height - topPad - botPad;
+  if (span <= 0)
+    return laneRc.middley;
+  return laneRc.bottom - botPad - cast(int)(norm * span + 0.5);
+}
+
+/// Maps a vertical pixel coordinate inside `laneRc` back to BPM in `[40..240]`.
+double yToTempoBpm(int y, Rect laneRc) nothrow @safe {
+  const int topPad = dp(12);
+  const int botPad = dp(6);
+  const int span = laneRc.height - topPad - botPad;
+  if (span <= 0)
+    return 140.0;
+  double norm = cast(double)(laneRc.bottom - botPad - y) / cast(double)span;
+  if (norm < 0.0)
+    norm = 0.0;
+  if (norm > 1.0)
+    norm = 1.0;
+  return 40.0 + norm * 200.0;
+}
+
 private enum int TOOLBAR_H = 28;
 private enum int PICKER_W = 136;
 private enum int HEADER_W = 132;
 private enum int RULER_H = 26;
+private enum int TEMPO_LANE_H = 44;
 private enum int LANE_H = 50;
 
 /// DPI-scaled Playlist layout shared identically between `drawTimelineCanvas` and `TimelineCanvasWidget`.
@@ -47,6 +76,7 @@ struct TimelineMetrics {
   int pickerW;
   int headerW;
   int rulerH;
+  int tempoLaneH;
   int laneH;
   int contentTop;
   int lanesTop;
@@ -54,8 +84,11 @@ struct TimelineMetrics {
   Rect pkrRc;
   int tracksLeft;
   Rect arrRc;
+  Rect tempoHeaderRc;
+  Rect tempoLaneRc;
   Rect pickToggleRc;
   Rect[8] toolBtns;
+  Rect tempoToggleRc;
   Rect zoomOutRc;
   Rect zoomInRc;
 }
@@ -66,9 +99,10 @@ TimelineMetrics computeTimelineMetrics(Rect rc, const(TransportModel)* model) no
   m.pickerW = dp(PICKER_W);
   m.headerW = dp(HEADER_W);
   m.rulerH = dp(RULER_H);
+  m.tempoLaneH = (model && model.showTempoTrack) ? dp(TEMPO_LANE_H) : 0;
   m.laneH = dp(LANE_H);
   m.contentTop = rc.top + m.toolbarH;
-  m.lanesTop = m.contentTop + m.rulerH;
+  m.lanesTop = m.contentTop + m.rulerH + m.tempoLaneH;
 
   const bool showPicker = model ? model.showClipPicker : true;
   m.hasPicker = showPicker && rc.width > m.pickerW + m.headerW + dp(140);
@@ -76,12 +110,19 @@ TimelineMetrics computeTimelineMetrics(Rect rc, const(TransportModel)* model) no
   m.tracksLeft = m.hasPicker ? m.pkrRc.right : rc.left;
   m.arrRc = Rect(m.tracksLeft + m.headerW, m.contentTop, rc.right, rc.bottom);
 
+  const int tempoTop = m.contentTop + m.rulerH;
+  m.tempoHeaderRc = Rect(m.tracksLeft, tempoTop, m.arrRc.left, m.lanesTop);
+  m.tempoLaneRc = Rect(m.arrRc.left, tempoTop, rc.right, m.lanesTop);
+
   m.pickToggleRc = Rect(rc.left + dp(6), rc.top + dp(4), rc.left + dp(32), m
       .contentTop - dp(4));
   foreach (i; 0 .. 8) {
     const int bx0 = rc.left + dp(38 + cast(int)i * 24);
     m.toolBtns[i] = Rect(bx0, rc.top + dp(4), bx0 + dp(24), m.contentTop - dp(4));
   }
+  const int tempoBtnX0 = m.toolBtns[7].right + dp(8);
+  m.tempoToggleRc = Rect(tempoBtnX0, rc.top + dp(4), tempoBtnX0 + dp(52), m
+      .contentTop - dp(4));
   m.zoomOutRc = Rect(rc.right - dp(54), rc.top + dp(4), rc.right - dp(30), m
       .contentTop - dp(4));
   m.zoomInRc = Rect(rc.right - dp(30), rc.top + dp(4), rc.right - dp(6), m
@@ -159,6 +200,13 @@ void drawTimelineCanvas(DrawBuf buf, Rect rc, const(TransportModel)* model,
         .bottom - dp(2)), td.icon, active ? pal.bgLcd : pal.fgText, active ?
         adjustColorBrightness(pal.bgLcd, 28) : pal.fgMuted);
   }
+
+  // Collapsible Tempo / Meter Track toggle button
+  const bool showTempo = model && model.showTempoTrack;
+  drawThemeCard(buf, m.tempoToggleRc, showTempo ? pal.accentCyan : pal.bgControl,
+      COLOR_TRANSPARENT, pal, 1.5f, showTempo && pal.retroBevel);
+  drawCenteredText(buf, getDawFont(9, fnt, FontWeight.Bold), m.tempoToggleRc,
+      "TEMPO"d, showTempo ? pal.bgLcd : pal.fgText);
 
   // Unified Zoom -/+ strip on right
   Rect zoomStripRc = Rect(m.zoomOutRc.left, m.zoomOutRc.top, m.zoomInRc.right, m
@@ -261,14 +309,14 @@ void drawTimelineCanvas(DrawBuf buf, Rect rc, const(TransportModel)* model,
   if (arrRc.width < dp(40))
     return;
 
-  Rect cornerRc = Rect(tracksLeft, contentTop, arrRc.left, m.lanesTop);
+  Rect cornerRc = Rect(tracksLeft, contentTop, arrRc.left, contentTop + m.rulerH);
   buf.fillRect(cornerRc, pal.bgPanel);
   buf.fillRect(Rect(cornerRc.left, cornerRc.bottom - bw, cornerRc.right,
       cornerRc.bottom), pal.borderStrong);
   drawVCenteredText(buf, smallFnt, cornerRc.left + dp(8), cornerRc, "Arrangement 1"d,
       pal.fgMuted);
 
-  Rect rulerRc = Rect(arrRc.left, contentTop, arrRc.right, m.lanesTop);
+  Rect rulerRc = Rect(arrRc.left, contentTop, arrRc.right, contentTop + m.rulerH);
   buf.fillRect(rulerRc, pal.bgLcd);
   buf.fillRect(Rect(rulerRc.left, rulerRc.bottom - bw, rulerRc.right,
       rulerRc.bottom), pal.borderStrong);
@@ -284,6 +332,92 @@ void drawTimelineCanvas(DrawBuf buf, Rect rc, const(TransportModel)* model,
     if (lx1 > lx0) {
       buf.fillRect(Rect(lx0, rulerRc.top + bw, lx1, rulerRc.top + dp(6)), pal
           .accentRed);
+    }
+  }
+
+  // 3b. Collapsible Tempo & Time-Signature Track Lane
+  if (m.tempoLaneH > 0 && model) {
+    const double baseBpm = model.bpm > 0.0 ? model.bpm : 140.0;
+    const double baseBeatSec = beatDurationSec(baseBpm);
+    Rect thRc = m.tempoHeaderRc;
+    Rect tlRc = m.tempoLaneRc;
+
+    // Header cell
+    buf.fillRect(thRc, pal.bgPanel);
+    buf.fillRect(Rect(thRc.left, thRc.bottom - bw, thRc.right, thRc.bottom), pal
+        .borderStrong);
+    buf.fillRect(Rect(thRc.left + dp(1), thRc.top + dp(3), thRc.left + dp(5), thRc
+        .bottom - dp(3)), pal.accentCyan);
+    drawVCenteredText(buf, uiFnt, thRc.left + dp(9), thRc, "Tempo / Meter"d, pal
+        .fgText);
+
+    // Tempo curve lane background + subtle BPM guide lines (80, 120, 160, 200)
+    buf.fillRect(tlRc, pal.bgPanelAlt);
+    buf.fillRect(Rect(tlRc.left, tlRc.bottom - bw, tlRc.right, tlRc.bottom), pal
+        .borderStrong);
+    static immutable double[4] GUIDE_BPMS = [80.0, 120.0, 160.0, 200.0];
+    foreach (gb; GUIDE_BPMS) {
+      const int gy = tempoBpmToY(gb, tlRc);
+      buf.fillRect(Rect(tlRc.left, gy, tlRc.right, gy + bw),
+          (pal.borderSubtle & 0x00FFFFFF) | 0x90000000);
+    }
+
+    // Time-signature badges (e.g. 4/4, 3/4, 7/8) along top of Tempo lane
+    FontRef tinyFnt = getDawFont(9, fnt, FontWeight.Bold);
+    foreach (const ref tse; model.timeSigEvents) {
+      const int tx = secToPixelX(tse.beat * baseBeatSec, pixelsPerSec, tlRc.left, scrollSec);
+      if (tx < tlRc.left - dp(24) || tx > tlRc.right)
+        continue;
+      const int bx = tx < tlRc.left ? tlRc.left : tx;
+      Rect tsRc = Rect(bx + dp(1), tlRc.top + dp(1), bx + dp(28), tlRc.top + dp(13));
+      if (tsRc.right > tlRc.right)
+        tsRc.right = tlRc.right;
+      drawThemeCard(buf, tsRc, pal.bgControl, pal.accentAmber, pal, 1.5f, false);
+      drawCenteredText(buf, tinyFnt, tsRc, toUTF32(format("%d/%d", tse.num,
+          tse.denom)), pal.accentAmber);
+    }
+
+    // Stepped & ramped TempoEvent curve segments + BPM breakpoint handles
+    const auto tevs = model.tempoEvents;
+    if (tevs.length > 0) {
+      foreach (i, const ref ev; tevs) {
+        const int x0 = secToPixelX(ev.beat * baseBeatSec, pixelsPerSec, tlRc.left,
+            scrollSec);
+        const int y0 = tempoBpmToY(ev.bpm, tlRc);
+        const int x1 = (i + 1 < tevs.length) ? secToPixelX(
+            tevs[i + 1].beat * baseBeatSec, pixelsPerSec, tlRc.left, scrollSec) : tlRc
+          .right;
+        const int y1 = (i + 1 < tevs.length) ? tempoBpmToY(tevs[i + 1].bpm, tlRc) : y0;
+        const int cx0 = x0 < tlRc.left ? tlRc.left : x0;
+        const int cx1 = x1 > tlRc.right ? tlRc.right : x1;
+        if (cx1 > cx0) {
+          if (ev.isRamp && i + 1 < tevs.length) {
+            drawThickLine(buf, cast(float)x0, cast(float)y0, cast(float)x1,
+                cast(float)y1, dpf(2.0f), pal.accentCyan);
+          } else {
+            drawThickLine(buf, cast(float)cx0, cast(float)y0, cast(float)cx1,
+                cast(float)y0, dpf(2.0f), pal.accentOrange);
+            if (i + 1 < tevs.length && x1 >= tlRc.left && x1 <= tlRc.right) {
+              drawThickLine(buf, cast(float)x1, cast(float)y0, cast(float)x1,
+                  cast(float)y1, dpf(1.2f), (pal.accentOrange & 0x00FFFFFF) | 0x60000000);
+            }
+          }
+        }
+      }
+      foreach (const ref ev; tevs) {
+        const int hx = secToPixelX(ev.beat * baseBeatSec, pixelsPerSec, tlRc.left,
+            scrollSec);
+        const int hy = tempoBpmToY(ev.bpm, tlRc);
+        if (hx < tlRc.left - dp(6) || hx > tlRc.right + dp(6))
+          continue;
+        const uint hCol = ev.isRamp ? pal.accentCyan : pal.accentOrange;
+        drawFilledCircle(buf, hx, hy, dp(4), hCol);
+        if (hx + dp(34) < tlRc.right) {
+          drawVCenteredText(buf, tinyFnt, hx + dp(6), Rect(hx + dp(5),
+              hy - dp(8), hx + dp(46), hy + dp(8)), toUTF32(format("%.0f%s",
+              ev.bpm, ev.isRamp ? "R" : "")), hCol);
+        }
+      }
     }
   }
 
@@ -741,10 +875,12 @@ class TimelineCanvasWidget : Widget {
     SLIP_CLIP,
     SELECT_MARQUEE,
     AUTO_POINT,
-    WARP_MARKER
+    WARP_MARKER,
+    TEMPO_POINT
   }
 
   private DragMode dragMode_ = DragMode.NONE;
+  private int dragTempoIdx_ = -1;
   private int dragTrackArrIdx_ = -1;
   private int dragClipArrIdx_ = -1;
   private int dragOrigTrackIdx_ = -1;
@@ -794,6 +930,7 @@ class TimelineCanvasWidget : Widget {
   void delegate(int trackIdx, int clipIdx, const(AutomationPoint)[] pts) onAutomationPointsChanged;
   void delegate(int trackIdx, int clipIdx, int warpMode, double originalBpm,
       float pitchSemitones, const(WarpMarkerState)[] markers) onSetClipWarp;
+  void delegate(const(TempoEventState)[] tempoEvents, const(TimeSigEventState)[] timeSigEvents) onTempoMapChanged;
 
   this(string id, TransportModel* model) {
     super(id);
@@ -876,6 +1013,12 @@ class TimelineCanvasWidget : Widget {
             return true;
           }
         }
+        if (m.tempoToggleRc.isPointInside(event.x, event.y)) {
+          model_.showTempoTrack = !model_.showTempoTrack;
+          model_.hintText = model_.showTempoTrack ? "Tempo / Meter Track expanded (click to add BPM point, drag to adjust, right-click to toggle ramp)" : "Tempo / Meter Track collapsed";
+          invalidate();
+          return true;
+        }
         if (m.zoomOutRc.isPointInside(event.x, event.y)) {
           pixelsPerSec = (pixelsPerSec > 20.0) ? pixelsPerSec * 0.8 : 20.0;
           invalidate();
@@ -943,10 +1086,130 @@ class TimelineCanvasWidget : Widget {
       }
 
       // 3. Ruler seek
-      if (event.x >= arrRc.left && event.y >= contentTop && event.y < lanesTop) {
+      if (event.x >= arrRc.left && event.y >= contentTop && event.y < contentTop + m
+          .rulerH) {
         if (event.button == MouseButton.Left) {
           dragMode_ = DragMode.PLAYHEAD;
           handleSeekAtX(event.x, arrRc);
+        }
+        return true;
+      }
+
+      // 3b. Collapsible Tempo / Meter Track interactions
+      if (m.tempoLaneH > 0 && event.y >= m.tempoLaneRc.top && event.y < m
+          .tempoLaneRc.bottom) {
+        const double baseBpm = model_.bpm > 0.0 ? model_.bpm : 140.0;
+        const double baseBeatSec = beatDurationSec(baseBpm);
+        if (m.tempoHeaderRc.isPointInside(event.x, event.y)) {
+          // Click header to cycle meter at beat 0
+          if (model_.timeSigEvents.length == 0) {
+            model_.timeSigEvents = [TimeSigEventState(0.0, 4, 4)];
+          } else {
+            static immutable int[2][4] METERS = [[4, 4], [3, 4], [7, 8], [6, 8]];
+            int curM = 0;
+            foreach (mi, mm; METERS) {
+              if (model_.timeSigEvents[0].num == mm[0] && model_.timeSigEvents[0]
+                  .denom == mm[1]) {
+                curM = cast(int)mi;
+                break;
+              }
+            }
+            const int nxt = (curM + 1) % cast(int)METERS.length;
+            model_.timeSigEvents[0].num = METERS[nxt][0];
+            model_.timeSigEvents[0].denom = METERS[nxt][1];
+          }
+          if (onTempoMapChanged !is null)
+            onTempoMapChanged(model_.tempoEvents, model_.timeSigEvents);
+          invalidate();
+          return true;
+        }
+        if (m.tempoLaneRc.isPointInside(event.x, event.y)) {
+          // 1) Check time-signature badges along top edge
+          foreach (ti, ref tse; model_.timeSigEvents) {
+            const int tx = secToPixelX(tse.beat * baseBeatSec, effPxPerSec,
+                m.tempoLaneRc.left, scrollSec);
+            const int bx = tx < m.tempoLaneRc.left ? m.tempoLaneRc.left : tx;
+            Rect tsRc = Rect(bx, m.tempoLaneRc.top, bx + dp(30), m.tempoLaneRc
+                .top + dp(14));
+            if (tsRc.isPointInside(event.x, event.y)) {
+              static immutable int[2][4] METERS = [
+                [4, 4], [3, 4], [7, 8], [6, 8]
+              ];
+              int curM = 0;
+              foreach (mi, mm; METERS) {
+                if (tse.num == mm[0] && tse.denom == mm[1]) {
+                  curM = cast(int)mi;
+                  break;
+                }
+              }
+              const int nxt = (curM + 1) % cast(int)METERS.length;
+              tse.num = METERS[nxt][0];
+              tse.denom = METERS[nxt][1];
+              if (onTempoMapChanged !is null)
+                onTempoMapChanged(model_.tempoEvents, model_.timeSigEvents);
+              invalidate();
+              return true;
+            }
+          }
+
+          // 2) Hit-test existing tempo breakpoints
+          int hitIdx = -1;
+          const int hitRad = dp(9);
+          foreach (i, const ref ev; model_.tempoEvents) {
+            const int hx = secToPixelX(ev.beat * baseBeatSec, effPxPerSec,
+                m.tempoLaneRc.left, scrollSec);
+            const int hy = tempoBpmToY(ev.bpm, m.tempoLaneRc);
+            const int dx = event.x - hx;
+            const int dy = event.y - hy;
+            if (dx * dx + dy * dy <= hitRad * hitRad) {
+              hitIdx = cast(int)i;
+              break;
+            }
+          }
+
+          if (hitIdx >= 0) {
+            if (event.button == MouseButton.Right) {
+              model_.tempoEvents[hitIdx].isRamp = !model_.tempoEvents[hitIdx]
+                .isRamp;
+              model_.hintText = format("Tempo point %.1f BPM -> %s",
+                  model_.tempoEvents[hitIdx].bpm,
+                  model_.tempoEvents[hitIdx].isRamp ? "Ramp" : "Step");
+              if (onTempoMapChanged !is null)
+                onTempoMapChanged(model_.tempoEvents, model_.timeSigEvents);
+              invalidate();
+              return true;
+            }
+            dragMode_ = DragMode.TEMPO_POINT;
+            dragTempoIdx_ = hitIdx;
+            invalidate();
+            return true;
+          }
+
+          // 3) Left-click empty space adds a new BPM breakpoint
+          if (event.button == MouseButton.Left) {
+            const double sec = pixelXToSec(event.x, effPxPerSec, m.tempoLaneRc
+                .left, scrollSec);
+            const double beat = baseBeatSec > 0.0 ? (sec / baseBeatSec) : 0.0;
+            const double newBpm = yToTempoBpm(event.y, m.tempoLaneRc);
+            TempoEventState ev = TempoEventState(beat, newBpm, false);
+            size_t insertPos = model_.tempoEvents.length;
+            foreach (i, const ref ex; model_.tempoEvents) {
+              if (beat < ex.beat) {
+                insertPos = i;
+                break;
+              }
+            }
+            model_.tempoEvents = model_.tempoEvents[0 .. insertPos] ~ ev ~
+              model_.tempoEvents[insertPos .. $];
+            dragMode_ = DragMode.TEMPO_POINT;
+            dragTempoIdx_ = cast(int)insertPos;
+            model_.hintText = format("Added Tempo breakpoint: %.1f BPM @ beat %.1f",
+                newBpm, beat);
+            if (onTempoMapChanged !is null)
+              onTempoMapChanged(model_.tempoEvents, model_.timeSigEvents);
+            invalidate();
+            return true;
+          }
         }
         return true;
       }
@@ -1307,6 +1570,17 @@ class TimelineCanvasWidget : Widget {
         handleSeekAtX(event.x, arrRc);
         return true;
       }
+      if (dragMode_ == DragMode.TEMPO_POINT && dragTempoIdx_ >= 0 &&
+          dragTempoIdx_ < cast(int)model_.tempoEvents.length) {
+        const double newBpm = yToTempoBpm(event.y, m.tempoLaneRc);
+        model_.tempoEvents[dragTempoIdx_].bpm = newBpm;
+        if (dragTempoIdx_ == 0 && !model_.engineConnected) {
+          model_.bpm = newBpm;
+        }
+        model_.hintText = format("Tempo breakpoint: %.1f BPM", newBpm);
+        invalidate();
+        return true;
+      }
       if (dragMode_ == DragMode.SELECT_MARQUEE) {
         const int mx0 = (dragAnchorX_ < event.x) ? dragAnchorX_ : event.x;
         const int mx1 = (dragAnchorX_ > event.x) ? dragAnchorX_ : event.x;
@@ -1474,6 +1748,15 @@ class TimelineCanvasWidget : Widget {
 
     if ((event.action == MouseAction.ButtonUp ||
         event.action == MouseAction.Cancel) && dragMode_ != DragMode.NONE) {
+      if (dragMode_ == DragMode.TEMPO_POINT) {
+        if (event.action == MouseAction.ButtonUp && onTempoMapChanged !is null) {
+          onTempoMapChanged(model_.tempoEvents, model_.timeSigEvents);
+        }
+        dragMode_ = DragMode.NONE;
+        dragTempoIdx_ = -1;
+        invalidate();
+        return true;
+      }
       if (event.action == MouseAction.ButtonUp && dragTrackArrIdx_ >= 0 &&
           dragTrackArrIdx_ < cast(int)model_.tracks.length &&
           dragClipArrIdx_ >= 0 && dragClipArrIdx_ < cast(
@@ -1991,5 +2274,63 @@ unittest {
     assert(ureq.track.hasValue && ureq.track.value.target.track_index == 1);
     auto sreq = makeExportStemsRequest("/tmp/stems", true, 0.25f);
     assert(sreq.project.hasValue && sreq.project.value.export_float32);
+  }
+
+  // v2.2 Phase 5: Collapsible Tempo / Meter Track render & interaction
+  {
+    import gui_d.transport_model : TempoEventState, TimeSigEventState;
+
+    TransportModel tModel;
+    tModel.initDefaultTemplate();
+    tModel.tempoEvents = [
+      TempoEventState(0.0, 120.0, false), TempoEventState(8.0, 150.0, true),
+    ];
+    tModel.timeSigEvents = [
+      TimeSigEventState(0.0, 4, 4), TimeSigEventState(8.0, 7, 8),
+    ];
+
+    auto tlW = new TimelineCanvasWidget("tl_tempo", &tModel);
+    scope (exit)
+      destroyWidgetTree(tlW);
+    tlW.measure(1000, 500);
+    tlW.layout(Rect(0, 0, 1000, 500));
+
+    int tempoChangedCount = 0;
+    tlW.onTempoMapChanged = (const(TempoEventState)[] te, const(TimeSigEventState)[] tse) {
+      tempoChangedCount++;
+    };
+
+    // Click TEMPO toggle button in top toolbar to expand lane
+    auto m0 = computeTimelineMetrics(Rect(0, 0, 1000, 500), &tModel);
+    assert(!tModel.showTempoTrack);
+    tlW.onMouseEvent(new MouseEvent(MouseAction.ButtonDown, MouseButton.Left,
+        MouseFlag.LButton, cast(short)m0.tempoToggleRc.middlex,
+        cast(short)m0.tempoToggleRc.middley));
+    assert(tModel.showTempoTrack, "Expected TEMPO toolbar button to expand Tempo/Meter track");
+
+    // Offscreen render with Tempo/Meter track expanded
+    auto tbuf = new ColorDrawBuf(1000, 500);
+    drawTimelineCanvas(tbuf, Rect(0, 0, 1000, 500), &tModel);
+
+    // Click empty area in Tempo lane to add a breakpoint
+    auto m1 = computeTimelineMetrics(Rect(0, 0, 1000, 500), &tModel);
+    assert(m1.tempoLaneH > 0);
+    const short addX = cast(short)(m1.tempoLaneRc.left + 120);
+    const short addY = cast(short)m1.tempoLaneRc.middley;
+    tlW.onMouseEvent(new MouseEvent(MouseAction.ButtonDown, MouseButton.Left,
+        MouseFlag.LButton, addX, addY));
+    tlW.onMouseEvent(new MouseEvent(MouseAction.ButtonUp, MouseButton.Left, 0, addX,
+        addY));
+    assert(tModel.tempoEvents.length == 3, "Expected clicking Tempo lane to add a BPM breakpoint");
+    assert(tempoChangedCount >= 1, "Expected adding BPM breakpoint to invoke onTempoMapChanged");
+
+    // Right-click near first breakpoint (beat 0) to toggle isRamp
+    const short bp0X = cast(short)secToPixelX(0.0, tlW.pixelsPerSec, m1.arrRc
+        .left, 0.0);
+    const int bp0Y = tempoBpmToY(120.0, m1.tempoLaneRc);
+    tlW.onMouseEvent(new MouseEvent(MouseAction.ButtonDown, MouseButton.Right,
+        MouseFlag.RButton, cast(short)(bp0X + 2), cast(short)bp0Y));
+    assert(tModel.tempoEvents[0].isRamp,
+        "Expected right-clicking tempo breakpoint to toggle ramp/step");
   }
 }

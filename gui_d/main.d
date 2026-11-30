@@ -1664,6 +1664,10 @@ extern (C) int UIAppMain(string[] args) {
     client.sendRequest(makeTrackSoloRequest(trackIdx, soloed));
     refreshUi();
   };
+  playlistCanvas.onTempoMapChanged = (const(TempoEventState)[] te, const(TimeSigEventState)[] tse) {
+    client.sendRequest(makeSetTempoMapRequest(te, tse));
+    refreshUi();
+  };
   playlistCanvas.onAutomationPointsChanged = (int trackIdx, int clipIdx,
       const(AutomationPoint)[] pts) {
     const size_t tArr = model.ensureTrackIndex(trackIdx);

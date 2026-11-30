@@ -583,6 +583,18 @@ unittest {
         "Expected ACTION_SWITCH_HISTORY_NODE to update currentHistoryNodeId");
   }
 
+  // 8e. v2.2 Phase 5: Verify Tempo & Time-Signature Map sync over live IPC
+  {
+    client.sendRequest(makeSetTempoMapRequest([
+      TempoEventState(0.0, 126.0, true), TempoEventState(8.0, 148.0, false),
+    ], [TimeSigEventState(0.0, 4, 4), TimeSigEventState(8.0, 7, 8),]));
+    assert(waitUntil(() => model.tempoEvents.length == 2 &&
+        model.tempoEvents[0].bpm > 125.5 && model.tempoEvents[0].bpm < 126.5 &&
+        model.tempoEvents[0].isRamp && model.timeSigEvents.length == 2 &&
+        model.timeSigEvents[1].num == 7 && model.timeSigEvents[1].denom == 8, 4000),
+        "Expected ACTION_SET_TEMPO_MAP to sync tempoEvents and timeSigEvents via StateSync");
+  }
+
   // 9. Verify EngineProcessClient.onError surfaces process spawn failure
   string capturedErr;
   auto errClient = new EngineProcessClient((Notification n) {}, (string err) {

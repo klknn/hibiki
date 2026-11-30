@@ -402,3 +402,58 @@ TEST_F(PbDInteropTest, UndoTransactionAndDeltaOpRoundtrip) {
   EXPECT_FLOAT_EQ(restored.ops(1).set_track_prop().old_state().volume(), 0.5f);
   EXPECT_FLOAT_EQ(restored.ops(1).set_track_prop().new_state().volume(), 0.8f);
 }
+
+TEST_F(PbDInteropTest, DeviceTelemetryWireCompatibilityBetweenCppAndD) {
+  hibiki::pb::notifications::Notification orig;
+  auto* dt = orig.mutable_device_telemetry();
+  dt->set_track_index(2);
+  dt->set_plugin_index(1);
+  dt->set_plugin_uri("builtin://spectra");
+  dt->add_spectrum_bins(-48.5f);
+  dt->add_spectrum_bins(-12.25f);
+  dt->add_spectrum_bins(-3.0f);
+  dt->set_lufs_momentary(-14.2f);
+  dt->set_lufs_short_term(-15.1f);
+  dt->set_lufs_integrated(-16.0f);
+  dt->set_true_peak_db(-1.25f);
+  dt->set_pitch_hz(440.5f);
+  dt->set_pitch_midi_note(69);
+  dt->set_pitch_cents(1.96f);
+  dt->set_pitch_valid(true);
+  dt->set_gain_reduction_db(-9.5f);
+  dt->set_gate_open(true);
+  dt->set_env_level(0.42f);
+
+  std::string bytes;
+  ASSERT_TRUE(orig.SerializeToString(&bytes));
+
+  std::vector<uint8_t> outBuf(4096, 0);
+  int dLen =
+      d_roundtrip_notification(reinterpret_cast<const uint8_t*>(bytes.data()),
+                               static_cast<int>(bytes.size()), outBuf.data(),
+                               static_cast<int>(outBuf.size()));
+  ASSERT_GT(dLen, 0);
+
+  hibiki::pb::notifications::Notification restored;
+  ASSERT_TRUE(restored.ParseFromArray(outBuf.data(), dLen));
+  ASSERT_TRUE(restored.has_device_telemetry());
+  const auto& rdt = restored.device_telemetry();
+  EXPECT_EQ(rdt.track_index(), 2u);
+  EXPECT_EQ(rdt.plugin_index(), 1u);
+  EXPECT_EQ(rdt.plugin_uri(), "builtin://spectra");
+  ASSERT_EQ(rdt.spectrum_bins_size(), 3);
+  EXPECT_FLOAT_EQ(rdt.spectrum_bins(0), -48.5f);
+  EXPECT_FLOAT_EQ(rdt.spectrum_bins(1), -12.25f);
+  EXPECT_FLOAT_EQ(rdt.spectrum_bins(2), -3.0f);
+  EXPECT_FLOAT_EQ(rdt.lufs_momentary(), -14.2f);
+  EXPECT_FLOAT_EQ(rdt.lufs_short_term(), -15.1f);
+  EXPECT_FLOAT_EQ(rdt.lufs_integrated(), -16.0f);
+  EXPECT_FLOAT_EQ(rdt.true_peak_db(), -1.25f);
+  EXPECT_FLOAT_EQ(rdt.pitch_hz(), 440.5f);
+  EXPECT_EQ(rdt.pitch_midi_note(), 69);
+  EXPECT_FLOAT_EQ(rdt.pitch_cents(), 1.96f);
+  EXPECT_TRUE(rdt.pitch_valid());
+  EXPECT_FLOAT_EQ(rdt.gain_reduction_db(), -9.5f);
+  EXPECT_TRUE(rdt.gate_open());
+  EXPECT_FLOAT_EQ(rdt.env_level(), 0.42f);
+}

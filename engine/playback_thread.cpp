@@ -22,14 +22,18 @@
 #include "engine/core/midi.hpp"
 #include "engine/core/project.hpp"
 #include "engine/core/track.hpp"
+#include "engine/effects/builtin_chroma.hpp"
 #include "engine/effects/builtin_compressor.hpp"
 #include "engine/effects/builtin_delay.hpp"
 #include "engine/effects/builtin_envelope_shaper.hpp"
 #include "engine/effects/builtin_eq.hpp"
+#include "engine/effects/builtin_gator.hpp"
 #include "engine/effects/builtin_hott.hpp"
 #include "engine/effects/builtin_maxim.hpp"
 #include "engine/effects/builtin_phaser.hpp"
 #include "engine/effects/builtin_reverb.hpp"
+#include "engine/effects/builtin_spectra.hpp"
+#include "engine/effects/builtin_velofilter.hpp"
 #include "engine/instruments/builtin_drum_machine.hpp"
 #include "engine/ipc/ipc.hpp"
 #include "engine/vst3/vst3_host.hpp"
@@ -207,6 +211,61 @@ void sendInitialConfig(const ProjectState& state) {
   sendNotification(reinterpret_cast<const uint8_t*>(data.data()), data.size());
 }
 
+void emitDeviceTelemetryForProject(ProjectState& state) {
+  std::lock_guard<std::mutex> lock(state.tracks_mutex);
+  for (auto& pair : state.tracks) {
+    auto& track = pair.second;
+    if (!track) continue;
+    const uint32_t track_idx = static_cast<uint32_t>(pair.first);
+    for (size_t p = 0; p < track->plugins.size(); ++p) {
+      auto& plugin = track->plugins[p];
+      if (!plugin) continue;
+      if (auto* spectra = dynamic_cast<BuiltinSpectra*>(plugin.get())) {
+        hibiki::pb::notifications::DeviceTelemetry dt;
+        dt.set_track_index(track_idx);
+        dt.set_plugin_index(static_cast<uint32_t>(p));
+        dt.set_plugin_uri(BuiltinSpectra::kPath);
+        auto spec = spectra->getSpectrumData();
+        for (int i = 0; i < BuiltinSpectra::kSpectrumBins; ++i) {
+          dt.add_spectrum_bins(spec.bins_db[i]);
+        }
+        dt.set_lufs_momentary(spectra->getMomentaryLufs());
+        dt.set_lufs_short_term(spectra->getShortTermLufs());
+        dt.set_lufs_integrated(spectra->getIntegratedLufs());
+        dt.set_true_peak_db(spectra->getTruePeakDb());
+        sendDeviceTelemetry(dt);
+      } else if (auto* chroma = dynamic_cast<BuiltinChroma*>(plugin.get())) {
+        hibiki::pb::notifications::DeviceTelemetry dt;
+        dt.set_track_index(track_idx);
+        dt.set_plugin_index(static_cast<uint32_t>(p));
+        dt.set_plugin_uri(BuiltinChroma::kPath);
+        const float hz = chroma->getDetectedHz();
+        const float conf = chroma->getConfidence();
+        dt.set_pitch_hz(hz);
+        dt.set_pitch_midi_note(chroma->getMidiNote());
+        dt.set_pitch_cents(chroma->getCentsOffset());
+        dt.set_pitch_valid(conf > 0.5f && hz >= 20.0f);
+        sendDeviceTelemetry(dt);
+      } else if (auto* gator = dynamic_cast<BuiltinGator*>(plugin.get())) {
+        hibiki::pb::notifications::DeviceTelemetry dt;
+        dt.set_track_index(track_idx);
+        dt.set_plugin_index(static_cast<uint32_t>(p));
+        dt.set_plugin_uri(BuiltinGator::kPath);
+        dt.set_gain_reduction_db(gator->getGainReductionDb());
+        dt.set_gate_open(gator->isGateOpen());
+        sendDeviceTelemetry(dt);
+      } else if (auto* vf = dynamic_cast<BuiltinVeloFilter*>(plugin.get())) {
+        hibiki::pb::notifications::DeviceTelemetry dt;
+        dt.set_track_index(track_idx);
+        dt.set_plugin_index(static_cast<uint32_t>(p));
+        dt.set_plugin_uri(BuiltinVeloFilter::kPath);
+        dt.set_env_level(vf->getEnvLevel());
+        sendDeviceTelemetry(dt);
+      }
+    }
+  }
+}
+
 void sendNotificationTick(ProjectState& state) {
   int cpu_pct = 0;
   std::vector<float> osc_copy;
@@ -347,6 +406,9 @@ void sendNotificationTick(ProjectState& state) {
       }
     }
   }
+
+  // Send v2.2 DeviceTelemetry (~30Hz) for Spectra, Chroma, Gator, VeloFilter
+  emitDeviceTelemetryForProject(state);
 
   // Live waveform updates during recording (~5Hz)
   static int wf_counter = 0;

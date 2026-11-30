@@ -353,4 +353,11 @@ void sendPluginMeteringData(
   sendProto(notification);
 }
 
+void sendDeviceTelemetry(
+    const hibiki::pb::notifications::DeviceTelemetry& telemetry) {
+  hibiki::pb::notifications::Notification notification;
+  *notification.mutable_device_telemetry() = telemetry;
+  sendProto(notification);
+}
+
 }  // namespace hibiki

@@ -456,7 +456,29 @@ unittest {
     assertModelMatchesSnapshot(model, latestSnapshot);
   }
 
-  // 8. Verify EngineProcessClient.onError surfaces process spawn failure
+  // 8. v2.2 Phase 1: Verify DeviceTelemetry delivery from Spectra & Chroma over live IPC
+  {
+    const int telTrack = 0;
+    client.sendRequest(makePluginLoadRequest(telTrack, "builtin://spectra", 0));
+    client.sendRequest(makePluginLoadRequest(telTrack, "builtin://chroma", 0));
+    client.sendRequest(makeTransportRequest(TransportCmd.Action.ACTION_PLAY));
+    assert(waitUntil(() {
+        bool gotSpectra = false;
+        bool gotChroma = false;
+        foreach (const ref dt; model.deviceTelemetry.byValue()) {
+          if (cast(int)dt.trackIndex != telTrack || !dt.hasTelemetry)
+            continue;
+          if (dt.pluginUri == "builtin://spectra" && dt.spectrumBins.length == 64)
+            gotSpectra = true;
+          if (dt.pluginUri == "builtin://chroma")
+            gotChroma = true;
+        }
+        return gotSpectra && gotChroma;
+      }, 5000), "Expected live DeviceTelemetry notifications from Spectra and Chroma");
+    client.sendRequest(makeTransportRequest(TransportCmd.Action.ACTION_STOP));
+  }
+
+  // 9. Verify EngineProcessClient.onError surfaces process spawn failure
   string capturedErr;
   auto errClient = new EngineProcessClient((Notification n) {}, (string err) {
     capturedErr = err;

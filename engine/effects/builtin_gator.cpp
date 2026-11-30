@@ -75,4 +75,8 @@ float BuiltinGator::getGainReductionDb() const {
   return d_gator_get_gain_reduction_db(impl_->state);
 }
 
+bool BuiltinGator::isGateOpen() const {
+  return d_gator_is_gate_open(impl_->state);
+}
+
 }  // namespace hibiki

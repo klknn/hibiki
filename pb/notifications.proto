@@ -437,7 +437,28 @@ message Notification {
     SequencerSync sequencer_sync = 33;
     StateSync state_sync = 34;
     HistoryTreeInfo history_tree_info = 35;
+    DeviceTelemetry device_telemetry = 36;
   }
+}
+
+// Real-time per-device DSP telemetry (~30 Hz) for Spectra FFT/LUFS, Chroma
+// chromatic tuner, Gator gate/GR, and VeloFilter envelope follower.
+message DeviceTelemetry {
+  uint32 track_index = 1;
+  uint32 plugin_index = 2;
+  string plugin_uri = 3;
+  repeated float spectrum_bins = 4;  // dB magnitudes for Spectra
+  float lufs_momentary = 5;
+  float lufs_short_term = 6;
+  float lufs_integrated = 7;
+  float true_peak_db = 8;
+  float pitch_hz = 9;
+  int32 pitch_midi_note = 10;
+  float pitch_cents = 11;
+  bool pitch_valid = 12;
+  float gain_reduction_db = 13;
+  bool gate_open = 14;
+  float env_level = 15;
 }
 
 // Summary of a single node in the engine's Undo Tree (Phase 2c).

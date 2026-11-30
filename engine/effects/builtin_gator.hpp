@@ -17,6 +17,7 @@ void d_gator_set_parameter(GatorDspState* state, uint32_t id, double value);
 double d_gator_get_parameter(const GatorDspState* state, uint32_t id);
 int d_gator_get_latency_samples(const GatorDspState* state, double sample_rate);
 float d_gator_get_gain_reduction_db(const GatorDspState* state);
+bool d_gator_is_gate_open(const GatorDspState* state);
 void d_gator_process(GatorDspState* state, const float* in_l, const float* in_r,
                      float* out_l, float* out_r, int num_samples,
                      double sample_rate, const float* sc_l, const float* sc_r);
@@ -67,6 +68,7 @@ class BuiltinGator : public IPlugin {
   int getLatencySamples() const override;
 
   float getGainReductionDb() const;
+  bool isGateOpen() const;
 
   static double thresholdDbToNorm(float db) {
     return static_cast<double>((db + 80.0f) / 80.0f);

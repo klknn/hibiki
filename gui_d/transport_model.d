@@ -7,8 +7,8 @@ import pb.core : MidiEvent, PbClipType = ClipType, PbPlaybackMode = PlaybackMode
   PbSequencerChannel = SequencerChannel,
   PbSequencerPattern = SequencerPattern, PbTimelineClip = TimelineClip,
   PbTrack = Track, TransportState;
-import pb.notifications : ChannelDiff, ClipDiff, Notification, PatternDiff,
-  PluginDescription,
+import pb.notifications : ChannelDiff, ClipDiff, DeviceTelemetry, Notification,
+  PatternDiff, PluginDescription,
   PluginParamDiff, ProjectMetaDiff, StateDiff, StateSync, TrackDiff;
 import std.conv : to;
 import std.file : exists, isDir;
@@ -154,6 +154,26 @@ struct DrumPadSlotState {
   bool activeFlash = false;
 }
 
+/// Per-device live DSP telemetry snapshot (`DeviceTelemetry` IPC notification).
+struct DeviceTelemetryState {
+  uint trackIndex = 0;
+  uint pluginIndex = 0;
+  string pluginUri;
+  float[] spectrumBins;
+  float lufsMomentary = -70.0f;
+  float lufsShortTerm = -70.0f;
+  float lufsIntegrated = -70.0f;
+  float truePeakDb = -100.0f;
+  float pitchHz = 0.0f;
+  int pitchMidiNote = 0;
+  float pitchCents = 0.0f;
+  bool pitchValid = false;
+  float gainReductionDb = 0.0f;
+  bool gateOpen = false;
+  float envLevel = 0.0f;
+  bool hasTelemetry = false;
+}
+
 /// Loaded plugin slot on a Channel or Mixer Insert FX Rack.
 struct PluginSlotState {
   ulong pluginId = 0;
@@ -193,6 +213,7 @@ struct PluginSlotState {
   int editorH = 0;
   ubyte[] editorRgba;
   uint editorRevision = 0;
+  DeviceTelemetryState telemetry;
 }
 
 /// Channel Rack generator/sampler row with 16-step sequencer, Graph Editor values, and mixer routing.
@@ -392,6 +413,17 @@ struct TransportModel {
   ulong lastAppliedRevision = 0;
   bool engineConnected = false;
   bool pendingFullSync = false;
+
+  // v2.2 Phase 1 per-device telemetry keyed by `(ulong(trackIdx) << 32) | uint(pluginIdx)`
+  DeviceTelemetryState[ulong] deviceTelemetry;
+
+  static ulong deviceTelemetryKey(int trackIdx, int pluginIdx) pure nothrow @safe {
+    return (cast(ulong)cast(uint)trackIdx << 32) | cast(ulong)cast(uint)pluginIdx;
+  }
+
+  const(DeviceTelemetryState)* getDeviceTelemetry(int trackIdx, int pluginIdx) const nothrow @safe {
+    return deviceTelemetryKey(trackIdx, pluginIdx) in deviceTelemetry;
+  }
 
   /// Returns true and clears the flag if a revision gap or drift requires `RequestFullSync`.
   bool consumeFullSyncRequest(out ulong lastRev) @safe nothrow {
@@ -2183,6 +2215,39 @@ struct TransportModel {
         plug.hasMetering = true;
       }
     }
+    if (notif.device_telemetry.hasValue) {
+      const dt = notif.device_telemetry.value;
+      DeviceTelemetryState st;
+      st.trackIndex = dt.track_index;
+      st.pluginIndex = dt.plugin_index;
+      st.pluginUri = dt.plugin_uri.idup;
+      st.spectrumBins = dt.spectrum_bins.dup;
+      st.lufsMomentary = dt.lufs_momentary;
+      st.lufsShortTerm = dt.lufs_short_term;
+      st.lufsIntegrated = dt.lufs_integrated;
+      st.truePeakDb = dt.true_peak_db;
+      st.pitchHz = dt.pitch_hz;
+      st.pitchMidiNote = dt.pitch_midi_note;
+      st.pitchCents = dt.pitch_cents;
+      st.pitchValid = dt.pitch_valid;
+      st.gainReductionDb = dt.gain_reduction_db;
+      st.gateOpen = dt.gate_open;
+      st.envLevel = dt.env_level;
+      st.hasTelemetry = true;
+      const int tidx = cast(int)dt.track_index;
+      const int pidx = cast(int)dt.plugin_index;
+      deviceTelemetry[deviceTelemetryKey(tidx, pidx)] = st;
+      if (auto plug = findPlugin(tidx, pidx)) {
+        plug.telemetry = st;
+        if (st.spectrumBins.length > 0) {
+          plug.specOutDb = st.spectrumBins;
+        }
+        if (st.pluginUri == "builtin://gator") {
+          plug.meterGrDb = st.gainReductionDb;
+          plug.hasMetering = true;
+        }
+      }
+    }
     if (notif.plugin_scope_data.hasValue) {
       const sc = notif.plugin_scope_data.value;
       if (auto plug = findPlugin(sc.track_index, sc.plugin_index)) {
@@ -3046,5 +3111,38 @@ unittest {
     assert(ssModel.lastAppliedRevision == 15);
     assert(!ssModel.pendingFullSync);
     assert(ssModel.bpm > 144.9 && ssModel.bpm < 145.1);
+  }
+
+  // v2.2 Phase 1: DeviceTelemetry notification storage per (trackIdx, pluginIdx) + PluginSlotState sync
+  {
+    TransportModel dtModel;
+    dtModel.initDefaultTemplate();
+    PluginSlotState sp;
+    sp.pluginIndex = 0;
+    sp.name = "Spectra";
+    sp.uri = "builtin://spectra";
+    dtModel.tracks[0].plugins = [sp];
+
+    DeviceTelemetry dt;
+    dt.track_index = 0;
+    dt.plugin_index = 0;
+    dt.plugin_uri = "builtin://spectra";
+    dt.spectrum_bins = [-40.0f, -18.0f, -6.0f];
+    dt.lufs_momentary = -14.5f;
+    dt.lufs_short_term = -15.0f;
+    dt.lufs_integrated = -16.2f;
+    dt.true_peak_db = -1.1f;
+    Notification nDt;
+    nDt.device_telemetry.set(dt);
+    dtModel.applyNotification(nDt);
+
+    auto stored = dtModel.getDeviceTelemetry(0, 0);
+    assert(stored !is null && stored.hasTelemetry);
+    assert(stored.pluginUri == "builtin://spectra");
+    assert(stored.spectrumBins.length == 3 && stored.spectrumBins[2] == -6.0f);
+    assert(stored.lufsMomentary == -14.5f);
+    assert(stored.truePeakDb == -1.1f);
+    assert(dtModel.tracks[0].plugins[0].telemetry.hasTelemetry);
+    assert(dtModel.tracks[0].plugins[0].telemetry.lufsIntegrated == -16.2f);
   }
 }

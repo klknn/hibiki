@@ -342,6 +342,25 @@ struct Notification {
   @ProtoField(33, true, "response") ProtoOptional!(SequencerSync) sequencer_sync;
   @ProtoField(34, true, "response") ProtoOptional!(StateSync) state_sync;
   @ProtoField(35, true, "response") ProtoOptional!(HistoryTreeInfo) history_tree_info;
+  @ProtoField(36, true, "response") ProtoOptional!(DeviceTelemetry) device_telemetry;
+}
+
+struct DeviceTelemetry {
+  @ProtoField(1) uint track_index = 0;
+  @ProtoField(2) uint plugin_index = 0;
+  @ProtoField(3) string plugin_uri;
+  @ProtoField(4) float[] spectrum_bins;
+  @ProtoField(5) float lufs_momentary = 0.0f;
+  @ProtoField(6) float lufs_short_term = 0.0f;
+  @ProtoField(7) float lufs_integrated = 0.0f;
+  @ProtoField(8) float true_peak_db = 0.0f;
+  @ProtoField(9) float pitch_hz = 0.0f;
+  @ProtoField(10) int pitch_midi_note = 0;
+  @ProtoField(11) float pitch_cents = 0.0f;
+  @ProtoField(12) bool pitch_valid = false;
+  @ProtoField(13) float gain_reduction_db = 0.0f;
+  @ProtoField(14) bool gate_open = false;
+  @ProtoField(15) float env_level = 0.0f;
 }
 
 struct HistoryTreeNodeInfo {

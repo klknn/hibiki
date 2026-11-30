@@ -70,4 +70,8 @@ const std::string& BuiltinVeloFilter::getPath() const {
 int BuiltinVeloFilter::getPluginIndex() const { return 0; }
 bool BuiltinVeloFilter::isInstrument() const { return false; }
 
+float BuiltinVeloFilter::getEnvLevel() const {
+  return d_velofilter_get_env_level(impl_->state);
+}
+
 }  // namespace hibiki

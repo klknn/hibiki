@@ -39,6 +39,7 @@ void setMasterPitch(ProjectState* state, float pitch);
 void stopPlaybackTracks(ProjectState* state);
 
 void sendNotificationTick(ProjectState& state);
+void emitDeviceTelemetryForProject(ProjectState& state);
 void sendInitialConfig(const ProjectState& state);
 
 }  // namespace hibiki

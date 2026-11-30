@@ -128,6 +128,12 @@ extern (C++,"hibiki") {
     return state.gain_reduction_db;
   }
 
+  bool d_gator_is_gate_open(const(GatorDspState)* state) nothrow @nogc @safe {
+    if (state is null)
+      return false;
+    return state.phase != GatePhase.CLOSED;
+  }
+
   void d_gator_process(GatorDspState* state, const(float)* in_l, const(
       float)* in_r, float* out_l, float* out_r, int num_samples,
       double sample_rate, const(float)* sc_l, const(float)* sc_r) nothrow @nogc @trusted {

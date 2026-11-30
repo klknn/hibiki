@@ -162,6 +162,12 @@ extern (C++,"hibiki") {
     return state.params[id];
   }
 
+  float d_velofilter_get_env_level(const(VeloFilterDspState)* state) nothrow @nogc @safe {
+    if (state is null)
+      return 0.0f;
+    return state.env_level;
+  }
+
   private float evalSvfChannel(ref ZdfSvf s1, ref ZdfSvf s2, ref CombDelay comb,
       float x, int mode, float cutoff_hz, float q, float drive_lin, float morph, float sr) nothrow @nogc @trusted {
     const float driven = (drive_lin > 1.001f) ? tanhf(x * drive_lin) / tanhf(drive_lin) : x;

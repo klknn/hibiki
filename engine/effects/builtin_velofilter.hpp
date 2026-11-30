@@ -22,6 +22,7 @@ void d_velofilter_process(VeloFilterDspState* state, const float* in_l,
                           const float* sc_l, const float* sc_r);
 float d_velofilter_norm_to_cutoff(double norm);
 double d_velofilter_cutoff_to_norm(float hz);
+float d_velofilter_get_env_level(const VeloFilterDspState* state);
 
 // Creative Zero-Delay-Feedback (ZDF) Auto Filter ("VeloFilter",
 // builtin://velofilter) with 12/24 dB LP/HP/BP, Notch, Comb, Morph modes,
@@ -81,6 +82,8 @@ class BuiltinVeloFilter : public IPlugin {
   const std::string& getPath() const override;
   int getPluginIndex() const override;
   bool isInstrument() const override;
+
+  float getEnvLevel() const;
 
   static double modeToNorm(FilterMode m) {
     return static_cast<double>(m) / 8.0;

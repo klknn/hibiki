@@ -363,3 +363,28 @@ TEST_F(IpcTest, DisabledIpcDoesNotWrite) {
   EXPECT_NO_FATAL_FAILURE(hibiki::sendLog("should not appear"));
   EXPECT_NO_FATAL_FAILURE(hibiki::sendClearProject());
 }
+
+TEST_F(IpcTest, SendDeviceTelemetry) {
+  IpcCapture cap;
+  hibiki::pb::notifications::DeviceTelemetry dt;
+  dt.set_track_index(1);
+  dt.set_plugin_index(2);
+  dt.set_plugin_uri("builtin://chroma");
+  dt.set_pitch_hz(440.0f);
+  dt.set_pitch_midi_note(69);
+  dt.set_pitch_cents(-2.5f);
+  dt.set_pitch_valid(true);
+  hibiki::sendDeviceTelemetry(dt);
+
+  hibiki::pb::notifications::Notification notif;
+  ASSERT_TRUE(cap.readNotification(notif));
+  ASSERT_TRUE(notif.has_device_telemetry());
+  const auto& rdt = notif.device_telemetry();
+  EXPECT_EQ(rdt.track_index(), 1u);
+  EXPECT_EQ(rdt.plugin_index(), 2u);
+  EXPECT_EQ(rdt.plugin_uri(), "builtin://chroma");
+  EXPECT_FLOAT_EQ(rdt.pitch_hz(), 440.0f);
+  EXPECT_EQ(rdt.pitch_midi_note(), 69);
+  EXPECT_FLOAT_EQ(rdt.pitch_cents(), -2.5f);
+  EXPECT_TRUE(rdt.pitch_valid());
+}

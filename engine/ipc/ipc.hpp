@@ -80,4 +80,8 @@ void sendPluginSpectrumData(int track_idx, int plugin_idx,
 void sendPluginMeteringData(
     const hibiki::pb::notifications::PluginMeteringData& meter_data);
 
+// Send real-time per-device telemetry (Spectra, Chroma, Gator, VeloFilter)
+void sendDeviceTelemetry(
+    const hibiki::pb::notifications::DeviceTelemetry& telemetry);
+
 }  // namespace hibiki

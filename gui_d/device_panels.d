@@ -45,6 +45,9 @@ enum BuiltinDeviceKind {
   FILM,
   SYLPH,
   AUX,
+  FLARE,
+  VELOFILTER,
+  GATOR,
 }
 
 /// Maps a plugin URI/name to its custom builtin device UI variant (`GENERIC` if none).
@@ -102,6 +105,12 @@ BuiltinDeviceKind resolveBuiltinDeviceKind(const(PluginSlotState)* plug) pure no
     return BuiltinDeviceKind.SYLPH;
   if (u == "builtin://aux")
     return BuiltinDeviceKind.AUX;
+  if (u == "builtin://flare")
+    return BuiltinDeviceKind.FLARE;
+  if (u == "builtin://velofilter")
+    return BuiltinDeviceKind.VELOFILTER;
+  if (u == "builtin://gator")
+    return BuiltinDeviceKind.GATOR;
   return BuiltinDeviceKind.GENERIC;
 }
 
@@ -163,6 +172,12 @@ DevicePreferredSize preferredDeviceBodySize(BuiltinDeviceKind kind) pure nothrow
     return DevicePreferredSize(740, 380);
   case BuiltinDeviceKind.SYLPH:
     return DevicePreferredSize(860, 456);
+  case BuiltinDeviceKind.FLARE:
+    return DevicePreferredSize(560, 290);
+  case BuiltinDeviceKind.VELOFILTER:
+    return DevicePreferredSize(500, 275);
+  case BuiltinDeviceKind.GATOR:
+    return DevicePreferredSize(440, 245);
   case BuiltinDeviceKind.GENERIC:
     return DevicePreferredSize(420, 240);
   }
@@ -303,6 +318,91 @@ private float eqFreqToNorm(float freq) nothrow @safe {
 
 private float eqNormToQ(float norm) nothrow @safe {
   return 0.1f * powf(100.0f, clamp01(norm));
+}
+
+private float eqQToNorm(float q) nothrow @safe {
+  if (q <= 0.1f)
+    return 0.0f;
+  if (q >= 10.0f)
+    return 1.0f;
+  return log10f(q / 0.1f) / 2.0f;
+}
+
+private float evalFlareTransfer(float x, int curveIdx, float driveNorm, float biasNorm) nothrow @safe {
+  const float drive = 1.0f + clamp01(driveNorm) * 15.0f;
+  const float bias = (clamp01(biasNorm) - 0.5f) * 1.2f;
+  const float v = x * drive + bias;
+  switch (curveIdx) {
+  case 0: // Soft Clip
+    return tanhf(v);
+  case 1: // Tube Bias
+    return tanhf(v + 0.35f * v * v);
+  case 2: // Tape
+    return (2.0f / 3.14159265f) * atanf(v * 1.4f);
+  case 3: // Hard Clip
+    return v > 1.0f ? 1.0f : (v < -1.0f ? -1.0f : v);
+  case 4: // Wavefold
+    return sinf(v * 1.8f);
+  case 5: // Bit Rectify
+    return v >= 0.0f ? tanhf(v) : -0.35f * tanhf(-v);
+  default: // Diode
+    return v >= 0.0f ? tanhf(v * 1.3f) : 0.6f * tanhf(v * 0.7f);
+  }
+}
+
+private float evalVeloFilterMagDb(float freq, int mode, float cutoffHz, float resoNorm,
+    float morph) nothrow @safe {
+  const float fc = cutoffHz > 20.0f ? cutoffHz : 20.0f;
+  const float r = freq / fc;
+  const float logR = log10f(r > 1e-4f ? r : 1e-4f);
+  const float q = 0.5f + clamp01(resoNorm) * 14.0f;
+  const float resPeak = (q > 0.7f) ? (10.0f * log10f(q) * expf(-(logR * logR) / 0.025f)) : 0.0f;
+  float db = 0.0f;
+  switch (mode) {
+  case 0: // LP12
+    db = (r > 1.0f ? -12.0f * (logR / 0.30103f) : 0.0f) + resPeak;
+    break;
+  case 1: // LP24
+    db = (r > 1.0f ? -24.0f * (logR / 0.30103f) : 0.0f) + resPeak * 1.2f;
+    break;
+  case 2: // HP12
+    db = (r < 1.0f ? 12.0f * (logR / 0.30103f) : 0.0f) + resPeak;
+    break;
+  case 3: // HP24
+    db = (r < 1.0f ? 24.0f * (logR / 0.30103f) : 0.0f) + resPeak * 1.2f;
+    break;
+  case 4: // BP12
+    db = -12.0f * (logR >= 0.0f ? logR : -logR) / 0.30103f + resPeak * 0.8f;
+    break;
+  case 5: // BP24
+    db = -20.0f * (logR >= 0.0f ? logR : -logR) / 0.30103f + resPeak;
+    break;
+  case 6: // Notch
+    db = -22.0f * expf(-(logR * logR) / (0.04f / (0.5f + resoNorm * 2.5f)));
+    break;
+  case 7: // Comb
+    db = (3.0f + resoNorm * 9.0f) * cosf(6.2831853f * freq / fc);
+    break;
+  default: { // Morph: LP -> BP -> HP -> Notch
+      const float m = clamp01(morph) * 3.0f;
+      const float lp = (r > 1.0f ? -12.0f * (logR / 0.30103f) : 0.0f) + resPeak;
+      const float bp = -12.0f * (logR >= 0.0f ? logR : -logR) / 0.30103f + resPeak * 0.8f;
+      const float hp = (r < 1.0f ? 12.0f * (logR / 0.30103f) : 0.0f) + resPeak;
+      const float nt = -20.0f * expf(-(logR * logR) / 0.03f);
+      if (m < 1.0f)
+        db = lp * (1.0f - m) + bp * m;
+      else if (m < 2.0f)
+        db = bp * (2.0f - m) + hp * (m - 1.0f);
+      else
+        db = hp * (3.0f - m) + nt * (m - 2.0f);
+      break;
+    }
+  }
+  if (db < -28.0f)
+    db = -28.0f;
+  else if (db > 20.0f)
+    db = 20.0f;
+  return db;
 }
 
 private int eqNormToTypeIdx(float norm) pure nothrow @safe {
@@ -590,47 +690,50 @@ DeviceLayout buildBuiltinDeviceLayout(Rect bodyRc, const(PluginSlotState)* plug,
             cast(uint)b, 0.0f, b, false);
       }
 
-      // Right selected-band inspector: Type cycler pill + 3 knobs (Freq, Gain, Q)
+      // Right selected-band inspector: Type cycler pill + De-Esser preset + 5 knobs (Freq, Gain, Q, Dyn Thr, Dyn Rng)
       const int sb = (ui.eqSelectedBand >= 0 && ui.eqSelectedBand < 8) ? ui
         .eqSelectedBand : 0;
       const int curType = eqNormToTypeIdx(readPlugParam(plug, cast(uint)sb, 0.0f));
       dl.pills ~= DevicePillSpec(Rect(dl.auxRc.left + dp(3),
-          dl.auxRc.top + dp(18), dl.auxRc.right - dp(3), dl.auxRc.top + dp(36)), "Type: " ~ TYPE_NAMES[curType],
+          dl.auxRc.top + dp(18), dl.auxRc.right - dp(3), dl.auxRc.top + dp(34)), "Type: " ~ TYPE_NAMES[curType],
           curType > 0, BAND_COLS[sb], 0, cast(uint)sb, eqTypeIdxToNorm((curType + 1) % 6),
           sb, true);
+      dl.pills ~= DevicePillSpec(Rect(dl.auxRc.left + dp(3),
+          dl.auxRc.top + dp(36), dl.auxRc.right - dp(3), dl.auxRc.top + dp(51)), "De-Esser",
+          false, pal.accentOrange, 7, 0u, 0.0f, 0, true);
 
       const float fNorm = readPlugParam(plug, cast(uint)(8 + sb), eqFreqToNorm(DEF_FREQS[sb]));
       const float gNorm = readPlugParam(plug, cast(uint)(16 + sb), 0.5f);
       const float qNorm = readPlugParam(plug, cast(uint)(24 + sb), 0.425f);
-      Rect kZone = Rect(dl.auxRc.left + dp(2), dl.auxRc.top + dp(40),
+      const float dynThrNorm = readPlugParam(plug, cast(uint)(33 + sb), 1.0f);
+      const float dynRngNorm = readPlugParam(plug, cast(uint)(41 + sb), 0.5f);
+      Rect kZone = Rect(dl.auxRc.left + dp(2), dl.auxRc.top + dp(53),
           dl.auxRc.right - dp(2), dl.auxRc.bottom);
-      const uint[3] pids = [
-        cast(uint)(8 + sb), cast(uint)(16 + sb), cast(uint)(24 + sb)
+      const uint[5] pids = [
+        cast(uint)(8 + sb), cast(uint)(16 + sb), cast(uint)(24 + sb),
+        cast(uint)(33 + sb), cast(uint)(41 + sb)
       ];
-      const string[3] klbls = ["Freq", "Gain", "Q"];
-      const float[3] kdefs = [eqFreqToNorm(DEF_FREQS[sb]), 0.5f, 0.425f];
-      const string[3] kvals = [
+      const string[5] klbls = ["Freq", "Gain", "Q", "DynThr", "DynRng"];
+      const float[5] kdefs = [
+        eqFreqToNorm(DEF_FREQS[sb]), 0.5f, 0.425f, 1.0f, 0.5f
+      ];
+      const string[5] kvals = [
         formatFreq(eqNormToFreq(fNorm)), formatDb((gNorm - 0.5f) * 48.0f),
-        format("%.2f", eqNormToQ(qNorm))
+        format("%.2f", eqNormToQ(qNorm)),
+        format("%.0fdB", dynThrNorm * 60.0f - 60.0f),
+        formatDb((dynRngNorm - 0.5f) * 48.0f)
       ];
-      if (kZone.height >= dp(148)) {
-        const int kh = kZone.height / 3;
-        foreach (k; 0 .. 3) {
-          appendKnobRow(dl.knobs, Rect(kZone.left, kZone.top + k * kh,
-              kZone.right, kZone.top + (k + 1) * kh), plug, [pids[k]],
-              [klbls[k]], [kdefs[k]], [kvals[k]], [BAND_COLS[sb]], pal);
-        }
-      } else {
-        const int row1H = kZone.height / 2;
-        appendKnobRow(dl.knobs, Rect(kZone.left, kZone.top, kZone.right,
-            kZone.top + row1H), plug, [pids[0], pids[1]], [klbls[0], klbls[1]],
-            [kdefs[0], kdefs[1]], [kvals[0], kvals[1]], [
-              BAND_COLS[sb], BAND_COLS[sb]
-        ], pal);
-        appendKnobRow(dl.knobs, Rect(kZone.left, kZone.top + row1H, kZone.right,
-            kZone.bottom), plug, [pids[2]], [klbls[2]], [kdefs[2]], [kvals[2]],
-            [BAND_COLS[sb]], pal);
-      }
+      const int row1H = kZone.height / 2;
+      appendKnobRow(dl.knobs, Rect(kZone.left, kZone.top, kZone.right,
+          kZone.top + row1H), plug, [pids[0], pids[1], pids[2]], [
+        klbls[0], klbls[1], klbls[2]
+      ], [kdefs[0], kdefs[1], kdefs[2]], [kvals[0], kvals[1], kvals[2]],
+          [BAND_COLS[sb], BAND_COLS[sb], BAND_COLS[sb]], pal);
+      appendKnobRow(dl.knobs, Rect(kZone.left, kZone.top + row1H, kZone.right,
+          kZone.bottom), plug, [pids[3], pids[4]], [klbls[3], klbls[4]],
+          [kdefs[3], kdefs[4]], [kvals[3], kvals[4]], [
+            pal.accentOrange, pal.accentCyan
+      ], pal);
       break;
     }
   case BuiltinDeviceKind.COMPRESSOR: {
@@ -1562,6 +1665,235 @@ DeviceLayout buildBuiltinDeviceLayout(Rect bodyRc, const(PluginSlotState)* plug,
       ], null, [pal.accentCyan, pal.accentOrange], pal);
       break;
     }
+  case BuiltinDeviceKind.FLARE: {
+      // Top bar: 6 routing topology pills + 3 oversampling pills (1x/2x/4x)
+      static immutable string[6] ROUTE_NAMES = [
+        "Single", "Serial", "Parallel", "3-Band", "M-S", "Feedback"
+      ];
+      static immutable string[3] OS_NAMES = ["1x", "2x", "4x"];
+      static immutable string[7] CURVE_NAMES = [
+        "Soft", "Tube", "Tape", "Hard", "Fold", "Bit", "Diode"
+      ];
+      static immutable uint[3] STAGE_COLS = [0x00F59E0B, 0x00F97316, 0x0038BDF8];
+
+      const int topH = dp(22);
+      const int botH = dp(58);
+      Rect topBar = Rect(inner.left, inner.top, inner.right, inner.top + topH);
+      const int osW = dp(104);
+      Rect routeRc = Rect(topBar.left, topBar.top, topBar.right - osW - dp(6), topBar
+          .bottom);
+      Rect osRc = Rect(routeRc.right + dp(6), topBar.top, topBar.right, topBar
+          .bottom);
+
+      const int curRoute = cast(int)(readPlugParam(plug, 0, 0.0f) * 5.0f + 0.5f);
+      const int rw = routeRc.width / 6;
+      foreach (ri; 0 .. 6) {
+        const int rx = routeRc.left + ri * rw;
+        dl.pills ~= DevicePillSpec(Rect(rx + dp(1), routeRc.top, rx + rw - dp(1),
+            routeRc.bottom), ROUTE_NAMES[ri], curRoute == ri, pal.accentOrange,
+            0, 0u, cast(float)ri / 5.0f, ri, true);
+      }
+      const int curOs = cast(int)(readPlugParam(plug, 1, 0.5f) * 2.0f + 0.5f);
+      const int ow = osRc.width / 3;
+      foreach (oi; 0 .. 3) {
+        const int ox = osRc.left + oi * ow;
+        dl.pills ~= DevicePillSpec(Rect(ox + dp(1), osRc.top, ox + ow - dp(1),
+            osRc.bottom), OS_NAMES[oi], curOs == oi, pal.accentCyan, 0, 1u,
+            cast(float)oi * 0.5f, oi, true);
+      }
+
+      // Middle: 3 side-by-side Saturation Stage Cards (each has curve cycler pill + canvas + 3 knobs)
+      dl.canvasRc = Rect(inner.left, topBar.bottom + dp(5), inner.right,
+          inner.bottom - botH - dp(4));
+      const int stageW = dl.canvasRc.width / 3;
+      foreach (s; 0 .. 3) {
+        const int sx0 = dl.canvasRc.left + s * stageW + dp(2);
+        const int sx1 = dl.canvasRc.left + (s + 1) * stageW - dp(2);
+        const uint basePid = cast(uint)(2 + s * 4);
+        const int cIdx = cast(int)(readPlugParam(plug, basePid, 0.0f) * 6.0f + 0.5f);
+        const int safeC = (cIdx >= 0 && cIdx < 7) ? cIdx : 0;
+        dl.pills ~= DevicePillSpec(Rect(sx1 - dp(54), dl.canvasRc.top + dp(3),
+            sx1 - dp(3), dl.canvasRc.top + dp(19)), CURVE_NAMES[safeC], true,
+            STAGE_COLS[s], 0, basePid, cast(float)((safeC + 1) % 7) / 6.0f, s, true);
+        Rect sKnobRc = Rect(sx0 + dp(2), dl.canvasRc.bottom - dp(52), sx1 - dp(2),
+            dl.canvasRc.bottom - dp(2));
+        const float drv = readPlugParam(plug, basePid + 1, s == 0 ? 0.35f : 0.0f);
+        const float bias = readPlugParam(plug, basePid + 2, 0.5f);
+        const float mix = readPlugParam(plug, basePid + 3, s == 0 ? 1.0f : 0.0f);
+        appendKnobRow(dl.knobs, sKnobRc, plug, [
+          basePid + 1, basePid + 2, basePid + 3
+        ], ["Drive", "Bias", "Mix"], [
+          s == 0 ? 0.35f : 0.0f, 0.5f, s == 0 ? 1.0f : 0.0f
+        ], [
+          formatPercent(drv), format("%+.0f%%", (bias - 0.5f) * 200.0f),
+          formatPercent(mix)
+        ], [STAGE_COLS[s], STAGE_COLS[s], STAGE_COLS[s]], pal);
+      }
+
+      // Bottom global strip: Output Gain, Dry/Wet + Routing-specific Xover or Feedback knobs
+      dl.footerRc = Rect(inner.left, dl.canvasRc.bottom + dp(4), inner.right, inner
+          .bottom);
+      const float outG = readPlugParam(plug, 19, 0.5f);
+      const float dryWet = readPlugParam(plug, 20, 1.0f);
+      if (curRoute == 3) {
+        const float xl = readPlugParam(plug, 14, 0.3f);
+        const float xh = readPlugParam(plug, 15, 0.7f);
+        appendKnobRow(dl.knobs, dl.footerRc, plug, [14u, 15u, 19u, 20u],
+            ["Xover Lo", "Xover Hi", "Output", "Dry/Wet"], [
+              0.3f, 0.7f, 0.5f, 1.0f
+        ], [
+              formatFreq(50.0f * powf(20.0f, xl)),
+              formatFreq(500.0f * powf(20.0f, xh)),
+              formatDb((outG - 0.5f) * 36.0f), formatPercent(dryWet)
+        ], [pal.accentCyan, pal.accentCyan, pal.accentOrange, pal.accentGreen], pal);
+      } else if (curRoute == 5) {
+        const float fb = readPlugParam(plug, 16, 0.0f);
+        const float fbf = readPlugParam(plug, 17, 0.5f);
+        appendKnobRow(dl.knobs, dl.footerRc, plug, [16u, 17u, 19u, 20u],
+            ["Feedback", "FB Freq", "Output", "Dry/Wet"], [
+              0.0f, 0.5f, 0.5f, 1.0f
+        ], [
+              formatPercent(fb), formatFreq(eqNormToFreq(fbf)),
+              formatDb((outG - 0.5f) * 36.0f), formatPercent(dryWet)
+        ], [pal.accentRed, pal.accentRed, pal.accentOrange, pal.accentGreen], pal);
+      } else {
+        appendKnobRow(dl.knobs, dl.footerRc, plug, [19u, 20u], [
+          "Output", "Dry/Wet"
+        ], [0.5f, 1.0f], [formatDb((outG - 0.5f) * 36.0f),
+          formatPercent(dryWet)], [pal.accentOrange, pal.accentGreen], pal);
+      }
+      break;
+    }
+  case BuiltinDeviceKind.VELOFILTER: {
+      static immutable string[9] MODE_NAMES = [
+        "LP12", "LP24", "HP12", "HP24", "BP12", "BP24", "Notch", "Comb", "Morph"
+      ];
+      const int topH = dp(20);
+      const int botH = dp(116);
+      Rect topBar = Rect(inner.left, inner.top, inner.right, inner.top + topH);
+      const int curMode = cast(int)(readPlugParam(plug, 0, 0.0f) * 8.0f + 0.5f);
+      const int mw = topBar.width / 9;
+      foreach (mi; 0 .. 9) {
+        const int mx = topBar.left + mi * mw;
+        dl.pills ~= DevicePillSpec(Rect(mx + dp(1), topBar.top, mx + mw - dp(1),
+            topBar.bottom), MODE_NAMES[mi], curMode == mi, pal.accentCyan, 0,
+            0u, cast(float)mi / 8.0f, mi, true);
+      }
+
+      dl.canvasRc = Rect(inner.left, topBar.bottom + dp(5), inner.right,
+          inner.bottom - botH - dp(4));
+      dl.footerRc = Rect(inner.left, dl.canvasRc.bottom + dp(4), inner.right, inner
+          .bottom);
+
+      const int rowH = dl.footerRc.height / 2;
+      Rect row1 = Rect(dl.footerRc.left, dl.footerRc.top, dl.footerRc.right,
+          dl.footerRc.top + rowH);
+      Rect row2 = Rect(dl.footerRc.left, dl.footerRc.top + rowH,
+          dl.footerRc.right, dl.footerRc.bottom);
+
+      // Row 1: Filter core (Cutoff, Resonance, Drive, Morph, Dry/Wet)
+      const float cut = readPlugParam(plug, 1, 0.75f);
+      const float res = readPlugParam(plug, 2, 0.15f);
+      const float drv = readPlugParam(plug, 3, 0.0f);
+      const float mrp = readPlugParam(plug, 4, 0.0f);
+      const float mix = readPlugParam(plug, 13, 1.0f);
+      appendKnobRow(dl.knobs, row1, plug, [1u, 2u, 3u, 4u, 13u], [
+        "Cutoff", "Reso", "Drive", "Morph", "Mix"
+      ], [0.75f, 0.15f, 0.0f, 0.0f, 1.0f], [
+        formatFreq(eqNormToFreq(cut)), formatPercent(res),
+        format("+%.1fdB", drv * 24.0f), formatPercent(mrp), formatPercent(mix)
+      ], [
+        pal.accentCyan, pal.accentOrange, pal.accentRed, pal.accentPurple,
+        pal.accentGreen
+      ], pal);
+
+      // Row 2: LFO Sync pill + LFO (Rate, Depth, Phase) + EnvFollower (Amount, Attack, Release)
+      const bool syncOn = readPlugParam(plug, 6, 0.0f) >= 0.5f;
+      dl.pills ~= DevicePillSpec(Rect(row2.left + dp(2), row2.top + dp(14),
+          row2.left + dp(44), row2.top + dp(34)), "Sync", syncOn,
+          pal.accentOrange, 1, 6u, syncOn ? 0.0f : 1.0f, 0, true);
+      Rect modKnobs = Rect(row2.left + dp(48), row2.top, row2.right, row2.bottom);
+      const float lfoR = readPlugParam(plug, 5, 0.25f);
+      const float lfoA = readPlugParam(plug, 7, 0.5f);
+      const float lfoP = readPlugParam(plug, 8, 0.0f);
+      const float envA = readPlugParam(plug, 9, 0.5f);
+      const float envAtk = readPlugParam(plug, 10, 0.1f);
+      const float envRel = readPlugParam(plug, 11, 0.3f);
+      appendKnobRow(dl.knobs, modKnobs, plug, [5u, 7u, 8u, 9u, 10u, 11u],
+          ["LFO Rate", "LFO Amt", "Phase", "Env Amt", "Env Atk", "Env Rel"],
+          [0.25f, 0.5f, 0.0f, 0.5f,
+            0.1f, 0.3f], [
+            format("%.1fHz", 0.1f * powf(200.0f, lfoR)),
+            format("%+.0f%%", (lfoA - 0.5f) * 200.0f),
+            format("%.0f°", lfoP * 360.0f),
+            format("%+.0f%%", (envA - 0.5f) * 200.0f),
+            formatMsFromExp(envAtk, 1.0f, 100.0f),
+            formatMsFromExp(envRel, 10.0f, 100.0f)
+      ], [
+            pal.accentOrange, pal.accentOrange, pal.accentOrange,
+            pal.accentGreen, pal.accentGreen, pal.accentGreen
+      ], pal);
+      break;
+    }
+  case BuiltinDeviceKind.GATOR: {
+      const int botH = dp(116);
+      const int rightW = dp(86);
+      Rect topRc = Rect(inner.left, inner.top, inner.right, inner.bottom - botH - dp(
+          4));
+      dl.canvasRc = Rect(topRc.left, topRc.top, topRc.right - rightW - dp(6), topRc
+          .bottom);
+      dl.auxRc = Rect(dl.canvasRc.right + dp(6), topRc.top, topRc.right, topRc
+          .bottom);
+      dl.footerRc = Rect(inner.left, topRc.bottom + dp(4), inner.right, inner
+          .bottom);
+
+      // Right toggle column: Flip & Lookahead toggles
+      const bool flipOn = readPlugParam(plug, 8, 0.0f) >= 0.5f;
+      const bool laOn = readPlugParam(plug, 7, 0.0f) >= 0.1f;
+      dl.pills ~= DevicePillSpec(Rect(dl.auxRc.left + dp(3),
+          dl.auxRc.top + dp(24), dl.auxRc.right - dp(3), dl.auxRc.top + dp(44)), "Flip Duck",
+          flipOn, pal.accentOrange, 1, 8u, flipOn ? 0.0f : 1.0f, 0, true);
+      dl.pills ~= DevicePillSpec(Rect(dl.auxRc.left + dp(3),
+          dl.auxRc.top + dp(48), dl.auxRc.right - dp(3), dl.auxRc.top + dp(68)), laOn ? "LA: 5ms" : "LA: Off",
+          laOn, pal.accentCyan, 0, 7u, laOn ? 0.0f : 0.5f, 1, true);
+
+      const int rowH = dl.footerRc.height / 2;
+      Rect row1 = Rect(dl.footerRc.left, dl.footerRc.top, dl.footerRc.right,
+          dl.footerRc.top + rowH);
+      Rect row2 = Rect(dl.footerRc.left, dl.footerRc.top + rowH,
+          dl.footerRc.right, dl.footerRc.bottom);
+      const float thr = readPlugParam(plug, 0, 0.625f);
+      const float ret = readPlugParam(plug, 1, 0.25f);
+      const float rat = readPlugParam(plug, 2, 1.0f);
+      const float flr = readPlugParam(plug, 3, 0.0f);
+      const float atk = readPlugParam(plug, 4, 0.1f);
+      const float hld = readPlugParam(plug, 5, 0.1f);
+      const float rel = readPlugParam(plug, 6, 0.25f);
+      const float la = readPlugParam(plug, 7, 0.0f);
+      const float hpf = readPlugParam(plug, 9, 0.0f);
+      const float lpf = readPlugParam(plug, 10, 1.0f);
+      appendKnobRow(dl.knobs, row1, plug, [0u, 1u, 2u, 3u, 4u], [
+        "Thresh", "Return", "Ratio", "Floor", "Attack"
+      ], [0.625f, 0.25f, 1.0f, 0.0f, 0.1f], [
+        format("%.0fdB", thr * 80.0f - 80.0f), format("%.1fdB", ret * 24.0f),
+        formatRatio(rat), format("%.0fdB", flr * 80.0f - 80.0f),
+        formatMsFromExp(atk, 0.1f, 1000.0f)
+      ], [
+        pal.accentGreen, pal.accentCyan, pal.accentOrange, pal.accentRed,
+        pal.accentOrange
+      ], pal);
+      appendKnobRow(dl.knobs, row2, plug, [5u, 6u, 7u, 9u, 10u], [
+        "Hold", "Release", "Lookahd", "SC HPF", "SC LPF"
+      ], [0.1f, 0.25f, 0.0f, 0.0f, 1.0f], [
+        format("%.0fms", hld * 500.0f), formatMsFromExp(rel, 5.0f, 400.0f),
+        format("%.1fms", la * 10.0f), formatFreq(20.0f * powf(100.0f, hpf)),
+        formatFreq(500.0f * powf(40.0f, lpf))
+      ], [
+        pal.accentOrange, pal.accentOrange, pal.accentCyan, pal.accentPurple,
+        pal.accentPurple
+      ], pal);
+      break;
+    }
   default:
     break;
   }
@@ -1827,6 +2159,21 @@ void drawBuiltinDevicePanel(DrawBuf buf, Rect bodyRc,
                 (BAND_COLS[b] & 0x00FFFFFF) | 0x90000000, 0x00FFFFFF);
           }
           const uint tokFill = (ti == 0) ? adjustColorBrightness(BAND_COLS[b], -28) : BAND_COLS[b];
+          // Dynamic EQ per-band range indicator & threshold ring
+          const float dRngDb = (readPlugParam(plug, cast(uint)(41 + b), 0.5f) - 0.5f) * 48.0f;
+          if (dRngDb > 0.25f || dRngDb < -0.25f) {
+            float dynDb = db + dRngDb;
+            if (dynDb < -25.0f)
+              dynDb = -25.0f;
+            else if (dynDb > 25.0f)
+              dynDb = 25.0f;
+            const float byDyn = c.top + pad + (1.0f - (dynDb + 25.0f) / 50.0f) * sh;
+            drawThickLine(buf, bx, by, bx, byDyn, dpf(2.2f), 0x0038BDF8);
+            drawThickLine(buf, bx - dpf(4.0f), byDyn, bx + dpf(4.0f), byDyn,
+                dpf(1.6f), 0x0038BDF8);
+            drawOpenArc(buf, bx, by, dpf(isSel ? 10.5f : 8.5f), 0.0f, 6.283f,
+                dpf(1.4f), 0x00F59E0B);
+          }
           drawFilledCircle(buf, bx, by, dpf(isSel ? 7.2f : 6.0f), tokFill, 0x00FFFFFF);
           drawCenteredText(buf, valFnt, Rect(cast(int)bx - dp(7),
               cast(int)by - dp(7), cast(int)bx + dp(7), cast(int)by + dp(7)),
@@ -1841,8 +2188,14 @@ void drawBuiltinDevicePanel(DrawBuf buf, Rect bodyRc,
             cast(uint)(8 + sb), eqFreqToNorm(DEF_FREQS[sb])));
         const float sbGain = (readPlugParam(plug, cast(uint)(16 + sb), 0.5f) - 0.5f) * 48.0f;
         const float sbQ = eqNormToQ(readPlugParam(plug, cast(uint)(24 + sb), 0.425f));
-        const string hud = format("B%d %s · %s · %+.1fdB · Q%.2f", sb + 1,
-            TYPE_NAMES[sbType], formatFreq(sbFreq), sbGain, sbQ);
+        const float sbDynThr = readPlugParam(plug, cast(uint)(33 + sb), 1.0f) * 60.0f - 60.0f;
+        const float sbDynRng = (readPlugParam(plug, cast(uint)(41 + sb), 0.5f) - 0.5f) * 48.0f;
+        const string hud = (sbDynRng > 0.25f || sbDynRng < -0.25f) ? format(
+            "B%d %s · %s · %+.1fdB · Q%.2f · Dyn %.0f/%+.1fdB",
+            sb + 1, TYPE_NAMES[sbType],
+            formatFreq(sbFreq), sbGain, sbQ, sbDynThr, sbDynRng) : format(
+            "B%d %s · %s · %+.1fdB · Q%.2f",
+            sb + 1, TYPE_NAMES[sbType], formatFreq(sbFreq), sbGain, sbQ);
         drawVCenteredText(buf, valFnt, c.left + dp(8), Rect(c.left + dp(4),
             c.top + dp(2), c.right - dp(4), c.top + dp(16)), toUTF32(hud), BAND_COLS[sb]);
       }
@@ -2829,6 +3182,184 @@ void drawBuiltinDevicePanel(DrawBuf buf, Rect bodyRc,
           g * 100.0f)), pal.accentCyan);
       break;
     }
+  case BuiltinDeviceKind.FLARE: {
+      static immutable uint[3] STAGE_COLS = [0x00F59E0B, 0x00F97316, 0x0038BDF8];
+      static immutable string[3] STAGE_LBLS = ["STAGE 1", "STAGE 2", "STAGE 3"];
+      const int stageW = dl.canvasRc.width / 3;
+      foreach (s; 0 .. 3) {
+        const int sx0 = dl.canvasRc.left + s * stageW + dp(2);
+        const int sx1 = dl.canvasRc.left + (s + 1) * stageW - dp(2);
+        Rect cardRc = Rect(sx0, dl.canvasRc.top, sx1, dl.canvasRc.bottom);
+        drawThemeCard(buf, cardRc, pal.bgPanelAlt, pal.borderSubtle, pal, 2.0f, false);
+        drawVCenteredText(buf, uiFnt, sx0 + dp(6), Rect(sx0 + dp(4),
+            cardRc.top + dp(2), sx1 - dp(56), cardRc.top + dp(20)),
+            toUTF32(STAGE_LBLS[s]), STAGE_COLS[s]);
+
+        // Transfer-curve preview canvas inside each stage card
+        Rect cv = Rect(sx0 + dp(5), cardRc.top + dp(22), sx1 - dp(5), cardRc
+            .bottom - dp(54));
+        if (cv.width > dp(16) && cv.height > dp(16)) {
+          drawThemeCard(buf, cv, 0x000D1117, pal.borderSubtle, pal, 1.5f, true);
+          drawPanelGrid(buf, cv, pal);
+          const uint basePid = cast(uint)(2 + s * 4);
+          const int cIdx = cast(int)(readPlugParam(plug, basePid, 0.0f) * 6.0f + 0.5f);
+          const float drv = readPlugParam(plug, basePid + 1, s == 0 ? 0.35f : 0.0f);
+          const float bias = readPlugParam(plug, basePid + 2, 0.5f);
+          const float mix = readPlugParam(plug, basePid + 3, s == 0 ? 1.0f : 0.0f);
+          const int pad = dp(4);
+          const int cw = cv.width - pad * 2;
+          const int ch = cv.height - pad * 2;
+          float px = cv.left + pad;
+          float py = cv.bottom - pad;
+          enum int N = 32;
+          foreach (i; 0 .. N + 1) {
+            const float t = cast(float)i / cast(float)N;
+            const float xIn = t * 2.0f - 1.0f;
+            float yWet = evalFlareTransfer(xIn, cIdx, drv, bias);
+            float yOut = xIn * (1.0f - mix) + yWet * mix;
+            if (yOut < -1.0f)
+              yOut = -1.0f;
+            else if (yOut > 1.0f)
+              yOut = 1.0f;
+            const float x = cv.left + pad + t * cw;
+            const float y = cv.top + pad + (1.0f - (yOut + 1.0f) * 0.5f) * ch;
+            if (i > 0) {
+              drawThickLine(buf, px, py, x, y, dpf(1.9f), STAGE_COLS[s]);
+            }
+            px = x;
+            py = y;
+          }
+        }
+      }
+      break;
+    }
+  case BuiltinDeviceKind.VELOFILTER: {
+      Rect c = dl.canvasRc;
+      drawThemeCard(buf, c, 0x000D1117, pal.borderSubtle, pal, 2.0f, true);
+      const int pad = dp(8);
+      const int sw = c.width - pad * 2;
+      const int sh = c.height - pad * 2;
+      if (sw > dp(20) && sh > dp(16)) {
+        drawPanelGrid(buf, c, pal);
+        const int mode = cast(int)(readPlugParam(plug, 0, 0.0f) * 8.0f + 0.5f);
+        const float cutNorm = readPlugParam(plug, 1, 0.75f);
+        const float cutHz = eqNormToFreq(cutNorm);
+        const float res = readPlugParam(plug, 2, 0.15f);
+        const float mrp = readPlugParam(plug, 4, 0.0f);
+        const float envAmt = (readPlugParam(plug, 9, 0.5f) - 0.5f) * 2.0f;
+        const float envLvl = plug.telemetry.hasTelemetry ? clamp01(plug.telemetry
+            .envLevel) : 0.0f;
+
+        // Frequency-response curve
+        enum int N = 56;
+        float px = c.left + pad;
+        float py = c.middley;
+        const int yZero = c.top + pad + cast(int)((20.0f / 48.0f) * sh);
+        foreach (i; 0 .. N + 1) {
+          const float t = cast(float)i / cast(float)N;
+          const float hz = 20.0f * powf(1000.0f, t);
+          const float db = evalVeloFilterMagDb(hz, mode, cutHz, res, mrp);
+          const float x = c.left + pad + t * sw;
+          const float y = c.top + pad + (1.0f - (db + 28.0f) / 48.0f) * sh;
+          if (i > 0) {
+            const int ry0 = (cast(int)y < yZero) ? cast(int)y : yZero;
+            const int ry1 = (cast(int)y > yZero) ? cast(int)y : yZero;
+            if (ry1 > ry0) {
+              buf.fillRect(Rect(cast(int)px, ry0, cast(int)x + 1, ry1), 0xD838BDF8);
+            }
+            drawThickLine(buf, px, py, x, y, dpf(2.0f), pal.accentCyan);
+          }
+          px = x;
+          py = y;
+        }
+
+        // Cutoff cursor & live envelope-modulated cursor
+        const int cx = c.left + pad + cast(int)(cutNorm * sw);
+        buf.fillRect(Rect(cx, c.top + dp(2), cx + dp(2), c.bottom - dp(2)), pal
+            .accentOrange);
+        if (envLvl > 0.01f) {
+          const float modNorm = clamp01(cutNorm + envAmt * envLvl * 0.45f);
+          const int mx = c.left + pad + cast(int)(modNorm * sw);
+          buf.fillRect(Rect(mx, c.top + dp(4), mx + dp(2), c.bottom - dp(4)), pal
+              .accentGreen);
+        }
+
+        // Env follower telemetry bar along bottom-right of canvas
+        Rect envBar = Rect(c.right - dp(76), c.top + dp(5), c.right - dp(6), c
+            .top + dp(14));
+        buf.fillRect(envBar, 0x001B222C);
+        const int fillW = cast(int)(envLvl * envBar.width);
+        if (fillW > 0) {
+          buf.fillRect(Rect(envBar.left, envBar.top, envBar.left + fillW,
+              envBar.bottom), pal.accentGreen);
+        }
+        drawVCenteredText(buf, valFnt, c.left + dp(8), Rect(c.left + dp(4),
+            c.top + dp(2), c.right - dp(80), c.top + dp(16)),
+            toUTF32(format("CUT %s · RES %.0f%% · ENV %.0f%%",
+              formatFreq(cutHz), res * 100.0f, envLvl * 100.0f)), pal.accentCyan);
+      }
+      break;
+    }
+  case BuiltinDeviceKind.GATOR: {
+      Rect c = dl.canvasRc;
+      drawThemeCard(buf, c, 0x000D1117, pal.borderSubtle, pal, 2.0f, true);
+      const float thrDb = readPlugParam(plug, 0, 0.625f) * 80.0f - 80.0f;
+      const float retDb = readPlugParam(plug, 1, 0.25f) * 24.0f;
+      const float closeDb = thrDb - retDb;
+      const float flrDb = readPlugParam(plug, 3, 0.0f) * 80.0f - 80.0f;
+      const bool gateOpen = plug.telemetry.hasTelemetry ? plug.telemetry.gateOpen : false;
+      const float grDb = plug.telemetry.hasTelemetry ? plug.telemetry
+        .gainReductionDb : 0.0f;
+
+      // Right aux card with live Gate Open/Closed LED
+      drawThemeCard(buf, dl.auxRc, pal.bgPanelAlt, pal.borderSubtle, pal, 2.0f, false);
+      const uint ledCol = gateOpen ? pal.accentGreen : pal.accentRed;
+      drawFilledCircle(buf, dl.auxRc.left + dp(14), dl.auxRc.top + dp(12),
+          dpf(5.0f), ledCol, 0x00FFFFFF);
+      drawVCenteredText(buf, uiFnt, dl.auxRc.left + dp(24),
+          Rect(dl.auxRc.left + dp(22), dl.auxRc.top + dp(3),
+            dl.auxRc.right - dp(2), dl.auxRc.top + dp(21)), toUTF32(gateOpen ?
+            "OPEN" : "CLOSED"), ledCol);
+
+      // Hysteresis meter & GR bar inside canvasRc
+      const int pad = dp(8);
+      const int mw = c.width - pad * 2;
+      if (mw > dp(24)) {
+        // Horizontal threshold & hysteresis band bar (-80..0 dB)
+        Rect meterRc = Rect(c.left + pad, c.top + dp(22), c.right - pad, c.top + dp(
+            44));
+        buf.fillRect(meterRc, 0x00181F2A);
+        const float thrN = normalizeDb(thrDb, -80.0f, 0.0f);
+        const float clsN = normalizeDb(closeDb, -80.0f, 0.0f);
+        const int xThr = meterRc.left + cast(int)(thrN * meterRc.width);
+        const int xCls = meterRc.left + cast(int)(clsN * meterRc.width);
+        if (xThr > xCls) {
+          buf.fillRect(Rect(xCls, meterRc.top, xThr, meterRc.bottom), 0xB038BDF8);
+        }
+        buf.fillRect(Rect(xThr, meterRc.top - dp(2), xThr + dp(2), meterRc.bottom + dp(
+            2)), pal.accentGreen);
+        buf.fillRect(Rect(xCls, meterRc.top, xCls + dp(2), meterRc.bottom), pal
+            .accentCyan);
+
+        // Live Gain Reduction bar (right-to-left attenuation)
+        Rect grRc = Rect(c.left + pad, meterRc.bottom + dp(10), c.right - pad,
+            meterRc.bottom + dp(28));
+        buf.fillRect(grRc, 0x00181F2A);
+        const float grAmt = clamp01((-grDb) / 60.0f);
+        const int grW = cast(int)(grAmt * grRc.width);
+        if (grW > 0) {
+          buf.fillRect(Rect(grRc.right - grW, grRc.top, grRc.right, grRc.bottom), pal
+              .accentOrange);
+        }
+        drawVCenteredText(buf, valFnt, c.left + pad, Rect(c.left + pad,
+            c.top + dp(3), c.right - pad, c.top + dp(19)),
+            toUTF32(format("OPEN %.0fdB · CLOSE %.0fdB · FLR %.0fdB",
+              thrDb, closeDb, flrDb)), pal.fgText);
+        drawVCenteredText(buf, valFnt, grRc.left + dp(4), grRc,
+            toUTF32(format("GR  %.1f dB", grDb)), 0x00FFFFFF);
+      }
+      break;
+    }
   default:
     break;
   }
@@ -2979,6 +3510,23 @@ bool handleBuiltinDeviceMouse(MouseEvent event, Rect bodyRc,
           if (onHint !is null)
             onHint(format("Sylph — Loaded Preset: %s", SYLPH_PRESET_NAMES[pidx]));
         }
+      } else if (pl.actionKind == 7 && dl.kind == BuiltinDeviceKind.EQ) {
+        // One-click Dynamic EQ De-Esser preset (mirrors BuiltinEq::loadDeEsserPreset)
+        foreach (uint b; 0 .. 8) {
+          emitParam(b, 0.0f, 0.0f, format("Band %d Type", b + 1));
+          emitParam(33u + b, 1.0f, 1.0f, format("Band %d Dyn Thresh", b + 1));
+          emitParam(41u + b, 0.5f, 0.5f, format("Band %d Dyn Range", b + 1));
+        }
+        enum uint deBand = 5;
+        emitParam(deBand, 1.0f, 0.0f, "Band 6 Type"); // Bell
+        emitParam(8u + deBand, eqFreqToNorm(6500.0f), 0.7f, "Band 6 Freq");
+        emitParam(16u + deBand, 0.5f, 0.5f, "Band 6 Gain");
+        emitParam(24u + deBand, eqQToNorm(2.5f), 0.425f, "Band 6 Q");
+        emitParam(33u + deBand, (-24.0f + 60.0f) / 60.0f, 1.0f, "Band 6 Dyn Thresh");
+        emitParam(41u + deBand, (-12.0f + 24.0f) / 48.0f, 0.5f, "Band 6 Dyn Range");
+        ui.eqSelectedBand = cast(int)deBand;
+        if (onHint !is null)
+          onHint("EQ Eight — Loaded Dynamic De-Esser Preset (6.5 kHz)");
       }
       return true;
     }
@@ -3475,7 +4023,7 @@ unittest {
   int lastPid = -1;
   float lastVal = -1.0f;
   const dlEq = buildBuiltinDeviceLayout(bodyRc, &eqSlot, eqUi, model.palette());
-  assert(dlEq.knobs.length == 3 && dlEq.pills.length >= 9);
+  assert(dlEq.knobs.length == 5 && dlEq.pills.length >= 10);
   auto k0 = dlEq.knobs[0];
   handleBuiltinDeviceMouse(new MouseEvent(MouseAction.ButtonDown,
       MouseButton.Left, MouseFlag.LButton, cast(short)k0.cx, cast(short)k0.cy),
@@ -3629,4 +4177,131 @@ unittest {
     kizVal = v;
   }, null, null, null, null);
   assert(kizPid == 25 && kizVal > 0.30f, "Expected dragging Kizami slice marker 2 right to emit param 25 with increased value");
+
+  // 7. v2.2 Phase 1: Flare custom panel (3-stage cards, routing pills, 1x/2x/4x oversampling)
+  {
+    PluginSlotState flareSlot;
+    flareSlot.uri = "builtin://flare";
+    flareSlot.name = "Flare";
+    assert(hasCustomBuiltinDeviceUi(&flareSlot), "Expected custom Flare device UI");
+    BuiltinDeviceUiState flareUi;
+    Rect flareRc = Rect(0, 32, 560, 322);
+    auto flareBuf = new ColorDrawBuf(560, 330);
+    drawBuiltinDevicePanel(flareBuf, flareRc, &model, &flareSlot, flareUi, FontRef
+        .init);
+    const dlFlare = buildBuiltinDeviceLayout(flareRc, &flareSlot, flareUi, model
+        .palette());
+    assert(dlFlare.pills.length >= 12, "Expected 6 routing + 3 oversample + 3 stage curve pills");
+    assert(dlFlare.knobs.length >= 11, "Expected 9 stage knobs + global output/mix knobs");
+    int flarePid = -1;
+    float flareVal = -1.0f;
+    // Click '3-Band' routing pill (index 3 -> param 0 = 0.6)
+    const auto band3Pill = dlFlare.pills[3];
+    handleBuiltinDeviceMouse(new MouseEvent(MouseAction.ButtonDown,
+        MouseButton.Left,
+        MouseFlag.LButton, cast(short)band3Pill.rc.middlex, cast(short)band3Pill
+        .rc.middley), flareRc, &model, &flareSlot, flareUi, 1, (int t, int p, uint pid,
+        float v) { flarePid = cast(int)pid; flareVal = v; }, null, null, null, null);
+    assert(flarePid == 0 && flareVal > 0.55f && flareVal < 0.65f,
+        "Expected 3-Band routing pill to emit param 0 = 0.6");
+    // Click '4x' oversampling pill (index 8 -> param 1 = 1.0)
+    const auto os4Pill = dlFlare.pills[8];
+    handleBuiltinDeviceMouse(new MouseEvent(MouseAction.ButtonDown,
+        MouseButton.Left,
+        MouseFlag.LButton, cast(short)os4Pill.rc.middlex, cast(short)os4Pill.rc
+        .middley), flareRc, &model, &flareSlot, flareUi, 1, (int t, int p, uint pid,
+        float v) { flarePid = cast(int)pid; flareVal = v; }, null, null, null, null);
+    assert(flarePid == 1 && flareVal > 0.95f, "Expected 4x oversample pill to emit param 1 = 1.0");
+  }
+
+  // 8. v2.2 Phase 1: VeloFilter custom panel (mode pills, live curve + env telemetry, LFO/Env knobs)
+  {
+    PluginSlotState vfSlot;
+    vfSlot.uri = "builtin://velofilter";
+    vfSlot.name = "VeloFilter";
+    vfSlot.telemetry.hasTelemetry = true;
+    vfSlot.telemetry.envLevel = 0.65f;
+    assert(hasCustomBuiltinDeviceUi(&vfSlot), "Expected custom VeloFilter device UI");
+    BuiltinDeviceUiState vfUi;
+    Rect vfRc = Rect(0, 32, 500, 307);
+    auto vfBuf = new ColorDrawBuf(500, 315);
+    drawBuiltinDevicePanel(vfBuf, vfRc, &model, &vfSlot, vfUi, FontRef.init);
+    const dlVf = buildBuiltinDeviceLayout(vfRc, &vfSlot, vfUi, model.palette());
+    assert(dlVf.pills.length >= 10, "Expected 9 filter mode pills + LFO Sync toggle");
+    assert(dlVf.knobs.length >= 10, "Expected filter core + LFO + Env knobs");
+    int vfPid = -1;
+    float vfVal = -1.0f;
+    // Click 'Comb' mode pill (index 7 -> param 0 = 7/8 = 0.875)
+    const auto combPill = dlVf.pills[7];
+    handleBuiltinDeviceMouse(new MouseEvent(MouseAction.ButtonDown,
+        MouseButton.Left,
+        MouseFlag.LButton, cast(short)combPill.rc.middlex, cast(short)combPill.rc
+        .middley), vfRc, &model, &vfSlot, vfUi, 1, (int t, int p, uint pid, float v) {
+      vfPid = cast(int)pid;
+      vfVal = v;
+    }, null, null, null, null);
+    assert(vfPid == 0 && vfVal > 0.85f && vfVal < 0.90f,
+        "Expected Comb mode pill to emit param 0 = 0.875");
+  }
+
+  // 9. v2.2 Phase 1: Gator custom panel (hysteresis meter, gate LED + GR telemetry, Flip/LA toggles)
+  {
+    PluginSlotState gatorSlot;
+    gatorSlot.uri = "builtin://gator";
+    gatorSlot.name = "Gator";
+    gatorSlot.telemetry.hasTelemetry = true;
+    gatorSlot.telemetry.gateOpen = true;
+    gatorSlot.telemetry.gainReductionDb = -12.0f;
+    assert(hasCustomBuiltinDeviceUi(&gatorSlot), "Expected custom Gator device UI");
+    BuiltinDeviceUiState gatorUi;
+    Rect gatorRc = Rect(0, 32, 440, 277);
+    auto gatorBuf = new ColorDrawBuf(440, 285);
+    drawBuiltinDevicePanel(gatorBuf, gatorRc, &model, &gatorSlot, gatorUi, FontRef
+        .init);
+    const dlGator = buildBuiltinDeviceLayout(gatorRc, &gatorSlot, gatorUi, model
+        .palette());
+    assert(dlGator.pills.length >= 2, "Expected Flip & Lookahead toggle pills");
+    assert(dlGator.knobs.length >= 10, "Expected dynamics + timing + SC HPF/LPF knobs");
+    int gatorPid = -1;
+    float gatorVal = -1.0f;
+    const auto flipPill = dlGator.pills[0];
+    handleBuiltinDeviceMouse(new MouseEvent(MouseAction.ButtonDown,
+        MouseButton.Left,
+        MouseFlag.LButton, cast(short)flipPill.rc.middlex, cast(short)flipPill.rc
+        .middley), gatorRc, &model, &gatorSlot, gatorUi, 1, (int t, int p, uint pid,
+        float v) { gatorPid = cast(int)pid; gatorVal = v; }, null, null, null, null);
+    assert(gatorPid == 8 && gatorVal > 0.5f, "Expected Flip pill click to toggle param 8 on");
+  }
+
+  // 10. v2.2 Phase 1: Dynamic EQ Eight De-Esser preset button + dynamic threshold/range indicators
+  {
+    PluginSlotState dynEqSlot;
+    dynEqSlot.uri = "builtin://eq";
+    dynEqSlot.name = "EQ Eight";
+    BuiltinDeviceUiState dynEqUi;
+    Rect dynEqRc = Rect(0, 32, 460, 287);
+    auto dynEqBuf = new ColorDrawBuf(460, 295);
+    const dlDynEq = buildBuiltinDeviceLayout(dynEqRc, &dynEqSlot, dynEqUi, model
+        .palette());
+    bool clickedDeEsser = false;
+    int emittedCount = 0;
+    foreach (const ref pl; dlDynEq.pills) {
+      if (pl.label == "De-Esser") {
+        clickedDeEsser = true;
+        handleBuiltinDeviceMouse(new MouseEvent(MouseAction.ButtonDown,
+            MouseButton.Left,
+            MouseFlag.LButton, cast(short)pl.rc.middlex, cast(short)pl.rc.middley),
+            dynEqRc, &model, &dynEqSlot, dynEqUi, 1, (int t, int p, uint pid, float v) {
+          ++emittedCount;
+        }, null, null, null, null);
+        break;
+      }
+    }
+    assert(clickedDeEsser && emittedCount >= 6, "Expected De-Esser preset button to exist and emit dynamic EQ band parameters");
+    assert(dynEqUi.eqSelectedBand == 5, "Expected De-Esser preset to select Band 6 (index 5)");
+    assert(readPlugParam(&dynEqSlot, 5, 0.0f) > 0.9f, "Expected Band 6 type = Bell");
+    assert(readPlugParam(&dynEqSlot, 46, 0.5f) < 0.30f, "Expected Band 6 Dyn Range (param 46) set to downward attenuation (-12 dB)");
+    drawBuiltinDevicePanel(dynEqBuf, dynEqRc, &model, &dynEqSlot, dynEqUi, FontRef
+        .init);
+  }
 }

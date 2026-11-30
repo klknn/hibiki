@@ -55,6 +55,10 @@ enum BuiltinDeviceKind {
   AETHERVERB,
   KASSET,
   DRIFTSHIFT,
+  PRISM_WT,
+  NEBULA,
+  RESONA,
+  HARMONIA,
 }
 
 /// Maps a plugin URI/name to its custom builtin device UI variant (`GENERIC` if none).
@@ -132,6 +136,14 @@ BuiltinDeviceKind resolveBuiltinDeviceKind(const(PluginSlotState)* plug) pure no
     return BuiltinDeviceKind.KASSET;
   if (u == "builtin://driftshift")
     return BuiltinDeviceKind.DRIFTSHIFT;
+  if (u == "builtin://prism_wt")
+    return BuiltinDeviceKind.PRISM_WT;
+  if (u == "builtin://nebula")
+    return BuiltinDeviceKind.NEBULA;
+  if (u == "builtin://resona")
+    return BuiltinDeviceKind.RESONA;
+  if (u == "builtin://harmonia")
+    return BuiltinDeviceKind.HARMONIA;
   return BuiltinDeviceKind.GENERIC;
 }
 
@@ -213,6 +225,14 @@ DevicePreferredSize preferredDeviceBodySize(BuiltinDeviceKind kind) pure nothrow
     return DevicePreferredSize(540, 300);
   case BuiltinDeviceKind.DRIFTSHIFT:
     return DevicePreferredSize(440, 260);
+  case BuiltinDeviceKind.PRISM_WT:
+    return DevicePreferredSize(780, 440);
+  case BuiltinDeviceKind.NEBULA:
+    return DevicePreferredSize(560, 320);
+  case BuiltinDeviceKind.RESONA:
+    return DevicePreferredSize(560, 310);
+  case BuiltinDeviceKind.HARMONIA:
+    return DevicePreferredSize(580, 330);
   case BuiltinDeviceKind.GENERIC:
     return DevicePreferredSize(420, 240);
   }
@@ -263,6 +283,7 @@ struct BuiltinDeviceUiState {
     0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f
   ];
   float[9] chronoVolPts = [1.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f];
+  int prismEnvTab = 0; // 0=Env1(Amp), 1=Env2(Mod), 2=Env3(Mod)
 
   int activeDragParamId = -1;
   int dragStartY = 0;
@@ -661,6 +682,9 @@ struct DeviceLayout {
   Rect[4] sylphFxBlockRcs; // Serial FX routing blocks inside central LCD
   Rect[4] sylphFxPowerRcs; // Individual ON/OFF LED switches inside each FX block
   Rect[4] sylphEnvCurveRcs; // [0]=AmpA, [1]=FiltA, [2]=AmpB, [3]=FiltB mini ADSR silhouettes
+  Rect[2] prismOscCanvasRcs; // PrismWT Osc A / Osc B wavetable frame preview canvases
+  Rect[3] prismEnvCurveRcs; // PrismWT Env 1/2/3 mini ADSR silhouettes
+  Rect prismModMatrixRc; // PrismWT 8-slot Mod Matrix summary bar
 }
 
 private void appendKnobRow(ref DeviceKnobSpec[] dst, Rect area,
@@ -2334,6 +2358,394 @@ DeviceLayout buildBuiltinDeviceLayout(Rect bodyRc, const(PluginSlotState)* plug,
       ], [
             pal.accentCyan, pal.accentCyan, pal.accentPurple, pal.accentOrange,
             pal.accentRed, pal.accentGreen
+      ], pal);
+      break;
+    }
+  case BuiltinDeviceKind.PRISM_WT: {
+      static immutable string[6] PW_BANKS = [
+        "Basic", "Analog", "Digital", "Vocal", "FM", "Custom"
+      ];
+      static immutable string[6] PW_WARPS = [
+        "None", "Sync", "Fold", "Bend", "PWM", "FM"
+      ];
+      static immutable string[4] PW_UNI_MODES = [
+        "Classic", "Shimmer", "Noise", "Phase"
+      ];
+      static immutable string[3] PW_ROUTES = ["Serial", "Parallel", "Split"];
+      static immutable string[5] PW_FTYPES = [
+        "LP12", "LP24", "HP12", "BP12", "Notch"
+      ];
+
+      const int gap = dp(6);
+      const int topOscH = dp(164);
+      const int midRowH = dp(122);
+      const int modBarH = dp(32);
+
+      // Top Row: Osc A (left half) + Osc B (right half)
+      Rect topRow = Rect(inner.left, inner.top, inner.right, inner.top + topOscH);
+      const int halfW = (topRow.width - gap) / 2;
+      Rect[2] oscCards = [
+        Rect(topRow.left, topRow.top, topRow.left + halfW, topRow.bottom),
+        Rect(topRow.left + halfW + gap, topRow.top, topRow.right, topRow.bottom)
+      ];
+      foreach (oi; 0 .. 2) {
+        const uint base = oi == 0 ? 0u : 9u;
+        const uint accent = oi == 0 ? pal.accentCyan : pal.accentOrange;
+        Rect oc = oscCards[oi];
+        const int curBank = cast(int)(readPlugParam(plug, base + 0u, 0.0f) * 5.0f + 0.5f);
+        const int bankW = (oc.width - dp(8)) / 6;
+        foreach (bi; 0 .. 6) {
+          const int bx = oc.left + dp(4) + bi * bankW;
+          dl.pills ~= DevicePillSpec(Rect(bx + dp(1), oc.top + dp(16),
+              bx + bankW - dp(1), oc.top + dp(32)), PW_BANKS[bi], curBank == bi,
+              accent, 0, base + 0u, cast(float)bi / 5.0f, bi, true);
+        }
+        dl.prismOscCanvasRcs[oi] = Rect(oc.left + dp(6), oc.top + dp(35),
+            oc.right - dp(6), oc.bottom - dp(56));
+        Rect knobArea = Rect(oc.left + dp(4), oc.bottom - dp(54),
+            oc.right - dp(4), oc.bottom - dp(2));
+        const float pos = readPlugParam(plug, base + 1u, 0.0f);
+        const float wmN = readPlugParam(plug, base + 2u, 0.0f);
+        const int wmIdx = cast(int)(wmN * 5.0f + 0.5f);
+        const float wAmt = readPlugParam(plug, base + 3u, 0.0f);
+        const float lvl = readPlugParam(plug, base + 7u, oi == 0 ? 0.8f : 0.0f);
+        appendKnobRow(dl.knobs, knobArea, plug, [
+          base + 1u, base + 2u, base + 3u, base + 7u
+        ], ["Morph", "Warp", "W.Amt", "Level"], [
+          0.0f, 0.0f, 0.0f, oi == 0 ? 0.8f : 0.0f
+        ], [
+          formatPercent(pos), PW_WARPS[wmIdx < 6 ? wmIdx : 0],
+          formatPercent(wAmt), formatPercent(lvl)
+        ], [accent, pal.accentPurple, pal.accentPurple, pal.accentGreen], pal);
+      }
+
+      // Middle Row: Left = Dual ZDF Filter A/B, Right = 3 ADSR Envelopes + Unison bar
+      Rect midRow = Rect(inner.left, topRow.bottom + gap, inner.right,
+          topRow.bottom + gap + midRowH);
+      const int filtW = (midRow.width * 52) / 100;
+      dl.canvasRc = Rect(midRow.left, midRow.top, midRow.left + filtW, midRow
+          .bottom);
+      dl.auxRc = Rect(dl.canvasRc.right + gap, midRow.top, midRow.right, midRow
+          .bottom);
+
+      // Dual ZDF Filter routing pills + Filter 1 & 2 knobs
+      const int curRoute = cast(int)(readPlugParam(plug, 35u, 0.0f) * 2.0f + 0.5f);
+      const int rPillW = dp(56);
+      foreach (ri; 0 .. 3) {
+        const int rx = dl.canvasRc.right - dp(4) - (3 - ri) * (rPillW + dp(2));
+        dl.pills ~= DevicePillSpec(Rect(rx, dl.canvasRc.top + dp(3), rx + rPillW,
+            dl.canvasRc.top + dp(19)), PW_ROUTES[ri], curRoute == ri,
+            pal.accentGreen, 0, 35u, cast(float)ri / 2.0f, ri, true);
+      }
+      const int f1Type = cast(int)(readPlugParam(plug, 27u, 0.25f) * 4.0f + 0.5f);
+      const int f2Type = cast(int)(readPlugParam(plug, 31u, 0.0f) * 4.0f + 0.5f);
+      const float f1Cut = readPlugParam(plug, 28u, 0.85f);
+      const float f1Res = readPlugParam(plug, 29u, 0.15f);
+      const float f1Drv = readPlugParam(plug, 30u, 0.0f);
+      const float f2Cut = readPlugParam(plug, 32u, 1.0f);
+      const float f2Res = readPlugParam(plug, 33u, 0.0f);
+      const float f2Drv = readPlugParam(plug, 34u, 0.0f);
+      Rect fRow1 = Rect(dl.canvasRc.left + dp(4), dl.canvasRc.top + dp(22),
+          dl.canvasRc.right - dp(4), dl.canvasRc.top + dp(70));
+      Rect fRow2 = Rect(dl.canvasRc.left + dp(4), dl.canvasRc.top + dp(71),
+          dl.canvasRc.right - dp(4), dl.canvasRc.bottom - dp(2));
+      appendKnobRow(dl.knobs, fRow1, plug, [27u, 28u, 29u, 30u], [
+        "F1 Typ", "F1 Cut", "F1 Res", "F1 Drv"
+      ], [0.25f, 0.85f, 0.15f, 0.0f], [
+        PW_FTYPES[f1Type < 5 ? f1Type : 0],
+        formatFreq(20.0f * powf(1000.0f, f1Cut)), formatPercent(f1Res),
+        formatPercent(f1Drv)
+      ], [pal.accentCyan, pal.accentCyan, pal.accentOrange, pal.accentRed], pal);
+      appendKnobRow(dl.knobs, fRow2, plug, [31u, 32u, 33u, 34u], [
+        "F2 Typ", "F2 Cut", "F2 Res", "F2 Drv"
+      ], [0.0f, 1.0f, 0.0f, 0.0f], [
+        PW_FTYPES[f2Type < 5 ? f2Type : 0],
+        formatFreq(20.0f * powf(1000.0f, f2Cut)), formatPercent(f2Res),
+        formatPercent(f2Drv)
+      ], [pal.accentPurple, pal.accentPurple, pal.accentOrange, pal.accentRed], pal);
+
+      // Right card: 3 ADSR mini-envelopes + tab pills + A/D/S/R knobs for selected env
+      const int eSel = (ui.prismEnvTab >= 0 && ui.prismEnvTab < 3) ? ui
+        .prismEnvTab : 0;
+      const int eTabW = (dl.auxRc.width - dp(12)) / 3;
+      foreach (ei; 0 .. 3) {
+        const int ex = dl.auxRc.left + dp(6) + ei * eTabW;
+        dl.pills ~= DevicePillSpec(Rect(ex + dp(1), dl.auxRc.top + dp(4),
+            ex + eTabW - dp(1), dl.auxRc.top + dp(20)), format("Env %d",
+            ei + 1),
+            eSel == ei, ei == 0 ? pal.accentGreen : (ei == 1 ? pal.accentCyan
+              : pal.accentPurple), 2, 0u, 0.0f, ei, true);
+        dl.prismEnvCurveRcs[ei] = Rect(ex + dp(2), dl.auxRc.top + dp(23),
+            ex + eTabW - dp(2), dl.auxRc.top + dp(62));
+      }
+      const uint eBase = cast(uint)(36 + eSel * 4);
+      const float ea = readPlugParam(plug, eBase + 0u, 0.02f);
+      const float ed = readPlugParam(plug, eBase + 1u, 0.25f);
+      const float es = readPlugParam(plug, eBase + 2u, 0.8f);
+      const float er = readPlugParam(plug, eBase + 3u, 0.25f);
+      Rect eKnobRc = Rect(dl.auxRc.left + dp(4), dl.auxRc.top + dp(65),
+          dl.auxRc.right - dp(4), dl.auxRc.bottom - dp(2));
+      appendKnobRow(dl.knobs, eKnobRc, plug, [
+        eBase + 0u, eBase + 1u, eBase + 2u, eBase + 3u
+      ], ["Attack", "Decay", "Sustain", "Release"], [0.02f, 0.25f, 0.8f,
+        0.25f], [
+        formatPercent(ea), formatPercent(ed), formatPercent(es), formatPercent(er)
+      ], [pal.accentGreen, pal.accentCyan, pal.accentOrange, pal.accentPurple], pal);
+
+      // Bottom: Unison bar + Sub/Noise/Master knobs + 8-slot Mod Matrix summary bar
+      dl.prismModMatrixRc = Rect(inner.left, inner.bottom - modBarH, inner.right, inner
+          .bottom);
+      dl.footerRc = Rect(inner.left, midRow.bottom + gap, inner.right,
+          dl.prismModMatrixRc.top - gap);
+      const float uV = readPlugParam(plug, 23u, 0.0f);
+      const float uM = readPlugParam(plug, 24u, 0.0f);
+      const float uD = readPlugParam(plug, 25u, 0.25f);
+      const float uS = readPlugParam(plug, 26u, 0.5f);
+      const float subL = readPlugParam(plug, 20u, 0.0f);
+      const float noiL = readPlugParam(plug, 22u, 0.0f);
+      const float vol = readPlugParam(plug, 78u, 0.75f);
+      const int uVoices = 1 + cast(int)(uV * 7.0f + 0.5f);
+      const int uModeIdx = cast(int)(uM * 3.0f + 0.5f);
+      appendKnobRow(dl.knobs, dl.footerRc, plug, [
+        23u, 24u, 25u, 26u, 20u, 22u, 78u
+      ], ["Voices", "U.Mode", "Detune", "Spread", "Sub", "Noise", "Volume"],
+          [0.0f, 0.0f, 0.25f, 0.5f, 0.0f, 0.0f, 0.75f], [
+            format("%dv", uVoices), PW_UNI_MODES[uModeIdx < 4 ? uModeIdx : 0],
+            formatPercent(uD), formatPercent(uS), formatPercent(subL),
+            formatPercent(noiL), formatPercent(vol)
+      ], [
+            pal.accentCyan, pal.accentPurple, pal.accentOrange, pal.accentCyan,
+            pal.accentGreen, pal.accentOrange, pal.accentGreen
+      ], pal);
+      break;
+    }
+  case BuiltinDeviceKind.NEBULA: {
+      static immutable string[3] NB_MODES = ["Classic", "Loop", "Cloud"];
+      static immutable string[4] NB_WINS = ["Hann", "Tukey", "Tri", "Perc"];
+      const int topH = dp(20);
+      const int botH = dp(116);
+
+      // Top bar: Mode tabs (Classic / Loop / Cloud), Window shape pills, Live Capture arm button
+      Rect topBar = Rect(inner.left, inner.top, inner.right, inner.top + topH);
+      const int curMode = cast(int)(readPlugParam(plug, 0u, 0.0f) * 2.0f + 0.5f);
+      const int mw = dp(56);
+      foreach (mi; 0 .. 3) {
+        const int mx = topBar.left + mi * (mw + dp(2));
+        dl.pills ~= DevicePillSpec(Rect(mx, topBar.top, mx + mw, topBar.bottom),
+            NB_MODES[mi], curMode == mi, pal.accentCyan, 0, 0u, cast(float)mi / 2.0f,
+            mi, true);
+      }
+      const int curWin = cast(int)(readPlugParam(plug, 7u, 0.0f) * 3.0f + 0.5f);
+      const int ww = dp(44);
+      const int winStart = topBar.left + dp(180);
+      foreach (wi; 0 .. 4) {
+        const int wx = winStart + wi * (ww + dp(2));
+        dl.pills ~= DevicePillSpec(Rect(wx, topBar.top, wx + ww, topBar.bottom),
+            NB_WINS[wi], curWin == wi, pal.accentPurple, 0, 7u, cast(float)wi / 3.0f,
+            wi, true);
+      }
+      const bool liveCap = readPlugParam(plug, 9u, 0.0f) >= 0.5f;
+      dl.pills ~= DevicePillSpec(Rect(topBar.right - dp(76), topBar.top,
+          topBar.right, topBar.bottom), "Live Cap", liveCap, pal.accentRed, 1,
+          9u, liveCap ? 0.0f : 1.0f, 0, true);
+
+      // Center: Sample waveform + Grain Position & Spray overlay canvas
+      dl.canvasRc = Rect(inner.left, topBar.bottom + dp(5), inner.right,
+          inner.bottom - botH - dp(5));
+
+      // Bottom: 2 rows of 6 knobs
+      dl.footerRc = Rect(inner.left, dl.canvasRc.bottom + dp(5), inner.right, inner
+          .bottom);
+      const int rowH = dl.footerRc.height / 2;
+      Rect row1 = Rect(dl.footerRc.left, dl.footerRc.top, dl.footerRc.right,
+          dl.footerRc.top + rowH);
+      Rect row2 = Rect(dl.footerRc.left, dl.footerRc.top + rowH,
+          dl.footerRc.right, dl.footerRc.bottom);
+
+      const float pos = readPlugParam(plug, 1u, 0.25f);
+      const float spr = readPlugParam(plug, 2u, 0.1f);
+      const float gsz = readPlugParam(plug, 3u, 0.35f);
+      const float den = readPlugParam(plug, 4u, 0.45f);
+      const float pit = readPlugParam(plug, 5u, 0.5f);
+      const float pRnd = readPlugParam(plug, 6u, 0.0f);
+      const float pan = readPlugParam(plug, 8u, 0.5f);
+      const float cut = readPlugParam(plug, 14u, 0.9f);
+      const float res = readPlugParam(plug, 15u, 0.1f);
+      const float atk = readPlugParam(plug, 10u, 0.1f);
+      const float rel = readPlugParam(plug, 13u, 0.35f);
+      const float vol = readPlugParam(plug, 17u, 0.8f);
+
+      appendKnobRow(dl.knobs, row1, plug, [1u, 2u, 3u, 4u, 5u, 6u], [
+        "Pos", "Spray", "Size", "Density", "Pitch", "P.Rand"
+      ], [0.25f, 0.1f, 0.35f, 0.45f, 0.5f, 0.0f], [
+        formatPercent(pos), formatPercent(spr),
+        format("%.0fms", 10.0f + gsz * 490.0f), format("%.1fHz",
+          1.0f + den * 59.0f), format("%+.1fst", (pit - 0.5f) * 48.0f),
+        formatPercent(pRnd)
+      ], [
+        pal.accentCyan, pal.accentPurple, pal.accentOrange, pal.accentGreen,
+        pal.accentCyan, pal.accentPurple
+      ], pal);
+      appendKnobRow(dl.knobs, row2, plug, [8u, 14u, 15u, 10u, 13u, 17u],
+          ["PanSprd", "Cutoff", "Reso", "Attack", "Release", "Volume"], [
+            0.5f, 0.9f, 0.1f, 0.1f, 0.35f, 0.8f
+      ], [
+            formatPercent(pan), formatFreq(20.0f * powf(1000.0f, cut)),
+            formatPercent(res), formatPercent(atk), formatPercent(rel),
+            formatPercent(vol)
+      ], [
+            pal.accentCyan, pal.accentOrange, pal.accentRed, pal.accentGreen,
+            pal.accentGreen, pal.accentGreen
+      ], pal);
+      break;
+    }
+  case BuiltinDeviceKind.RESONA: {
+      static immutable string[4] RS_EXCITERS = [
+        "Mallet", "Pick", "Noise", "Bow"
+      ];
+      static immutable string[4] RS_MATS = ["Harm", "Marimba", "Bell", "Plate"];
+      const int topH = dp(20);
+      const int botH = dp(116);
+
+      // Top bar: Resonator mode (String / 16-Mode), Exciter (Mallet/Pick/Noise/Bow), Material
+      Rect topBar = Rect(inner.left, inner.top, inner.right, inner.top + topH);
+      const bool isModal = readPlugParam(plug, 0u, 0.0f) >= 0.5f;
+      dl.pills ~= DevicePillSpec(Rect(topBar.left, topBar.top,
+          topBar.left + dp(52), topBar.bottom), "String", !isModal,
+          pal.accentCyan, 0, 0u, 0.0f, 0, true);
+      dl.pills ~= DevicePillSpec(Rect(topBar.left + dp(54), topBar.top,
+          topBar.left + dp(112), topBar.bottom), "16-Mode", isModal,
+          pal.accentOrange, 0, 0u, 1.0f, 1, true);
+
+      const int curExc = cast(int)(readPlugParam(plug, 1u, 0.0f) * 3.0f + 0.5f);
+      const int ew = dp(46);
+      const int excStart = topBar.left + dp(122);
+      foreach (ei; 0 .. 4) {
+        const int ex = excStart + ei * (ew + dp(2));
+        dl.pills ~= DevicePillSpec(Rect(ex, topBar.top, ex + ew, topBar.bottom),
+            RS_EXCITERS[ei], curExc == ei, pal.accentGreen, 0, 1u, cast(float)ei / 3.0f,
+            ei, true);
+      }
+
+      const int curMat = cast(int)(readPlugParam(plug, 9u, 0.0f) * 3.0f + 0.5f);
+      const int mw = dp(48);
+      const int matStart = topBar.right - 4 * (mw + dp(2)) + dp(2);
+      foreach (mi; 0 .. 4) {
+        const int mx = matStart + mi * (mw + dp(2));
+        dl.pills ~= DevicePillSpec(Rect(mx, topBar.top, mx + mw, topBar.bottom),
+            RS_MATS[mi], curMat == mi, pal.accentPurple, 0, 9u, cast(float)mi / 3.0f,
+            mi, true);
+      }
+
+      // Center: 16-mode modal partial bargraph / string waveguide display
+      dl.canvasRc = Rect(inner.left, topBar.bottom + dp(5), inner.right,
+          inner.bottom - botH - dp(5));
+
+      // Bottom: 2 rows of 6 knobs
+      dl.footerRc = Rect(inner.left, dl.canvasRc.bottom + dp(5), inner.right, inner
+          .bottom);
+      const int rowH = dl.footerRc.height / 2;
+      Rect row1 = Rect(dl.footerRc.left, dl.footerRc.top, dl.footerRc.right,
+          dl.footerRc.top + rowH);
+      Rect row2 = Rect(dl.footerRc.left, dl.footerRc.top + rowH,
+          dl.footerRc.right, dl.footerRc.bottom);
+
+      const float eLvl = readPlugParam(plug, 2u, 0.8f);
+      const float hard = readPlugParam(plug, 3u, 0.5f);
+      const float eTm = readPlugParam(plug, 4u, 0.25f);
+      const float dmp = readPlugParam(plug, 5u, 0.3f);
+      const float brt = readPlugParam(plug, 6u, 0.7f);
+      const float dec = readPlugParam(plug, 7u, 0.65f);
+      const float rel = readPlugParam(plug, 8u, 0.35f);
+      const float inh = readPlugParam(plug, 10u, 0.0f);
+      const float spr = readPlugParam(plug, 11u, 0.5f);
+      const float wid = readPlugParam(plug, 12u, 0.4f);
+      const float tun = readPlugParam(plug, 13u, 0.5f);
+      const float vol = readPlugParam(plug, 14u, 0.8f);
+
+      appendKnobRow(dl.knobs, row1, plug, [2u, 3u, 4u, 5u, 6u, 7u], [
+        "Exc Lvl", "Hardns", "Exc Tm", "Damping", "Bright", "Decay"
+      ], [0.8f, 0.5f, 0.25f, 0.3f, 0.7f, 0.65f], [
+        formatPercent(eLvl), formatPercent(hard), formatPercent(eTm),
+        formatPercent(dmp), formatPercent(brt), formatPercent(dec)
+      ], [
+        pal.accentGreen, pal.accentOrange, pal.accentCyan, pal.accentCyan,
+        pal.accentOrange, pal.accentPurple
+      ], pal);
+      appendKnobRow(dl.knobs, row2, plug, [8u, 10u, 11u, 12u, 13u, 14u],
+          ["Release", "Inharm", "Spread", "Width", "Tune", "Volume"], [
+            0.35f, 0.0f, 0.5f, 0.4f, 0.5f, 0.8f
+      ], [
+            formatPercent(rel), formatPercent(inh), formatPercent(spr),
+            formatPercent(wid), format("%+.0fct", (tun - 0.5f) * 200.0f),
+            formatPercent(vol)
+      ], [
+            pal.accentPurple, pal.accentRed, pal.accentOrange, pal.accentCyan,
+            pal.accentCyan, pal.accentGreen
+      ], pal);
+      break;
+    }
+  case BuiltinDeviceKind.HARMONIA: {
+      const int topH = dp(20);
+      const int botH = dp(116);
+
+      // Top bar: Resynthesize action button (actionKind 4 -> onLoadSample)
+      Rect topBar = Rect(inner.left, inner.top, inner.right, inner.top + topH);
+      dl.pills ~= DevicePillSpec(Rect(topBar.right - dp(98), topBar.top,
+          topBar.right, topBar.bottom), "Resynthesize", true, pal.accentOrange,
+          4, 0u, 0.0f, 0, true);
+
+      // Center: 128-partial harmonic spectrum bargraph + Spectral Filter curve overlay
+      dl.canvasRc = Rect(inner.left, topBar.bottom + dp(5), inner.right,
+          inner.bottom - botH - dp(5));
+
+      // Bottom: 2 rows of 7 knobs
+      dl.footerRc = Rect(inner.left, dl.canvasRc.bottom + dp(5), inner.right, inner
+          .bottom);
+      const int rowH = dl.footerRc.height / 2;
+      Rect row1 = Rect(dl.footerRc.left, dl.footerRc.top, dl.footerRc.right,
+          dl.footerRc.top + rowH);
+      Rect row2 = Rect(dl.footerRc.left, dl.footerRc.top + rowH,
+          dl.footerRc.right, dl.footerRc.bottom);
+
+      const float cut = readPlugParam(plug, 0u, 0.75f);
+      const float res = readPlugParam(plug, 1u, 0.15f);
+      const float wid = readPlugParam(plug, 2u, 0.5f);
+      const float slp = readPlugParam(plug, 3u, 0.5f);
+      const float tlt = readPlugParam(plug, 10u, 0.5f);
+      const float blA = readPlugParam(plug, 8u, 0.0f);
+      const float blR = readPlugParam(plug, 9u, 0.0f);
+
+      const float prs = readPlugParam(plug, 4u, 0.5f);
+      const float hMx = readPlugParam(plug, 5u, 0.0f);
+      const float hEO = readPlugParam(plug, 6u, 0.5f);
+      const float hOc = readPlugParam(plug, 7u, 0.0f);
+      const float atk = readPlugParam(plug, 11u, 0.02f);
+      const float rel = readPlugParam(plug, 14u, 0.3f);
+      const float vol = readPlugParam(plug, 16u, 0.8f);
+
+      appendKnobRow(dl.knobs, row1, plug, [0u, 1u, 2u, 3u, 10u, 8u, 9u],
+          ["Cutoff", "Reso", "Width", "Slope", "Tilt", "Blur A", "Blur R"],
+          [0.75f, 0.15f, 0.5f, 0.5f, 0.5f,
+            0.0f, 0.0f], [
+            formatFreq(40.0f * powf(400.0f, cut)), formatPercent(res),
+            formatPercent(wid), formatPercent(slp),
+            format("%+.0f%%", (tlt - 0.5f) * 200.0f), formatPercent(blA),
+            formatPercent(blR)
+      ], [
+            pal.accentCyan, pal.accentOrange, pal.accentCyan, pal.accentPurple,
+            pal.accentOrange, pal.accentPurple, pal.accentPurple
+      ], pal);
+      appendKnobRow(dl.knobs, row2, plug, [4u, 5u, 6u, 7u, 11u, 14u, 16u],
+          ["Prism", "HrmMix", "EvnOdd", "Octave", "Attack", "Release", "Volume"], [
+            0.5f, 0.0f, 0.5f, 0.0f, 0.02f, 0.3f, 0.8f
+      ], [
+            format("%+.0f%%", (prs - 0.5f) * 200.0f), formatPercent(hMx),
+            format("%+.0f%%", (hEO - 0.5f) * 200.0f), formatPercent(hOc),
+            formatPercent(atk), formatPercent(rel), formatPercent(vol)
+      ], [
+            pal.accentOrange, pal.accentCyan, pal.accentCyan, pal.accentPurple,
+            pal.accentGreen, pal.accentGreen, pal.accentGreen
       ], pal);
       break;
     }
@@ -4368,6 +4780,329 @@ void drawBuiltinDevicePanel(DrawBuf buf, Rect bodyRc,
           .bottom + dp(3)), 0x00FFFFFF);
       break;
     }
+  case BuiltinDeviceKind.PRISM_WT: {
+      static immutable string[8] PW_MOD_SRCS = [
+        "--", "Env1", "Env2", "Env3", "LFO1", "LFO2", "Vel", "Key"
+      ];
+      static immutable string[13] PW_MOD_DSTS = [
+        "--", "A.Pos", "A.Wrp", "A.Pit", "B.Pos", "B.Wrp", "B.Pit", "F1Cut",
+        "F1Res", "F2Cut", "F2Res", "Amp", "Pan"
+      ];
+
+      // 1. Dual Osc A / Osc B wavetable frame waveform preview canvases
+      foreach (oi; 0 .. 2) {
+        const uint base = oi == 0 ? 0u : 9u;
+        const uint accent = oi == 0 ? pal.accentCyan : pal.accentOrange;
+        Rect c = dl.prismOscCanvasRcs[oi];
+        drawThemeCard(buf, c, 0x000D1117, pal.borderSubtle, pal, 2.0f, true);
+        const int bank = cast(int)(readPlugParam(plug, base + 0u, 0.0f) * 5.0f + 0.5f);
+        const float pos = readPlugParam(plug, base + 1u, 0.0f);
+        const int wMode = cast(int)(readPlugParam(plug, base + 2u, 0.0f) * 5.0f + 0.5f);
+        const float wAmt = readPlugParam(plug, base + 3u, 0.0f);
+        const int pad = dp(6);
+        const int gw = c.width - pad * 2;
+        const int gh = c.height - pad * 2;
+        if (gw > dp(16) && gh > dp(12)) {
+          const int midY = c.top + pad + gh / 2;
+          buf.fillRect(Rect(c.left + pad, midY, c.right - pad, midY + dp(1)), 0x001D2633);
+          float prevX = c.left + pad;
+          float prevY = midY;
+          const int N = 72;
+          foreach (i; 0 .. N) {
+            float ph = cast(float)i / cast(float)(N - 1);
+            // Apply warp preview transform
+            if (wMode == 1) // Sync
+              ph = (ph * (1.0f + wAmt * 4.0f)) % 1.0f;
+            else if (wMode == 3) // Bend
+              ph = powf(ph > 1e-4f ? ph : 1e-4f, 0.35f + wAmt * 2.2f);
+            else if (wMode == 4) // PWM
+              ph = ph < (0.5f - wAmt * 0.4f) ? (ph / (0.5f - wAmt * 0.4f) * 0.5f) : (
+                  0.5f + (ph - (0.5f - wAmt * 0.4f)) / (0.5f + wAmt * 0.4f) * 0.5f);
+
+            const float twoPi = 6.2831853f;
+            float s = sinf(twoPi * ph);
+            if (bank == 0) { // Basic: sine -> tri -> saw -> square
+              const float saw = 1.0f - 2.0f * ph;
+              const float sq = ph < 0.5f ? 0.9f : -0.9f;
+              s = (pos < 0.5f) ? (s * (1.0f - pos * 2.0f) + saw * (pos * 2.0f)) : (
+                  saw * (2.0f - pos * 2.0f) + sq * (pos * 2.0f - 1.0f));
+            } else if (bank == 1) { // Analog
+              s = tanhf((1.0f + pos * 3.0f) * (sinf(twoPi * ph) + 0.45f * sinf(twoPi * 2.0f * ph)));
+            } else if (bank == 2) { // Digital
+              s = sinf(twoPi * ph) * 0.55f + 0.45f * sinf(twoPi * (3.0f + pos * 8.0f) * ph);
+            } else if (bank == 3) { // Vocal formant
+              s = 0.6f * sinf(twoPi * ph) + 0.4f * sinf(
+                  twoPi * (2.0f + pos * 5.0f) * ph) * cosf(twoPi * ph);
+            } else { // FM / Custom
+              s = sinf(twoPi * ph + (0.5f + pos * 4.0f) * sinf(twoPi * 2.0f * ph));
+            }
+            if (wMode == 2) // Fold
+              s = sinf(s * (1.0f + wAmt * 4.5f));
+            else if (wMode == 5) // FM warp
+              s = sinf(twoPi * ph + wAmt * 3.5f * s);
+            if (s > 1.0f)
+              s = 1.0f;
+            if (s < -1.0f)
+              s = -1.0f;
+            const float x = c.left + pad + (cast(float)i / cast(float)(N - 1)) * gw;
+            const float y = midY - s * (gh * 0.44f);
+            if (i > 0)
+              drawThickLine(buf, prevX, prevY, x, y, dpf(1.75f), accent);
+            prevX = x;
+            prevY = y;
+          }
+        }
+        drawVCenteredText(buf, valFnt, c.left + dp(6), Rect(c.left + dp(2),
+            c.top - dp(16), c.right - dp(4), c.top - dp(2)), toUTF32(oi == 0 ?
+            "OSC A · WAVETABLE" : "OSC B · WAVETABLE"), accent);
+      }
+
+      // 2. Dual ZDF Filter card header & ADSR mini-envelope silhouettes
+      drawThemeCard(buf, dl.canvasRc, pal.bgPanelAlt, pal.borderSubtle, pal, 2.0f,
+          false);
+      drawVCenteredText(buf, valFnt, dl.canvasRc.left + dp(6),
+          Rect(dl.canvasRc.left + dp(4), dl.canvasRc.top + dp(2),
+            dl.canvasRc.left + dp(160), dl.canvasRc.top + dp(18)),
+          toUTF32("DUAL ZDF FILTER A/B"), pal.accentCyan);
+
+      drawThemeCard(buf, dl.auxRc, pal.bgPanelAlt, pal.borderSubtle, pal, 2.0f, false);
+      foreach (ei; 0 .. 3) {
+        Rect cr = dl.prismEnvCurveRcs[ei];
+        const bool sel = ui.prismEnvTab == ei;
+        drawThemeCard(buf, cr, 0x000D1117, sel ? pal.accentCyan : pal
+            .borderSubtle, pal, 1.5f, true);
+        const uint eb = cast(uint)(36 + ei * 4);
+        const float ea = clamp01(readPlugParam(plug, eb + 0u, 0.02f));
+        const float ed = clamp01(readPlugParam(plug, eb + 1u, 0.25f));
+        const float es = clamp01(readPlugParam(plug, eb + 2u, 0.8f));
+        const float er = clamp01(readPlugParam(plug, eb + 3u, 0.25f));
+        const int p = dp(3);
+        const int w = cr.width - p * 2;
+        const int h = cr.height - p * 2;
+        if (w > dp(10) && h > dp(8)) {
+          const float x0 = cr.left + p;
+          const float y0 = cr.bottom - p;
+          const float xA = x0 + (0.08f + ea * 0.24f) * w;
+          const float yA = cr.top + p;
+          const float xD = xA + (0.08f + ed * 0.24f) * w;
+          const float yS = y0 - es * h;
+          const float xS = cr.right - p - (0.08f + er * 0.24f) * w;
+          const float xR = cr.right - p;
+          const uint col = ei == 0 ? pal.accentGreen : (ei == 1 ? pal.accentCyan : pal
+              .accentPurple);
+          drawThickLine(buf, x0, y0, xA, yA, dpf(1.5f), col);
+          drawThickLine(buf, xA, yA, xD, yS, dpf(1.5f), col);
+          drawThickLine(buf, xD, yS, xS > xD ? xS : xD, yS, dpf(1.5f), col);
+          drawThickLine(buf, xS > xD ? xS : xD, yS, xR, y0, dpf(1.5f), col);
+        }
+      }
+
+      // 3. 8-Slot Mod Matrix summary bar
+      drawThemeCard(buf, dl.prismModMatrixRc, 0x000D1117, pal.borderSubtle, pal, 2.0f,
+          true);
+      const int slotW = (dl.prismModMatrixRc.width - dp(8)) / 8;
+      foreach (si; 0 .. 8) {
+        const uint sb = cast(uint)(54 + si * 3);
+        const int srcIdx = cast(int)(readPlugParam(plug, sb + 0u, 0.0f) * 7.0f + 0.5f);
+        const int dstIdx = cast(int)(readPlugParam(plug, sb + 1u, 0.0f) * 12.0f + 0.5f);
+        const float amt = (readPlugParam(plug, sb + 2u, 0.5f) - 0.5f) * 200.0f;
+        const bool active = srcIdx > 0 && dstIdx > 0;
+        Rect sRc = Rect(dl.prismModMatrixRc.left + dp(4) + si * slotW + dp(1),
+            dl.prismModMatrixRc.top + dp(3),
+            dl.prismModMatrixRc.left + dp(4) + (si + 1) * slotW - dp(1),
+            dl.prismModMatrixRc.bottom - dp(3));
+        buf.fillRect(sRc, active ? 0x001B2838 : 0x0012161E);
+        const string lbl = active ? format("%s>%s", PW_MOD_SRCS[srcIdx < 8 ?
+  srcIdx : 0], PW_MOD_DSTS[dstIdx < 13 ? dstIdx : 0]) : format("M%d --", si + 1);
+        drawCenteredText(buf, valFnt, sRc, toUTF32(lbl), active ? (amt >= 0.0f ?
+            pal.accentCyan : pal.accentOrange) : pal.fgMuted);
+      }
+      break;
+    }
+  case BuiltinDeviceKind.NEBULA: {
+      Rect c = dl.canvasRc;
+      drawThemeCard(buf, c, 0x000D1117, pal.borderSubtle, pal, 2.0f, true);
+      const float pos = clamp01(readPlugParam(plug, 1u, 0.25f));
+      const float spray = clamp01(readPlugParam(plug, 2u, 0.1f));
+      const float dens = clamp01(readPlugParam(plug, 4u, 0.45f));
+      const float panSprd = clamp01(readPlugParam(plug, 8u, 0.5f));
+      const bool liveCap = readPlugParam(plug, 9u, 0.0f) >= 0.5f;
+      const int pad = dp(8);
+      const int gw = c.width - pad * 2;
+      const int gh = c.height - pad * 2 - dp(12);
+      const int topY = c.top + dp(16);
+      const int midY = topY + gh / 2;
+      if (gw > dp(16) && gh > dp(16)) {
+        // Sample waveform display (uses plug.sampleWaveform if present, else harmonic texture preview)
+        const int cols = 96;
+        foreach (i; 0 .. cols) {
+          const float t = cast(float)i / cast(float)(cols - 1);
+          float amp;
+          if (plug && plug.sampleWaveform.length > 0) {
+            const size_t wi = cast(size_t)(t * (plug.sampleWaveform.length - 1));
+            amp = plug.sampleWaveform[wi];
+            if (amp < 0.0f)
+              amp = -amp;
+          } else {
+            amp = 0.22f + 0.58f * (0.5f + 0.5f * sinf(t * 18.85f)) * (0.4f + 0.6f * cosf(
+                t * 7.3f));
+          }
+          if (amp > 1.0f)
+            amp = 1.0f;
+          const int x = c.left + pad + cast(int)(t * gw);
+          const int hh = cast(int)(amp * (gh * 0.44f));
+          buf.fillRect(Rect(x, midY - hh, x + dp(2), midY + hh), 0x002B4A62);
+        }
+
+        // Spray window shaded overlay around Grain Position
+        const float spHalf = spray * 0.45f;
+        const int spL = c.left + pad + cast(int)(clamp01(pos - spHalf) * gw);
+        const int spR = c.left + pad + cast(int)(clamp01(pos + spHalf) * gw);
+        if (spR > spL) {
+          buf.fillRect(Rect(spL, topY, spR, topY + gh), 0xBB7C3AED);
+          buf.fillRect(Rect(spL, topY, spL + dp(1), topY + gh), pal.accentPurple);
+          buf.fillRect(Rect(spR - dp(1), topY, spR, topY + gh), pal.accentPurple);
+        }
+
+        // Grain position cursor
+        const int posX = c.left + pad + cast(int)(pos * gw);
+        buf.fillRect(Rect(posX - dp(1), topY, posX + dp(1), topY + gh), pal
+            .accentCyan);
+
+        // Deterministic grain cloud dots inside spray window
+        const int numDots = 4 + cast(int)(dens * 12.0f);
+        foreach (gi; 0 .. numDots) {
+          const float u = ((gi * 37) % 100) / 100.0f - 0.5f;
+          const float v = ((gi * 61) % 100) / 100.0f - 0.5f;
+          const int gx = c.left + pad + cast(int)(clamp01(pos + u * spray * 0.9f) * gw);
+          const int gy = midY + cast(int)(v * panSprd * (gh * 0.72f));
+          drawFilledCircle(buf, gx, gy, dp(3), gi % 2 == 0 ? pal.accentCyan : pal
+              .accentOrange);
+        }
+      }
+      drawVCenteredText(buf, valFnt, c.left + dp(6), Rect(c.left + dp(4),
+          c.top + dp(2), c.right - dp(4), c.top + dp(15)),
+          toUTF32(format("NEBULA · POS %.0f%% · SPRAY %.0f%%%s",
+            pos * 100.0f,
+            spray * 100.0f, liveCap ? " · LIVE CAPTURE ARMED" : "")),
+          liveCap ? pal.accentRed : pal.accentCyan);
+      break;
+    }
+  case BuiltinDeviceKind.RESONA: {
+      Rect c = dl.canvasRc;
+      drawThemeCard(buf, c, 0x000D1117, pal.borderSubtle, pal, 2.0f, true);
+      const bool isModal = readPlugParam(plug, 0u, 0.0f) >= 0.5f;
+      const int mat = cast(int)(readPlugParam(plug, 9u, 0.0f) * 3.0f + 0.5f);
+      const float damp = clamp01(readPlugParam(plug, 5u, 0.3f));
+      const float bright = clamp01(readPlugParam(plug, 6u, 0.7f));
+      const float inharm = clamp01(readPlugParam(plug, 10u, 0.0f));
+      const float spread = clamp01(readPlugParam(plug, 11u, 0.5f));
+      const int pad = dp(10);
+      const int gw = c.width - pad * 2;
+      const int gh = c.height - pad * 2 - dp(12);
+      const int botY = c.bottom - pad;
+      if (gw > dp(24) && gh > dp(16)) {
+        // 16-mode modal partial bargraph (always drawn so users see the 16 modal partials clearly)
+        static immutable float[16] MAT_BELL = [
+          1.0f, 2.0f, 2.4f, 3.0f, 4.2f, 5.4f, 6.8f, 8.2f, 9.7f, 11.3f, 12.9f,
+          14.6f, 16.4f, 18.2f, 20.1f, 22.0f
+        ];
+        const int barSlot = gw / 16;
+        const int barW = barSlot > dp(4) ? (barSlot - dp(3)) : dp(2);
+        foreach (mi; 0 .. 16) {
+          float ratio = cast(float)(mi + 1);
+          if (mat == 1) // Marimba
+            ratio = (mi == 0) ? 1.0f : (mi == 1 ? 3.93f : 1.0f + cast(float)mi * 2.15f);
+          else if (mat == 2) // Bell
+            ratio = MAT_BELL[mi];
+          else if (mat == 3) // Plate
+            ratio = 1.0f + cast(float)mi * (1.35f + 0.12f * cast(float)mi);
+          const float stretched = ratio * (1.0f + inharm * 0.04f * cast(float)(mi * mi));
+          const float decayFactor = expf(
+              -cast(float)mi * (0.06f + damp * 0.24f) * (1.35f - bright * 0.8f));
+          float barNorm = decayFactor * (0.85f + 0.15f * cosf(stretched * (0.5f + spread)));
+          barNorm = clamp01(barNorm);
+          const int bx = c.left + pad + mi * barSlot + dp(1);
+          const int bh = cast(int)(barNorm * gh);
+          const uint col = isModal ? (mi % 2 == 0 ? pal.accentOrange : pal
+              .accentPurple) : pal.accentCyan;
+          buf.fillRect(Rect(bx, botY - bh, bx + barW, botY), col);
+        }
+      }
+      drawVCenteredText(buf, valFnt, c.left + dp(6), Rect(c.left + dp(4),
+          c.top + dp(2), c.right - dp(4), c.top + dp(15)), toUTF32(isModal ?
+          "RESONA · 16-MODE MODAL PARTIAL BANK"
+          : "RESONA · KARPLUS-STRONG WAVEGUIDE STRING"),
+          isModal ? pal.accentOrange : pal.accentCyan);
+      break;
+    }
+  case BuiltinDeviceKind.HARMONIA: {
+      Rect c = dl.canvasRc;
+      drawThemeCard(buf, c, 0x000D1117, pal.borderSubtle, pal, 2.0f, true);
+      const float cut = clamp01(readPlugParam(plug, 0u, 0.75f));
+      const float res = clamp01(readPlugParam(plug, 1u, 0.15f));
+      const float wid = clamp01(readPlugParam(plug, 2u, 0.5f));
+      const float slp = clamp01(readPlugParam(plug, 3u, 0.5f));
+      const float prism = readPlugParam(plug, 4u, 0.5f) - 0.5f;
+      const float hMix = clamp01(readPlugParam(plug, 5u, 0.0f));
+      const float hEO = readPlugParam(plug, 6u, 0.5f) - 0.5f;
+      const float hOct = clamp01(readPlugParam(plug, 7u, 0.0f));
+      const float tilt = readPlugParam(plug, 10u, 0.5f) - 0.5f;
+      const int pad = dp(8);
+      const int gw = c.width - pad * 2;
+      const int gh = c.height - pad * 2 - dp(12);
+      const int botY = c.bottom - pad;
+      if (gw > dp(32) && gh > dp(16)) {
+        // 1. 128-partial harmonic spectrum bargraph
+        foreach (pi; 0 .. 128) {
+          const float k = cast(float)(pi + 1);
+          const float shiftedK = k + prism * 0.35f * (k - 1.0f);
+          const float normX = logf(shiftedK > 1.0f ? shiftedK : 1.0f) / logf(128.0f);
+          float amp = 1.0f / powf(k, 0.85f - tilt * 0.75f);
+          if (hMix > 0.01f) {
+            const bool isEven = ((pi + 1) % 2) == 0;
+            const float eoBoost = isEven ? (1.0f + hEO * 1.4f * hMix) : (1.0f - hEO * 1.4f * hMix);
+            amp *= (eoBoost > 0.1f ? eoBoost : 0.1f);
+            if (((pi + 1) & pi) == 0) // Power-of-2 octave partial
+              amp *= (1.0f + hOct * hMix * 1.2f);
+          }
+          // Apply spectral filter gain
+          const float dist = normX - cut;
+          float filtGain = (dist <= 0.0f) ? 1.0f : expf(-dist * (3.0f + slp * 14.0f));
+          const float bw = 0.04f + wid * 0.16f;
+          filtGain += res * 0.85f * expf(-(dist * dist) / (bw * bw));
+          amp = clamp01(amp * filtGain);
+          const int bx = c.left + pad + cast(int)(clamp01(normX) * (gw - dp(2)));
+          const int bh = cast(int)(amp * gh);
+          buf.fillRect(Rect(bx, botY - bh, bx + dp(2), botY), pi % 2 == 0 ?
+              pal.accentCyan : pal.accentPurple);
+        }
+
+        // 2. Spectral Filter curve overlay
+        float prevX = c.left + pad;
+        float prevY = botY;
+        const int N = 64;
+        foreach (i; 0 .. N) {
+          const float nx = cast(float)i / cast(float)(N - 1);
+          const float dist = nx - cut;
+          float g = (dist <= 0.0f) ? 0.72f : 0.72f * expf(-dist * (3.0f + slp * 14.0f));
+          const float bw = 0.04f + wid * 0.16f;
+          g += res * 0.28f * expf(-(dist * dist) / (bw * bw));
+          g = clamp01(g);
+          const float x = c.left + pad + nx * gw;
+          const float y = botY - g * gh;
+          if (i > 0)
+            drawThickLine(buf, prevX, prevY, x, y, dpf(1.8f), pal.accentOrange);
+          prevX = x;
+          prevY = y;
+        }
+      }
+      drawVCenteredText(buf, valFnt, c.left + dp(6), Rect(c.left + dp(4),
+          c.top + dp(2), c.right - dp(4), c.top + dp(15)), toUTF32(
+          "HARMONIA · 128-PARTIAL ADDITIVE SPECTRUM & SPECTRAL FILTER"),
+          pal.accentCyan);
+      break;
+    }
   default:
     break;
   }
@@ -4506,6 +5241,8 @@ bool handleBuiltinDeviceMouse(MouseEvent event, Rect bodyRc,
         } else if (dl.kind == BuiltinDeviceKind.CHRONOCUT) {
           ui.chronoCurveTab = pl.uiTabVal;
           syncChronoCutBreakpoints(ui, plug, false);
+        } else if (dl.kind == BuiltinDeviceKind.PRISM_WT) {
+          ui.prismEnvTab = pl.uiTabVal;
         }
       } else if (pl.actionKind == 3) {
         if (dl.kind == BuiltinDeviceKind.ACID_BASS) {
@@ -5714,5 +6451,202 @@ unittest {
     }
     assert(dsPid == 5 && dsVal > 0.5f, "Expected MIDI Track pill click to toggle param 5 on");
     drawBuiltinDevicePanel(dsBuf, dsRc, &model, &dsSlot, dsUi, FontRef.init);
+  }
+
+  // 18. v2.2 Phase 3: PrismWT custom panel (dual WT canvases, Unison bar, Dual ZDF Filter A/B, 3 ADSR, 8-slot Mod Matrix)
+  {
+    PluginSlotState pwSlot;
+    pwSlot.uri = "builtin://prism_wt";
+    pwSlot.name = "PrismWT";
+    assert(hasCustomBuiltinDeviceUi(&pwSlot), "Expected custom PrismWT device UI");
+    BuiltinDeviceUiState pwUi;
+    Rect pwRc = Rect(0, 32, 780, 472);
+    auto pwBuf = new ColorDrawBuf(780, 480);
+    drawBuiltinDevicePanel(pwBuf, pwRc, &model, &pwSlot, pwUi, FontRef.init);
+    const dlPw = buildBuiltinDeviceLayout(pwRc, &pwSlot, pwUi, model.palette());
+    assert(dlPw.pills.length >= 10, "Expected Osc A/B bank & warp pills, Filter routing pills, and Env 1/2/3 tab pills");
+    assert(dlPw.knobs.length >= 16, "Expected Osc A/B, Unison, Dual Filter A/B, and ADSR knobs");
+
+    // Click 'Analog' bank pill for Osc A (param 0 = 1/5 = 0.2)
+    int pwPid = -1;
+    float pwVal = -1.0f;
+    foreach (const ref pl; dlPw.pills) {
+      if (pl.label == "Analog" && pl.paramId == 0u) {
+        handleBuiltinDeviceMouse(new MouseEvent(MouseAction.ButtonDown,
+            MouseButton.Left,
+            MouseFlag.LButton, cast(short)pl.rc.middlex, cast(short)pl.rc.middley),
+            pwRc, &model, &pwSlot, pwUi, 1, (int t, int p, uint pid, float v) {
+          pwPid = cast(int)pid;
+          pwVal = v;
+        }, null, null, null, null);
+        break;
+      }
+    }
+    assert(pwPid == 0 && pwVal > 0.15f && pwVal < 0.25f,
+        "Expected PrismWT Osc A Analog bank pill to emit param 0 = 0.2");
+
+    // Click 'Parallel' filter routing pill (param 35 = 0.5)
+    pwPid = -1;
+    pwVal = -1.0f;
+    foreach (const ref pl; dlPw.pills) {
+      if (pl.label == "Parallel" && pl.paramId == 35u) {
+        handleBuiltinDeviceMouse(new MouseEvent(MouseAction.ButtonDown,
+            MouseButton.Left,
+            MouseFlag.LButton, cast(short)pl.rc.middlex, cast(short)pl.rc.middley),
+            pwRc, &model, &pwSlot, pwUi, 1, (int t, int p, uint pid, float v) {
+          pwPid = cast(int)pid;
+          pwVal = v;
+        }, null, null, null, null);
+        break;
+      }
+    }
+    assert(pwPid == 35 && pwVal > 0.45f && pwVal < 0.55f,
+        "Expected PrismWT Parallel routing pill to emit param 35 = 0.5");
+
+    // Switch ADSR envelope tab to Env 2
+    foreach (const ref pl; dlPw.pills) {
+      if (pl.label == "Env 2") {
+        handleBuiltinDeviceMouse(new MouseEvent(MouseAction.ButtonDown,
+            MouseButton.Left,
+            MouseFlag.LButton, cast(short)pl.rc.middlex, cast(short)pl.rc.middley),
+            pwRc, &model, &pwSlot, pwUi, 1, null, null, null, null, null);
+        break;
+      }
+    }
+    assert(pwUi.prismEnvTab == 1, "Expected Env 2 pill click to switch prismEnvTab to 1");
+    drawBuiltinDevicePanel(pwBuf, pwRc, &model, &pwSlot, pwUi, FontRef.init);
+  }
+
+  // 19. v2.2 Phase 3: Nebula custom panel (waveform + grain pos/spray overlay, Classic/Loop/Cloud, Live Capture)
+  {
+    PluginSlotState nbSlot;
+    nbSlot.uri = "builtin://nebula";
+    nbSlot.name = "Nebula";
+    assert(hasCustomBuiltinDeviceUi(&nbSlot), "Expected custom Nebula device UI");
+    BuiltinDeviceUiState nbUi;
+    Rect nbRc = Rect(0, 32, 560, 352);
+    auto nbBuf = new ColorDrawBuf(560, 360);
+    drawBuiltinDevicePanel(nbBuf, nbRc, &model, &nbSlot, nbUi, FontRef.init);
+    const dlNb = buildBuiltinDeviceLayout(nbRc, &nbSlot, nbUi, model.palette());
+    assert(dlNb.pills.length >= 8, "Expected Classic/Loop/Cloud mode tabs, Hann/Tukey/Tri/Perc window pills, and Live Capture arm button");
+    assert(dlNb.knobs.length >= 10,
+        "Expected Position/Spray/Size/Density/Pitch/Pan Spread/Filter/Amp knobs");
+
+    // Click 'Cloud' mode tab (param 0 = 1.0)
+    int nbPid = -1;
+    float nbVal = -1.0f;
+    foreach (const ref pl; dlNb.pills) {
+      if (pl.label == "Cloud") {
+        handleBuiltinDeviceMouse(new MouseEvent(MouseAction.ButtonDown,
+            MouseButton.Left,
+            MouseFlag.LButton, cast(short)pl.rc.middlex, cast(short)pl.rc.middley),
+            nbRc, &model, &nbSlot, nbUi, 1, (int t, int p, uint pid, float v) {
+          nbPid = cast(int)pid;
+          nbVal = v;
+        }, null, null, null, null);
+        break;
+      }
+    }
+    assert(nbPid == 0 && nbVal > 0.95f, "Expected Nebula Cloud tab click to emit param 0 = 1.0");
+
+    // Click 'Live Cap' arm button (param 9 toggle)
+    nbPid = -1;
+    nbVal = -1.0f;
+    foreach (const ref pl; dlNb.pills) {
+      if (pl.label == "Live Cap") {
+        handleBuiltinDeviceMouse(new MouseEvent(MouseAction.ButtonDown,
+            MouseButton.Left,
+            MouseFlag.LButton, cast(short)pl.rc.middlex, cast(short)pl.rc.middley),
+            nbRc, &model, &nbSlot, nbUi, 1, (int t, int p, uint pid, float v) {
+          nbPid = cast(int)pid;
+          nbVal = v;
+        }, null, null, null, null);
+        break;
+      }
+    }
+    assert(nbPid == 9 && nbVal > 0.5f, "Expected Nebula Live Cap click to toggle param 9 on");
+    drawBuiltinDevicePanel(nbBuf, nbRc, &model, &nbSlot, nbUi, FontRef.init);
+  }
+
+  // 20. v2.2 Phase 3: Resona custom panel (Exciter selector, String vs 16-Mode Modal, 16-mode bargraph)
+  {
+    PluginSlotState rsSlot;
+    rsSlot.uri = "builtin://resona";
+    rsSlot.name = "Resona";
+    assert(hasCustomBuiltinDeviceUi(&rsSlot), "Expected custom Resona device UI");
+    BuiltinDeviceUiState rsUi;
+    Rect rsRc = Rect(0, 32, 560, 342);
+    auto rsBuf = new ColorDrawBuf(560, 350);
+    drawBuiltinDevicePanel(rsBuf, rsRc, &model, &rsSlot, rsUi, FontRef.init);
+    const dlRs = buildBuiltinDeviceLayout(rsRc, &rsSlot, rsUi, model.palette());
+    assert(dlRs.pills.length >= 10, "Expected String/16-Mode Modal toggle, Mallet/Pick/Noise/Bow exciters, and 4 Material pills");
+    assert(dlRs.knobs.length >= 10, "Expected Exciter, Damping, Brightness, Decay, Inharmonicity, Spread, Width, Volume knobs");
+
+    // Click '16-Mode' toggle pill (param 0 = 1.0)
+    int rsPid = -1;
+    float rsVal = -1.0f;
+    foreach (const ref pl; dlRs.pills) {
+      if (pl.label == "16-Mode") {
+        handleBuiltinDeviceMouse(new MouseEvent(MouseAction.ButtonDown,
+            MouseButton.Left,
+            MouseFlag.LButton, cast(short)pl.rc.middlex, cast(short)pl.rc.middley),
+            rsRc, &model, &rsSlot, rsUi, 1, (int t, int p, uint pid, float v) {
+          rsPid = cast(int)pid;
+          rsVal = v;
+        }, null, null, null, null);
+        break;
+      }
+    }
+    assert(rsPid == 0 && rsVal > 0.95f, "Expected Resona 16-Mode pill to emit param 0 = 1.0");
+
+    // Click 'Bow' exciter pill (param 1 = 1.0)
+    rsPid = -1;
+    rsVal = -1.0f;
+    foreach (const ref pl; dlRs.pills) {
+      if (pl.label == "Bow") {
+        handleBuiltinDeviceMouse(new MouseEvent(MouseAction.ButtonDown,
+            MouseButton.Left,
+            MouseFlag.LButton, cast(short)pl.rc.middlex, cast(short)pl.rc.middley),
+            rsRc, &model, &rsSlot, rsUi, 1, (int t, int p, uint pid, float v) {
+          rsPid = cast(int)pid;
+          rsVal = v;
+        }, null, null, null, null);
+        break;
+      }
+    }
+    assert(rsPid == 1 && rsVal > 0.95f, "Expected Resona Bow pill to emit param 1 = 1.0");
+    drawBuiltinDevicePanel(rsBuf, rsRc, &model, &rsSlot, rsUi, FontRef.init);
+  }
+
+  // 21. v2.2 Phase 3: Harmonia custom panel (128-partial spectrum bargraph, Spectral Filter curve, Prism/Harmonizer/Blur, Resynthesize)
+  {
+    PluginSlotState hmSlot;
+    hmSlot.uri = "builtin://harmonia";
+    hmSlot.name = "Harmonia";
+    assert(hasCustomBuiltinDeviceUi(&hmSlot), "Expected custom Harmonia device UI");
+    BuiltinDeviceUiState hmUi;
+    Rect hmRc = Rect(0, 32, 580, 362);
+    auto hmBuf = new ColorDrawBuf(580, 370);
+    drawBuiltinDevicePanel(hmBuf, hmRc, &model, &hmSlot, hmUi, FontRef.init);
+    const dlHm = buildBuiltinDeviceLayout(hmRc, &hmSlot, hmUi, model.palette());
+    assert(dlHm.pills.length >= 1, "Expected Resynthesize action button pill");
+    assert(dlHm.knobs.length >= 12,
+        "Expected Spectral Filter, Prism, Harmonizer, Blur, Tilt, and Env knobs");
+
+    // Click 'Resynthesize' action button (actionKind == 4 -> onLoadSample)
+    bool resynthCalled = false;
+    foreach (const ref pl; dlHm.pills) {
+      if (pl.label == "Resynthesize") {
+        handleBuiltinDeviceMouse(new MouseEvent(MouseAction.ButtonDown,
+            MouseButton.Left,
+            MouseFlag.LButton, cast(short)pl.rc.middlex, cast(short)pl.rc.middley),
+            hmRc, &model, &hmSlot, hmUi, 1, null, null, null, (int t, int p) {
+          resynthCalled = true;
+        }, null);
+        break;
+      }
+    }
+    assert(resynthCalled, "Expected Harmonia Resynthesize button to invoke onLoadSample hook");
+    drawBuiltinDevicePanel(hmBuf, hmRc, &model, &hmSlot, hmUi, FontRef.init);
   }
 }

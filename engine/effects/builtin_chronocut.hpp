@@ -112,6 +112,11 @@ class BuiltinChronoCut : public IPlugin {
   int getPluginIndex() const override;
   bool isInstrument() const override;
 
+  int getProgramCount() const override;
+  std::string getProgramName(int index) const override;
+  bool setProgram(int index) override;
+  int getCurrentProgram() const override;
+
   int getActiveTimeSlot() const;
   int getActiveVolSlot() const;
   void setTimeEnvelope(int slot, const std::vector<ChronoCutPoint>& points);

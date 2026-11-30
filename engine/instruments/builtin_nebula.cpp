@@ -37,6 +37,7 @@ void d_nebula_process(NebulaDspState* state, const float* in_l,
 struct BuiltinNebula::Impl {
   NebulaDspState* state = nullptr;
   double sample_rate = 48000.0;
+  int current_program = 0;
   std::string sample_path;
 
   Impl() : state(d_nebula_create()) {}
@@ -197,6 +198,48 @@ bool BuiltinNebula::loadSampleBuffer(const float* interleaved, int num_frames,
 
 int BuiltinNebula::getActiveGrainCount() const {
   return d_nebula_get_active_grain_count(impl_->state);
+}
+
+int BuiltinNebula::getProgramCount() const { return 6; }
+
+std::string BuiltinNebula::getProgramName(int index) const {
+  static const char* kPresetNames[6] = {
+      "Shimmer Cloud", "Frozen Pad",  "Percussive Grains",
+      "Vinyl Texture", "Octave Mist", "Looping Drone",
+  };
+  if (index < 0 || index >= 6) return "";
+  return kPresetNames[index];
+}
+
+int BuiltinNebula::getCurrentProgram() const { return impl_->current_program; }
+
+bool BuiltinNebula::setProgram(int index) {
+  if (index < 0 || index >= 6) return false;
+  static const double kPresets[6][kTotalParams] = {
+      // 0: Shimmer Cloud
+      {1.0, 0.30, 0.35, 0.45, 0.65, 0.50, 0.12, 0.0, 0.80, 0.0, 0.08, 0.30,
+       0.85, 0.50, 0.85, 0.15, 0.47, 0.82, 1.0},
+      // 1: Frozen Pad
+      {0.5, 0.45, 0.08, 0.65, 0.55, 0.50, 0.04, 1.0 / 3.0, 0.65, 0.0, 0.12,
+       0.30, 0.90, 0.60, 0.72, 0.12, 0.47, 0.80, 1.0},
+      // 2: Percussive Grains
+      {0.0, 0.20, 0.18, 0.15, 0.75, 0.50, 0.08, 1.0, 0.60, 0.0, 0.005, 0.25,
+       0.65, 0.20, 0.90, 0.20, 0.47, 0.85, 1.0},
+      // 3: Vinyl Texture
+      {1.0, 0.55, 0.45, 0.28, 0.50, 0.48, 0.18, 2.0 / 3.0, 0.55, 0.0, 0.06,
+       0.30, 0.80, 0.35, 0.58, 0.22, 0.47, 0.82, 1.0},
+      // 4: Octave Mist
+      {1.0, 0.35, 0.28, 0.50, 0.70, 0.75, 0.05, 0.0, 0.90, 0.0, 0.10, 0.25,
+       0.85, 0.55, 0.82, 0.18, 0.47, 0.80, 1.0},
+      // 5: Looping Drone
+      {0.5, 0.25, 0.12, 0.75, 0.60, 0.25, 0.02, 1.0 / 3.0, 0.70, 0.0, 0.10,
+       0.30, 0.92, 0.50, 0.62, 0.25, 0.47, 0.84, 1.0},
+  };
+  impl_->current_program = index;
+  for (int i = 0; i < kTotalParams; ++i) {
+    setParameterValue(static_cast<uint32_t>(i), kPresets[index][i]);
+  }
+  return true;
 }
 
 }  // namespace hibiki

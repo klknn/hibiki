@@ -736,6 +736,19 @@ cc_test(
     ],
 )
 
+cc_test(
+    name = "factory_presets_test",
+    srcs = ["factory_presets_test.cpp"],
+    linkstatic = True,
+    deps = [
+        ":builtin_harmonia",
+        ":builtin_nebula",
+        ":builtin_prism_wt",
+        ":builtin_resona",
+        "@googletest//:gtest_main",
+    ],
+)
+
 d_test(
     name = "instruments_d_test",
     srcs = ["instruments_d_test.d"],

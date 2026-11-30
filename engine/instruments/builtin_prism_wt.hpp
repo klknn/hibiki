@@ -215,6 +215,11 @@ class BuiltinPrismWT : public IPlugin {
   bool getState(std::vector<uint8_t>& state) const override;
   bool setState(const std::vector<uint8_t>& state) override;
 
+  int getProgramCount() const override;
+  std::string getProgramName(int index) const override;
+  bool setProgram(int index) override;
+  int getCurrentProgram() const override;
+
   /// Imports a custom wavetable from a `.wav` file for Osc A (0) or Osc B (1)
   /// and automatically switches that oscillator to BANK_CUSTOM.
   bool loadWavetableFromWav(int osc_index, const std::string& wav_path,

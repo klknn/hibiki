@@ -36,6 +36,7 @@ void d_prism_wt_process(PrismWtDspState* state, float* out_l, float* out_r,
 struct BuiltinPrismWT::Impl {
   PrismWtDspState* state = nullptr;
   double sample_rate = 44100.0;
+  int current_program = 0;
   std::vector<float> custom_samples[2];
   int custom_frame_size[2] = {2048, 2048};
 
@@ -235,6 +236,160 @@ void BuiltinPrismWT::setModSlot(int slot, ModSource src, ModDest dst,
   setParameterValue(base, static_cast<double>(src) / 7.0);
   setParameterValue(base + 1, static_cast<double>(dst) / 12.0);
   setParameterValue(base + 2, std::clamp(0.5 + 0.5 * amount, 0.0, 1.0));
+}
+
+int BuiltinPrismWT::getProgramCount() const { return 6; }
+
+std::string BuiltinPrismWT::getProgramName(int index) const {
+  static const char* kPresetNames[6] = {
+      "Saw Morph Lead", "Warm Analog Pad", "Vocal Choir",
+      "FM Glass Bell",  "Sub Wobble Bass", "Digital Acid",
+  };
+  if (index < 0 || index >= 6) return "";
+  return kPresetNames[index];
+}
+
+int BuiltinPrismWT::getCurrentProgram() const { return impl_->current_program; }
+
+bool BuiltinPrismWT::setProgram(int index) {
+  if (index < 0 || index >= 6) return false;
+  impl_->current_program = index;
+  // Reset all parameters to defaults before applying curated patch overrides.
+  for (int i = 0; i < kTotalParams; ++i) {
+    setParameterValue(static_cast<uint32_t>(i),
+                      d_prism_wt_get_default_value(i));
+  }
+  auto enumNorm = [](int val, int max_val) {
+    return static_cast<double>(val) / static_cast<double>(max_val);
+  };
+  switch (index) {
+    case 0:  // Saw Morph Lead
+      setParameterValue(P_OSCA_BANK, enumNorm(BANK_BASIC, 5));
+      setParameterValue(P_OSCA_POS, 0.65);
+      setParameterValue(P_OSCA_LEVEL, 0.85);
+      setParameterValue(P_OSCB_BANK, enumNorm(BANK_ANALOG, 5));
+      setParameterValue(P_OSCB_POS, 0.35);
+      setParameterValue(P_OSCB_LEVEL, 0.55);
+      setParameterValue(P_UNISON_VOICES, 3.0 / 7.0);
+      setParameterValue(P_UNISON_DETUNE, 0.35);
+      setParameterValue(P_UNISON_SPREAD, 0.70);
+      setParameterValue(P_FILT1_TYPE, enumNorm(FILT_LP24, 4));
+      setParameterValue(P_FILT1_CUT, 0.78);
+      setParameterValue(P_FILT1_RES, 0.22);
+      setParameterValue(P_ENV1_A, 0.01);
+      setParameterValue(P_ENV1_D, 0.25);
+      setParameterValue(P_ENV1_S, 0.82);
+      setParameterValue(P_ENV1_R, 0.28);
+      setModSlot(0, MOD_SRC_ENV2, MOD_DST_FILT1_CUT, 0.35f);
+      setParameterValue(P_VOLUME, 0.80);
+      break;
+    case 1:  // Warm Analog Pad
+      setParameterValue(P_OSCA_BANK, enumNorm(BANK_ANALOG, 5));
+      setParameterValue(P_OSCA_POS, 0.25);
+      setParameterValue(P_OSCA_LEVEL, 0.75);
+      setParameterValue(P_OSCB_BANK, enumNorm(BANK_ANALOG, 5));
+      setParameterValue(P_OSCB_POS, 0.70);
+      setParameterValue(P_OSCB_LEVEL, 0.65);
+      setParameterValue(P_UNISON_VOICES, 5.0 / 7.0);
+      setParameterValue(P_UNISON_MODE, enumNorm(UNISON_SHIMMER, 3));
+      setParameterValue(P_UNISON_DETUNE, 0.45);
+      setParameterValue(P_UNISON_SPREAD, 0.90);
+      setParameterValue(P_FILT1_TYPE, enumNorm(FILT_LP12, 4));
+      setParameterValue(P_FILT1_CUT, 0.58);
+      setParameterValue(P_FILT1_RES, 0.18);
+      setParameterValue(P_ENV1_A, 0.12);
+      setParameterValue(P_ENV1_D, 0.35);
+      setParameterValue(P_ENV1_S, 0.88);
+      setParameterValue(P_ENV1_R, 0.55);
+      setParameterValue(P_VOLUME, 0.78);
+      break;
+    case 2:  // Vocal Choir
+      setParameterValue(P_OSCA_BANK, enumNorm(BANK_VOCAL, 5));
+      setParameterValue(P_OSCA_POS, 0.45);
+      setParameterValue(P_OSCA_LEVEL, 0.85);
+      setParameterValue(P_OSCB_BANK, enumNorm(BANK_VOCAL, 5));
+      setParameterValue(P_OSCB_POS, 0.75);
+      setParameterValue(P_OSCB_LEVEL, 0.60);
+      setParameterValue(P_UNISON_VOICES, 4.0 / 7.0);
+      setParameterValue(P_UNISON_MODE, enumNorm(UNISON_PHASE_SPREAD, 3));
+      setParameterValue(P_UNISON_DETUNE, 0.30);
+      setParameterValue(P_UNISON_SPREAD, 0.85);
+      setParameterValue(P_FILT_ROUTING, enumNorm(ROUTE_PARALLEL, 2));
+      setParameterValue(P_FILT1_TYPE, enumNorm(FILT_LP24, 4));
+      setParameterValue(P_FILT1_CUT, 0.72);
+      setParameterValue(P_FILT1_RES, 0.25);
+      setParameterValue(P_FILT2_TYPE, enumNorm(FILT_BP12, 4));
+      setParameterValue(P_FILT2_CUT, 0.65);
+      setParameterValue(P_FILT2_RES, 0.20);
+      setParameterValue(P_ENV1_A, 0.10);
+      setParameterValue(P_ENV1_D, 0.30);
+      setParameterValue(P_ENV1_S, 0.85);
+      setParameterValue(P_ENV1_R, 0.45);
+      setParameterValue(P_VOLUME, 0.80);
+      break;
+    case 3:  // FM Glass Bell
+      setParameterValue(P_OSCA_BANK, enumNorm(BANK_FM, 5));
+      setParameterValue(P_OSCA_POS, 0.35);
+      setParameterValue(P_OSCA_WARP_MODE, enumNorm(WARP_FM, 5));
+      setParameterValue(P_OSCA_WARP_AMT, 0.35);
+      setParameterValue(P_OSCA_LEVEL, 0.85);
+      setParameterValue(P_OSCB_BANK, enumNorm(BANK_DIGITAL, 5));
+      setParameterValue(P_OSCB_POS, 0.60);
+      setParameterValue(P_OSCB_LEVEL, 0.45);
+      setParameterValue(P_FILT1_TYPE, enumNorm(FILT_LP12, 4));
+      setParameterValue(P_FILT1_CUT, 0.88);
+      setParameterValue(P_FILT1_RES, 0.12);
+      setParameterValue(P_ENV1_A, 0.005);
+      setParameterValue(P_ENV1_D, 0.45);
+      setParameterValue(P_ENV1_S, 0.25);
+      setParameterValue(P_ENV1_R, 0.55);
+      setParameterValue(P_VOLUME, 0.80);
+      break;
+    case 4:  // Sub Wobble Bass
+      setParameterValue(P_OSCA_BANK, enumNorm(BANK_BASIC, 5));
+      setParameterValue(P_OSCA_POS, 0.85);
+      setParameterValue(P_OSCA_WARP_MODE, enumNorm(WARP_FOLD, 5));
+      setParameterValue(P_OSCA_WARP_AMT, 0.40);
+      setParameterValue(P_OSCA_OCT, 0.25);
+      setParameterValue(P_OSCA_LEVEL, 0.85);
+      setParameterValue(P_SUB_OCT, 0.25);
+      setParameterValue(P_SUB_LEVEL, 0.75);
+      setParameterValue(P_FILT1_TYPE, enumNorm(FILT_LP24, 4));
+      setParameterValue(P_FILT1_CUT, 0.45);
+      setParameterValue(P_FILT1_RES, 0.45);
+      setParameterValue(P_FILT1_DRIVE, 0.35);
+      setParameterValue(P_LFO1_RATE, 0.45);
+      setModSlot(0, MOD_SRC_LFO1, MOD_DST_FILT1_CUT, 0.40f);
+      setParameterValue(P_ENV1_A, 0.005);
+      setParameterValue(P_ENV1_D, 0.20);
+      setParameterValue(P_ENV1_S, 0.90);
+      setParameterValue(P_ENV1_R, 0.15);
+      setParameterValue(P_VOLUME, 0.82);
+      break;
+    case 5:  // Digital Acid
+      setParameterValue(P_OSCA_BANK, enumNorm(BANK_DIGITAL, 5));
+      setParameterValue(P_OSCA_POS, 0.75);
+      setParameterValue(P_OSCA_WARP_MODE, enumNorm(WARP_SYNC, 5));
+      setParameterValue(P_OSCA_WARP_AMT, 0.45);
+      setParameterValue(P_OSCA_LEVEL, 0.90);
+      setParameterValue(P_FILT1_TYPE, enumNorm(FILT_LP24, 4));
+      setParameterValue(P_FILT1_CUT, 0.48);
+      setParameterValue(P_FILT1_RES, 0.62);
+      setParameterValue(P_FILT1_DRIVE, 0.40);
+      setParameterValue(P_ENV1_A, 0.005);
+      setParameterValue(P_ENV1_D, 0.22);
+      setParameterValue(P_ENV1_S, 0.55);
+      setParameterValue(P_ENV1_R, 0.18);
+      setParameterValue(P_ENV2_A, 0.005);
+      setParameterValue(P_ENV2_D, 0.18);
+      setParameterValue(P_ENV2_S, 0.10);
+      setParameterValue(P_ENV2_R, 0.15);
+      setModSlot(0, MOD_SRC_ENV2, MOD_DST_FILT1_CUT, 0.55f);
+      setParameterValue(P_VOLUME, 0.80);
+      break;
+  }
+  setParameterValue(P_ENABLE, 1.0);
+  return true;
 }
 
 }  // namespace hibiki

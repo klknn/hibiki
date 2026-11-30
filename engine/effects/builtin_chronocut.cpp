@@ -8,6 +8,7 @@ static const std::string kChronoCutPath = BuiltinChronoCut::kPath;
 struct BuiltinChronoCut::Impl {
   ChronoCutDspState* state = nullptr;
   double sample_rate = 44100.0;
+  int current_program = 0;
 
   explicit Impl(double sr = 44100.0)
       : state(d_chronocut_create(sr)), sample_rate(sr) {}
@@ -100,6 +101,44 @@ void BuiltinChronoCut::setVolEnvelope(
   d_chronocut_set_vol_envelope(impl_->state, slot,
                                points.empty() ? nullptr : points.data(),
                                static_cast<int>(points.size()));
+}
+
+int BuiltinChronoCut::getProgramCount() const { return 6; }
+
+std::string BuiltinChronoCut::getProgramName(int index) const {
+  static const char* kPresetNames[6] = {
+      "Half-Time Drop", "Trance Gate 1/8", "Tape Stop Break",
+      "Reverse Swell",  "1/16 Stutter",    "Sidechain Pump",
+  };
+  if (index < 0 || index >= 6) return "";
+  return kPresetNames[index];
+}
+
+int BuiltinChronoCut::getCurrentProgram() const {
+  return impl_->current_program;
+}
+
+bool BuiltinChronoCut::setProgram(int index) {
+  if (index < 0 || index >= 6) return false;
+  static const double kPresets[6][kTotalParams] = {
+      // 0: Half-Time Drop
+      {1.0 / 11.0, 0.0, 1.0, 0.0, 1.0, 0.25, 1.0, 1.0},
+      // 1: Trance Gate 1/8
+      {0.0, 2.0 / 11.0, 0.0, 1.0, 0.0, 0.15, 1.0, 1.0},
+      // 2: Tape Stop Break
+      {4.0 / 11.0, 0.0, 1.0, 0.0, 0.0, 0.20, 1.0, 1.0},
+      // 3: Reverse Swell
+      {3.0 / 11.0, 5.0 / 11.0, 0.85, 0.65, 1.0, 0.30, 0.90, 1.0},
+      // 4: 1/16 Stutter
+      {7.0 / 11.0, 7.0 / 11.0, 0.80, 0.70, 0.0, 0.12, 0.90, 1.0},
+      // 5: Sidechain Pump
+      {0.0, 1.0 / 11.0, 0.0, 0.90, 0.0, 0.20, 1.0, 1.0},
+  };
+  impl_->current_program = index;
+  for (int i = 0; i < kTotalParams; ++i) {
+    setParameterValue(static_cast<uint32_t>(i), kPresets[index][i]);
+  }
+  return true;
 }
 
 }  // namespace hibiki

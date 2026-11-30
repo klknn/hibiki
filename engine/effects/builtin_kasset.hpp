@@ -74,6 +74,11 @@ class BuiltinKasset : public IPlugin {
   int getPluginIndex() const override;
   bool isInstrument() const override;
 
+  int getProgramCount() const override;
+  std::string getProgramName(int index) const override;
+  bool setProgram(int index) override;
+  int getCurrentProgram() const override;
+
   static double modeToNorm(StereoMode m) {
     return static_cast<double>(m) / 2.0;
   }

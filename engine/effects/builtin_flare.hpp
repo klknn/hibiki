@@ -94,6 +94,11 @@ class BuiltinFlare : public IPlugin {
   bool isInstrument() const override;
   int getLatencySamples() const override;
 
+  int getProgramCount() const override;
+  std::string getProgramName(int index) const override;
+  bool setProgram(int index) override;
+  int getCurrentProgram() const override;
+
   static double routingToNorm(RoutingMode mode) {
     return static_cast<double>(mode) / 5.0;
   }

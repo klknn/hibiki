@@ -84,6 +84,11 @@ class BuiltinResona : public IPlugin {
   bool getState(std::vector<uint8_t>& state) const override;
   bool setState(const std::vector<uint8_t>& state) override;
 
+  int getProgramCount() const override;
+  std::string getProgramName(int index) const override;
+  bool setProgram(int index) override;
+  int getCurrentProgram() const override;
+
  private:
   struct Impl;
   std::unique_ptr<Impl> impl_;

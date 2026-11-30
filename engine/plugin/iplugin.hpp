@@ -100,6 +100,12 @@ class IPlugin {
   // handling)
   virtual bool getState(std::vector<uint8_t>& /*state*/) const { return false; }
   virtual bool setState(const std::vector<uint8_t>& /*state*/) { return false; }
+
+  // Factory / program preset API.
+  virtual int getProgramCount() const { return 0; }
+  virtual std::string getProgramName(int /*index*/) const { return ""; }
+  virtual bool setProgram(int /*index*/) { return false; }
+  virtual int getCurrentProgram() const { return 0; }
 };
 
 }  // namespace hibiki

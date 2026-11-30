@@ -81,6 +81,11 @@ class BuiltinNebula : public IPlugin {
   bool getState(std::vector<uint8_t>& state) const override;
   bool setState(const std::vector<uint8_t>& state) override;
 
+  int getProgramCount() const override;
+  std::string getProgramName(int index) const override;
+  bool setProgram(int index) override;
+  int getCurrentProgram() const override;
+
   /// Loads a WAV file into Nebula's sample buffer and selects it as source.
   bool loadSample(const std::string& wav_path);
 

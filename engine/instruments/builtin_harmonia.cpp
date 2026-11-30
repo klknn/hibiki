@@ -37,6 +37,7 @@ void d_harmonia_process(HarmoniaDspState* state, float* out_l, float* out_r,
 struct BuiltinHarmonia::Impl {
   HarmoniaDspState* state = nullptr;
   double sample_rate = 44100.0;
+  int current_program = 0;
 
   Impl() : state(d_harmonia_create()) {}
   ~Impl() { d_harmonia_destroy(state); }
@@ -299,6 +300,50 @@ std::vector<float> BuiltinHarmonia::getPartialAmplitudes() const {
   std::vector<float> out(kNumPartials, 0.0f);
   d_harmonia_get_partials(impl_->state, out.data(), kNumPartials);
   return out;
+}
+
+int BuiltinHarmonia::getProgramCount() const { return 6; }
+
+std::string BuiltinHarmonia::getProgramName(int index) const {
+  static const char* kPresetNames[6] = {
+      "Sawtooth Organ", "Glass Prism Pad", "Hollow Clarinet",
+      "Octave Choir",   "Blurred Strings", "Metallic Shimmer",
+  };
+  if (index < 0 || index >= 6) return "";
+  return kPresetNames[index];
+}
+
+int BuiltinHarmonia::getCurrentProgram() const {
+  return impl_->current_program;
+}
+
+bool BuiltinHarmonia::setProgram(int index) {
+  if (index < 0 || index >= 6) return false;
+  static const double kPresets[6][kTotalParams] = {
+      // 0: Sawtooth Organ
+      {0.82, 0.12, 0.50, 0.50, 0.50, 0.20, 0.50, 0.30, 0.0, 0.0, 0.55, 0.01,
+       0.20, 0.90, 0.25, 0.45, 0.80, 1.0},
+      // 1: Glass Prism Pad
+      {0.76, 0.28, 0.45, 0.55, 0.68, 0.45, 0.65, 0.40, 0.20, 0.30, 0.62, 0.10,
+       0.35, 0.85, 0.55, 0.80, 0.78, 1.0},
+      // 2: Hollow Clarinet
+      {0.64, 0.20, 0.55, 0.60, 0.50, 0.85, 0.10, 0.0, 0.05, 0.05, 0.42, 0.03,
+       0.25, 0.82, 0.25, 0.35, 0.82, 1.0},
+      // 3: Octave Choir
+      {0.70, 0.35, 0.40, 0.45, 0.52, 0.75, 0.72, 0.85, 0.18, 0.25, 0.50, 0.08,
+       0.30, 0.88, 0.48, 0.75, 0.80, 1.0},
+      // 4: Blurred Strings
+      {0.68, 0.15, 0.60, 0.40, 0.54, 0.35, 0.55, 0.25, 0.35, 0.45, 0.48, 0.12,
+       0.30, 0.90, 0.55, 0.85, 0.80, 1.0},
+      // 5: Metallic Shimmer
+      {0.88, 0.42, 0.35, 0.65, 0.82, 0.60, 0.80, 0.65, 0.10, 0.35, 0.70, 0.01,
+       0.35, 0.65, 0.50, 0.90, 0.78, 1.0},
+  };
+  impl_->current_program = index;
+  for (int i = 0; i < kTotalParams; ++i) {
+    setParameterValue(static_cast<uint32_t>(i), kPresets[index][i]);
+  }
+  return true;
 }
 
 }  // namespace hibiki

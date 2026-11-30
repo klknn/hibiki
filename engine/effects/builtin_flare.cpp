@@ -7,6 +7,7 @@ static const std::string kFlarePath = BuiltinFlare::kPath;
 
 struct BuiltinFlare::Impl {
   FlareDspState* state = nullptr;
+  int current_program = 0;
   Impl() : state(d_flare_create()) {}
   ~Impl() { d_flare_destroy(state); }
 };
@@ -67,6 +68,49 @@ bool BuiltinFlare::isInstrument() const { return false; }
 
 int BuiltinFlare::getLatencySamples() const {
   return d_flare_get_latency_samples(impl_->state);
+}
+
+int BuiltinFlare::getProgramCount() const { return 6; }
+
+std::string BuiltinFlare::getProgramName(int index) const {
+  static const char* kPresetNames[6] = {
+      "Warm Tube Bus", "Tape Saturation",  "Parallel Crunch",
+      "3-Band Master", "Mid-Side Exciter", "Wavefold Lead",
+  };
+  if (index < 0 || index >= 6) return "";
+  return kPresetNames[index];
+}
+
+int BuiltinFlare::getCurrentProgram() const { return impl_->current_program; }
+
+bool BuiltinFlare::setProgram(int index) {
+  if (index < 0 || index >= 6) return false;
+  static const double kPresets[6][kTotalParams] = {
+      // 0: Warm Tube Bus (Single, 2x OS, Tube Bias)
+      {0.0,  0.5, 1.0 / 6.0, 0.35, 0.56, 1.0, 0.0, 0.20, 0.5,  0.0,  0.0,
+       0.20, 0.5, 0.0,       0.35, 0.50, 0.0, 0.5, 0.2,  0.50, 0.75, 1.0},
+      // 1: Tape Saturation (Serial, 2x OS, Tape + Soft Clip)
+      {0.2,  0.5, 2.0 / 6.0, 0.48, 0.52, 1.0, 0.0, 0.30, 0.5,  0.60, 0.0,
+       0.20, 0.5, 0.0,       0.35, 0.50, 0.0, 0.5, 0.2,  0.48, 0.85, 1.0},
+      // 2: Parallel Crunch (Parallel, 2x OS, Hard Clip + Diode)
+      {0.4,  0.5, 3.0 / 6.0, 0.65, 0.50, 0.80, 1.0, 0.55, 0.55, 0.70, 0.0,
+       0.25, 0.5, 0.40,      0.35, 0.50, 0.0,  0.5, 0.2,  0.46, 0.65, 1.0},
+      // 3: 3-Band Master (Multiband, 4x OS, Tape / Tube / Soft)
+      {0.6,  1.0,  2.0 / 6.0, 0.30, 0.50, 0.75, 1.0 / 6.0, 0.40,
+       0.54, 0.80, 0.0,       0.45, 0.50, 0.70, 0.30,      0.62,
+       0.0,  0.5,  0.2,       0.50, 0.80, 1.0},
+      // 4: Mid-Side Exciter (M-S, 2x OS, Tube Mid + Diode Side)
+      {0.8,  0.5, 1.0 / 6.0, 0.32, 0.52, 0.80, 1.0, 0.52, 0.58, 0.85, 0.0,
+       0.20, 0.5, 0.50,      0.35, 0.50, 0.0,  0.5, 0.2,  0.50, 0.75, 1.0},
+      // 5: Wavefold Lead (Serial, 4x OS, Wavefold + Hard Clip)
+      {0.2,  1.0, 4.0 / 6.0, 0.72, 0.55, 1.0, 3.0 / 6.0, 0.50, 0.50, 0.65, 0.0,
+       0.20, 0.5, 0.0,       0.35, 0.50, 0.0, 0.5,       0.2,  0.45, 0.90, 1.0},
+  };
+  impl_->current_program = index;
+  for (int i = 0; i < kTotalParams; ++i) {
+    setParameterValue(static_cast<uint32_t>(i), kPresets[index][i]);
+  }
+  return true;
 }
 
 }  // namespace hibiki

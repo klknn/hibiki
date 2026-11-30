@@ -786,6 +786,19 @@ cc_test(
     ],
 )
 
+cc_test(
+    name = "factory_presets_test",
+    srcs = ["factory_presets_test.cpp"],
+    linkstatic = True,
+    deps = [
+        ":builtin_aetherverb",
+        ":builtin_chronocut",
+        ":builtin_flare",
+        ":builtin_kasset",
+        "@googletest//:gtest_main",
+    ],
+)
+
 d_test(
     name = "effects_d_test",
     srcs = ["effects_d_test.d"],

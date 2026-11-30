@@ -31,6 +31,7 @@ void d_resona_process(ResonaDspState* state, float* out_l, float* out_r,
 struct BuiltinResona::Impl {
   ResonaDspState* state = nullptr;
   double sample_rate = 44100.0;
+  int current_program = 0;
 
   Impl() : state(d_resona_create()) {}
   ~Impl() { d_resona_destroy(state); }
@@ -138,6 +139,48 @@ bool BuiltinResona::setState(const std::vector<uint8_t>& state) {
   if (!readBytes(vals.data(), param_count * sizeof(float))) return false;
   for (uint32_t i = 0; i < param_count; ++i) {
     d_resona_set_parameter(impl_->state, i, vals[i]);
+  }
+  return true;
+}
+
+int BuiltinResona::getProgramCount() const { return 6; }
+
+std::string BuiltinResona::getProgramName(int index) const {
+  static const char* kPresetNames[6] = {
+      "Acoustic Pluck", "Concert Marimba", "Tubular Bell",
+      "Bowed Cello",    "Metallic Plate",  "Muted Nylon",
+  };
+  if (index < 0 || index >= 6) return "";
+  return kPresetNames[index];
+}
+
+int BuiltinResona::getCurrentProgram() const { return impl_->current_program; }
+
+bool BuiltinResona::setProgram(int index) {
+  if (index < 0 || index >= 6) return false;
+  static const double kPresets[6][kTotalParams] = {
+      // 0: Acoustic Pluck
+      {0.0, 1.0 / 3.0, 0.88, 0.55, 0.18, 0.25, 0.75, 0.68, 0.35, 0.0, 0.02,
+       0.50, 0.45, 0.50, 0.82, 1.0},
+      // 1: Concert Marimba
+      {1.0, 0.0, 0.90, 0.42, 0.15, 0.35, 0.68, 0.62, 0.30, 1.0 / 3.0, 0.05,
+       0.48, 0.55, 0.50, 0.84, 1.0},
+      // 2: Tubular Bell
+      {1.0, 0.0, 0.92, 0.85, 0.10, 0.12, 0.88, 0.88, 0.65, 2.0 / 3.0, 0.22,
+       0.55, 0.70, 0.50, 0.80, 1.0},
+      // 3: Bowed Cello
+      {0.0, 1.0, 0.85, 0.45, 0.65, 0.28, 0.62, 0.75, 0.45, 0.0, 0.0, 0.50, 0.50,
+       0.50, 0.82, 1.0},
+      // 4: Metallic Plate
+      {1.0, 2.0 / 3.0, 0.88, 0.78, 0.22, 0.18, 0.82, 0.80, 0.55, 1.0, 0.35,
+       0.65, 0.80, 0.50, 0.80, 1.0},
+      // 5: Muted Nylon
+      {0.0, 0.0, 0.85, 0.25, 0.20, 0.55, 0.42, 0.48, 0.22, 0.0, 0.0, 0.45, 0.35,
+       0.50, 0.85, 1.0},
+  };
+  impl_->current_program = index;
+  for (int i = 0; i < kTotalParams; ++i) {
+    setParameterValue(static_cast<uint32_t>(i), kPresets[index][i]);
   }
   return true;
 }

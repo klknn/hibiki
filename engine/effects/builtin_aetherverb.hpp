@@ -76,6 +76,11 @@ class BuiltinAetherVerb : public IPlugin {
   int getPluginIndex() const override;
   bool isInstrument() const override;
 
+  int getProgramCount() const override;
+  std::string getProgramName(int index) const override;
+  bool setProgram(int index) override;
+  int getCurrentProgram() const override;
+
   void loadIRSamples(const float* ir_l, const float* ir_r, int num_samples);
 
   static double modeToNorm(RoutingMode m) {

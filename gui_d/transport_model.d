@@ -319,6 +319,15 @@ struct TrackStripState {
   MidiEffectSlotState[] midiEffects;
 }
 
+/// Undo Tree node state synced from `Notification.history_tree_info`.
+struct HistoryTreeNodeState {
+  ulong nodeId = 0;
+  ulong parentId = 0;
+  string label;
+  long timestampMs = 0;
+  ulong[] childrenIds;
+}
+
 /// Active MIDI clip state shown in the Piano Roll.
 struct ActiveMidiClip {
   int trackIndex = 0;
@@ -429,6 +438,11 @@ struct TransportModel {
 
   // v2.2 Phase 1 per-device telemetry keyed by `(ulong(trackIdx) << 32) | uint(pluginIdx)`
   DeviceTelemetryState[ulong] deviceTelemetry;
+
+  // v2.2 Phase 5: Undo Tree branch browser state
+  HistoryTreeNodeState[] historyNodes;
+  ulong currentHistoryNodeId = 0;
+  ulong rootHistoryNodeId = 0;
 
   static ulong deviceTelemetryKey(int trackIdx, int pluginIdx) pure nothrow @safe {
     return (cast(ulong)cast(uint)trackIdx << 32) | cast(ulong)cast(uint)pluginIdx;
@@ -2593,6 +2607,16 @@ struct TransportModel {
     if (notif.project_info.hasValue) {
       currentProjectDir = notif.project_info.value.project_dir.idup;
     }
+    if (notif.history_tree_info.hasValue) {
+      const hti = notif.history_tree_info.value;
+      currentHistoryNodeId = hti.current_node_id;
+      rootHistoryNodeId = hti.root_node_id;
+      historyNodes.length = 0;
+      foreach (const ref hn; hti.nodes) {
+        historyNodes ~= HistoryTreeNodeState(hn.node_id, hn.parent_id,
+            hn.label.idup, hn.timestamp_ms, hn.children_ids.dup);
+      }
+    }
     if (notif.audio_editor_data.hasValue) {
       const aed = notif.audio_editor_data.value;
       if (aed.waveform.length > 0)
@@ -3400,5 +3424,42 @@ unittest {
     mfModel.removeMidiEffectLocal(100, 1);
     assert(mfModel.channels[0].midiEffects.length == 2);
     assert(mfModel.channels[0].midiEffects[1].path == "midi://chord");
+  }
+
+  // v2.2 Phase 5: HistoryTreeInfo notification sync
+  {
+    import pb.notifications : HistoryTreeInfo, HistoryTreeNodeInfo;
+
+    TransportModel hModel;
+    hModel.initDefaultTemplate();
+    HistoryTreeNodeInfo hn1, hn2, hn3;
+    hn1.node_id = 1;
+    hn1.parent_id = 0;
+    hn1.label = "Initial";
+    hn1.timestamp_ms = 1000;
+    hn1.children_ids = [2, 3];
+    hn2.node_id = 2;
+    hn2.parent_id = 1;
+    hn2.label = "Branch A";
+    hn2.timestamp_ms = 2000;
+    hn3.node_id = 3;
+    hn3.parent_id = 1;
+    hn3.label = "Branch B";
+    hn3.timestamp_ms = 3000;
+
+    HistoryTreeInfo hti;
+    hti.root_node_id = 1;
+    hti.current_node_id = 3;
+    hti.nodes = [hn1, hn2, hn3];
+    Notification nh;
+    nh.history_tree_info.set(hti);
+    hModel.applyNotification(nh);
+
+    assert(hModel.rootHistoryNodeId == 1);
+    assert(hModel.currentHistoryNodeId == 3);
+    assert(hModel.historyNodes.length == 3);
+    assert(hModel.historyNodes[0].label == "Initial");
+    assert(hModel.historyNodes[0].childrenIds.length == 2);
+    assert(hModel.historyNodes[2].nodeId == 3 && hModel.historyNodes[2].label == "Branch B");
   }
 }

@@ -34,6 +34,7 @@ struct ToolbarLayout {
   Rect snapRc;
   Rect undoRc;
   Rect redoRc;
+  Rect histRc;
   Rect patPanel;
   Rect pPrev;
   Rect pLbl;
@@ -78,11 +79,12 @@ ToolbarLayout computeToolbarLayout(Rect rc) nothrow @safe {
   }
   x = tl.recOptsPanel.right + gap;
 
-  // 4. Snap & History strip (Magnet + Snap label, Undo, Redo — flush)
-  tl.snapPanel = Rect(x, top, x + dp(132), bot);
+  // 4. Snap & History strip (Magnet + Snap label, Undo, Redo, HIST — flush)
+  tl.snapPanel = Rect(x, top, x + dp(170), bot);
   tl.snapRc = Rect(x, top, x + dp(76), bot);
   tl.undoRc = Rect(x + dp(76), top, x + dp(104), bot);
   tl.redoRc = Rect(x + dp(104), top, x + dp(132), bot);
+  tl.histRc = Rect(x + dp(132), top, x + dp(170), bot);
   x = tl.snapPanel.right + gap;
 
   // 5. Pattern Selector strip (< Pattern 1 > + — flush)
@@ -262,6 +264,8 @@ void drawToolbarCanvas(DrawBuf buf, Rect rc, const(TransportModel)* model,
   drawDawIcon(buf, Rect(tl.redoRc.left + dp(4), tl.redoRc.top + dp(9),
       tl.redoRc.right - dp(4), tl.redoRc.bottom - dp(9)), DawIcon.REDO, pal
       .fgText);
+  drawCenteredText(buf, getDawFont(9, fnt, FontWeight.Bold), tl.histRc,
+      "HIST"d, model.historyNodes.length > 0 ? pal.accentOrange : pal.fgText);
 
   // 5. Pattern Selector strip (< Pattern 1 > + — flush)
   drawThemeCard(buf, tl.patPanel, pal.bgControl, COLOR_TRANSPARENT, pal, 2.0f, false);
@@ -422,6 +426,7 @@ class FlToolbarWidget : Widget {
   void delegate(float pitchNormalized) onMasterPitchChanged;
   void delegate(double bpm) onBpmChanged;
   void delegate(bool redo) onUndoRedo;
+  void delegate() onOpenHistoryTree;
   void delegate(int delta) onPatternStep;
   void delegate() onPatternAdd;
   void delegate(string winKey) onToggleWindow;
@@ -561,6 +566,9 @@ class FlToolbarWidget : Widget {
         } else if (tl.redoRc.isPointInside(event.x, event.y)) {
           if (onUndoRedo !is null)
             onUndoRedo(true);
+        } else if (tl.histRc.isPointInside(event.x, event.y)) {
+          if (onOpenHistoryTree !is null)
+            onOpenHistoryTree();
         }
         invalidate();
         return true;
@@ -704,4 +712,13 @@ unittest {
   const double lockedBpm = model.bpm;
   tb.onMouseEvent(new MouseEvent(MouseAction.Move, MouseButton.None, 0, 300, 0));
   assert(model.bpm == lockedBpm, "Expected MouseAction.Cancel to clear BPM drag");
+
+  // v2.2 Phase 5: HIST button click triggers onOpenHistoryTree
+  bool histOpened = false;
+  tb.onOpenHistoryTree = () { histOpened = true; };
+  const tl = computeToolbarLayout(Rect(0, 0, 1280, 48));
+  tb.onMouseEvent(new MouseEvent(MouseAction.ButtonDown, MouseButton.Left,
+      MouseFlag.LButton, cast(short)tl.histRc.middlex, cast(short)tl.histRc
+      .middley));
+  assert(histOpened, "Expected clicking HIST toolbar button to trigger onOpenHistoryTree");
 }

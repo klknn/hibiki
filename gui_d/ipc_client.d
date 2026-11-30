@@ -169,6 +169,26 @@ Request makeQuitRequest() @safe {
   return req;
 }
 
+Request makeListHistoryRequest() @safe {
+  Request req;
+  ProjectCmd cmd;
+  cmd.action = ProjectCmd.Action.ACTION_LIST_HISTORY;
+  req.project.set(cmd);
+  return req;
+}
+
+Request makeSwitchHistoryNodeRequest(ulong targetNodeId, int branchIndex = -1) @safe {
+  Request req;
+  ProjectCmd cmd;
+  cmd.action = ProjectCmd.Action.ACTION_SWITCH_HISTORY_NODE;
+  cmd.target_node_id = targetNodeId;
+  if (branchIndex >= 0) {
+    cmd.branch_index.set(branchIndex);
+  }
+  req.project.set(cmd);
+  return req;
+}
+
 Request makeMidiFxAddRequest(int trackIdx, string path) @safe {
   Request req;
   MidiFxCmd cmd;
@@ -1707,4 +1727,23 @@ unittest {
   assert(decodeProto(encodeLengthPrefixedRequest(rSync)[4 .. $], syncDec));
   assert(syncDec.request_full_sync.hasValue);
   assert(syncDec.request_full_sync.value.last_applied_revision == 42);
+
+  // 12. v2.2 Phase 5: Undo Tree History request builders round-trip
+  {
+    auto rList = makeListHistoryRequest();
+    Request listDec;
+    assert(decodeProto(encodeLengthPrefixedRequest(rList)[4 .. $], listDec));
+    assert(listDec.project.hasValue &&
+        listDec.project.value.action == ProjectCmd.Action.ACTION_LIST_HISTORY);
+
+    auto rSw = makeSwitchHistoryNodeRequest(77, 2);
+    Request swDec;
+    assert(decodeProto(encodeLengthPrefixedRequest(rSw)[4 .. $], swDec));
+    assert(swDec.project.hasValue &&
+        swDec.project.value.action == ProjectCmd.Action
+          .ACTION_SWITCH_HISTORY_NODE);
+    assert(swDec.project.value.target_node_id == 77);
+    assert(swDec.project.value.branch_index.hasValue && swDec.project.value
+        .branch_index.value == 2);
+  }
 }

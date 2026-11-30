@@ -20,7 +20,7 @@ import gui_d.browser_panel : BrowserPanel, DEFAULT_BROWSER_ENTRIES,
 import gui_d.channel_rack : ChannelRackWidget;
 import gui_d.ipc_client;
 import gui_d.mixer_view : MixerCanvasWidget;
-import gui_d.modals : FlSettingsDialog, FlTextPromptDialog;
+import gui_d.modals : FlHistoryTreeDialog, FlSettingsDialog, FlTextPromptDialog;
 import gui_d.piano_roll : PianoRollCanvasWidget;
 import gui_d.plugin_window : PluginWrapperWidget, preferredPluginWrapperSize,
   resolveActiveWrapperPlugin, WrapperTargetKind;
@@ -344,6 +344,7 @@ extern (C) int UIAppMain(string[] args) {
 
   string enginePath = resolveEnginePath(args);
   FlSettingsDialog activeSettingsDlg;
+  FlHistoryTreeDialog activeHistoryDlg;
   shared bool uiClosing = false;
 
   client = new EngineProcessClient((Notification notif) {
@@ -367,6 +368,9 @@ extern (C) int UIAppMain(string[] args) {
       if ((notif.audio_input_list.hasValue || notif.midi_input_list.hasValue) &&
         activeSettingsDlg !is null) {
         activeSettingsDlg.refreshDeviceSummary();
+      }
+      if (notif.history_tree_info.hasValue && activeHistoryDlg !is null) {
+        activeHistoryDlg.refreshTree();
       }
       if (notif.editor_frame_data.hasValue && winPlugin.visibility == Visibility
         .Visible) {
@@ -1063,6 +1067,19 @@ extern (C) int UIAppMain(string[] args) {
     model.hintText = redo ? "Redo requested (re-syncing project...)"
       : "Undo requested (re-syncing project...)";
     refreshUi(true);
+  };
+  toolbar.onOpenHistoryTree = () {
+    client.sendRequest(makeListHistoryRequest());
+    auto dlg = new FlHistoryTreeDialog(window, &model);
+    activeHistoryDlg = dlg;
+    dlg.onRefreshHistory = () { client.sendRequest(makeListHistoryRequest()); };
+    dlg.onSwitchNode = (ulong nodeId) {
+      client.sendRequest(makeSwitchHistoryNodeRequest(nodeId));
+      client.sendRequest(makeListHistoryRequest());
+      model.hintText = format("Switching Undo Tree to node #%d...", nodeId);
+      refreshUi(true);
+    };
+    dlg.show();
   };
   toolbar.onPatternStep = (int delta) {
     if (model.patterns.length == 0)

@@ -7,7 +7,7 @@ import dlangui.widgets.editors : EditLine;
 import dlangui.widgets.layouts : HorizontalLayout, VerticalLayout;
 import dlangui.widgets.widget : Widget;
 import gui_d.theme : activeDawUiFontFace, dp, FlCompactButton, FlPalette, getFlPalette;
-import gui_d.transport_model : TransportModel;
+import gui_d.transport_model : HistoryTreeNodeState, TransportModel;
 import std.conv : to;
 import std.format : format;
 import std.string : strip;
@@ -427,6 +427,188 @@ class FlSettingsDialog : Dialog {
   }
 }
 
+/// Interactive Undo Tree Branch Browser dialog synced with `HistoryTreeInfo`.
+class FlHistoryTreeDialog : Dialog {
+  private TransportModel* model_;
+  private VerticalLayout listBox_;
+  private TextWidget summaryLbl_;
+
+  void delegate(ulong nodeId) onSwitchNode;
+  void delegate() onRefreshHistory;
+
+  this(Window parentWin, TransportModel* model) {
+    super(UIString.fromRaw("Undo Tree History"d), parentWin,
+        DialogFlag.Modal | DialogFlag.Popup, dp(480), dp(380));
+    model_ = model;
+    buildContents();
+    refreshTree();
+  }
+
+  void dismiss() {
+    if ((_popup !is null && _parentWindow !is null) || window !is null) {
+      close(null);
+    }
+  }
+
+  private static string formatTimestampMs(long tsMs) @safe {
+    if (tsMs <= 0)
+      return "--:--";
+    const long totalSec = tsMs / 1000;
+    const long mins = (totalSec / 60) % 60;
+    const long secs = totalSec % 60;
+    const long hrs = (totalSec / 3600) % 24;
+    if (hrs > 0)
+      return format("%02d:%02d:%02d", hrs, mins, secs);
+    return format("%02d:%02d", mins, secs);
+  }
+
+  void refreshTree() {
+    if (listBox_ is null)
+      return;
+    listBox_.removeAllChildren();
+    const pal = model_ ? model_.palette() : getFlPalette();
+    const string face = activeDawUiFontFace();
+
+    if (!model_ || model_.historyNodes.length == 0) {
+      if (summaryLbl_ !is null)
+        summaryLbl_.text = "No history nodes yet (perform an action or click Refresh)."d;
+      auto emptyLbl = new TextWidget("hist_empty",
+          "Undo Tree is empty — edit BPM, notes, or tracks to record history."d);
+      emptyLbl.textColor = pal.fgMuted;
+      emptyLbl.fontSize = dp(10);
+      if (face.length > 0)
+        emptyLbl.fontFace = face;
+      emptyLbl.margins = Rect(dp(4), dp(8), dp(4), dp(8));
+      listBox_.addChild(emptyLbl);
+      invalidate();
+      return;
+    }
+
+    if (summaryLbl_ !is null) {
+      summaryLbl_.text = toUTF32(format("Nodes: %d  |  Active: #%d",
+          model_.historyNodes.length, model_.currentHistoryNodeId));
+    }
+
+    // Build lookup by nodeId for DFS tree traversal
+    size_t[ulong] idToIdx;
+    foreach (i, const ref hn; model_.historyNodes) {
+      idToIdx[hn.nodeId] = i;
+    }
+
+    bool[ulong] visited;
+    struct OrderedNode {
+      size_t idx;
+      int depth;
+      bool isBranch;
+    }
+
+    OrderedNode[] ordered;
+
+    void dfs(ulong nid, int depth, bool isBranch) {
+      if (nid in visited)
+        return;
+      auto pIdx = nid in idToIdx;
+      if (pIdx is null)
+        return;
+      visited[nid] = true;
+      const size_t idx = *pIdx;
+      ordered ~= OrderedNode(idx, depth, isBranch);
+      const auto kids = model_.historyNodes[idx].childrenIds;
+      foreach (ci, cid; kids) {
+        dfs(cid, depth + 1, ci > 0);
+      }
+    }
+
+    if (model_.rootHistoryNodeId != 0 && (model_.rootHistoryNodeId in idToIdx)) {
+      dfs(model_.rootHistoryNodeId, 0, false);
+    }
+    foreach (i, const ref hn; model_.historyNodes) {
+      if (!(hn.nodeId in visited)) {
+        dfs(hn.nodeId, 0, false);
+      }
+    }
+
+    FlCompactButton makeNodeRow(const ref HistoryTreeNodeState hn, int depth, bool isBranch) {
+      const bool isCur = (hn.nodeId == model_.currentHistoryNodeId);
+      string indent;
+      foreach (_; 0 .. depth) {
+        indent ~= "  ";
+      }
+      string prefix = depth == 0 ? "* " : (isBranch ? "+- " : "|- ");
+      string lbl = hn.label.length > 0 ? hn.label : format("State #%d", hn.nodeId);
+      string ts = formatTimestampMs(hn.timestampMs);
+      string text = format("%s%s#%d %s [%s]%s", indent, prefix, hn.nodeId, lbl,
+          ts, isCur ? "  <CURRENT>" : "");
+
+      auto btn = new FlCompactButton(format("hist_node_%d", hn.nodeId),
+          toUTF32(text), pal, 10, 24, false, false);
+      btn.layoutWidth = FILL_PARENT;
+      btn.customFillColor = isCur ? pal.accentOrange : pal.bgPanelAlt;
+      btn.customTextColor = isCur ? pal.bgLcd : pal.fgText;
+      btn.margins = Rect(0, 0, 0, dp(2));
+      const ulong targetId = hn.nodeId;
+      btn.click = (Widget s) {
+        if (onSwitchNode !is null) {
+          onSwitchNode(targetId);
+        }
+        return true;
+      };
+      return btn;
+    }
+
+    foreach (const ref item; ordered) {
+      listBox_.addChild(makeNodeRow(model_.historyNodes[item.idx], item.depth, item
+          .isBranch));
+    }
+    invalidate();
+  }
+
+  private void buildContents() {
+    const pal = model_ ? model_.palette() : getFlPalette();
+    backgroundColor = pal.bgPanel;
+    padding = Rect(dp(12), dp(10), dp(12), dp(10));
+    minWidth = dp(460);
+    const string face = activeDawUiFontFace();
+
+    summaryLbl_ = new TextWidget("hist_summary", "Undo Tree History"d);
+    summaryLbl_.textColor = pal.accentCyan;
+    summaryLbl_.fontSize = dp(11);
+    if (face.length > 0)
+      summaryLbl_.fontFace = face;
+    summaryLbl_.margins = Rect(0, 0, 0, dp(6));
+    addChild(summaryLbl_);
+
+    listBox_ = new VerticalLayout("hist_list");
+    listBox_.layoutWidth = FILL_PARENT;
+    listBox_.layoutHeight = FILL_PARENT;
+    listBox_.backgroundColor = pal.bgLcd;
+    listBox_.padding = Rect(dp(6), dp(6), dp(6), dp(6));
+    listBox_.margins = Rect(0, 0, 0, dp(8));
+    addChild(listBox_);
+
+    auto foot = new HorizontalLayout("hist_foot");
+    foot.layoutWidth = FILL_PARENT;
+    auto btnRefresh = new FlCompactButton("hist_refresh", "Refresh"d, pal, 11, 24,
+        true, false);
+    btnRefresh.margins = Rect(0, 0, dp(6), 0);
+    btnRefresh.click = (Widget s) {
+      if (onRefreshHistory !is null)
+        onRefreshHistory();
+      refreshTree();
+      return true;
+    };
+    auto sp = new Widget();
+    sp.layoutWidth = FILL_PARENT;
+    auto btnClose = new FlCompactButton("hist_close", "Close"d, pal, 11, 24, true,
+        false);
+    btnClose.click = (Widget s) { dismiss(); return true; };
+    foot.addChild(btnRefresh);
+    foot.addChild(sp);
+    foot.addChild(btnClose);
+    addChild(foot);
+  }
+}
+
 unittest {
   import dlangui.graphics.fonts : Font, FontFamily, FontManager, FontRef, Glyph;
   import dlangui.graphics.resources : drawableCache, DrawableCache,
@@ -568,4 +750,24 @@ unittest {
   assert(applyBtn !is null);
   applyBtn.click(applyBtn);
   assert(appliedLat == 20 && appliedDbl && appliedSb);
+
+  // v2.2 Phase 5: FlHistoryTreeDialog renders branches & dispatches onSwitchNode
+  model.rootHistoryNodeId = 1;
+  model.currentHistoryNodeId = 3;
+  model.historyNodes = [
+    HistoryTreeNodeState(1, 0, "Root State", 1000, [2, 3]),
+    HistoryTreeNodeState(2, 1, "Set BPM 130", 2500, null),
+    HistoryTreeNodeState(3, 1, "Set BPM 145", 4000, null),
+  ];
+  ulong switchedNodeId = 0;
+  auto histDlg = new FlHistoryTreeDialog(null, &model);
+  scope (exit)
+    destroyWidgetTree(histDlg);
+  histDlg.onSwitchNode = (ulong nid) { switchedNodeId = nid; };
+  histDlg.measure(480, 360);
+  histDlg.layout(Rect(0, 0, 480, 360));
+  auto node2Btn = histDlg.childById!FlCompactButton("hist_node_2");
+  assert(node2Btn !is null, "Expected FlHistoryTreeDialog to create button for node 2");
+  node2Btn.click(node2Btn);
+  assert(switchedNodeId == 2, "Expected clicking node 2 to invoke onSwitchNode(2)");
 }

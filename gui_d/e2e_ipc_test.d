@@ -542,6 +542,47 @@ unittest {
       }, 4000), "Expected Kumi Macro 1 sweep and 3-Band Split routing mode to sync over live IPC");
   }
 
+  // 8d. v2.2 Phase 5: Verify Undo Tree listing & node switching over live IPC
+  {
+    client.sendRequest(makeSetBpmRequest(132.0f));
+    assert(waitUntil(() => model.bpm > 131.5 && model.bpm < 132.5, 3000));
+    // Interleave track mute so Set BPM transactions do not coalesce
+    client.sendRequest(makeTrackMuteRequest(1, true));
+    assert(waitUntil(() {
+        foreach (const ref t; model.tracks)
+          if (t.index == 1 && t.muted)
+            return true;
+        return false;
+      }, 3000));
+    client.sendRequest(makeSetBpmRequest(146.0f));
+    assert(waitUntil(() => model.bpm > 145.5 && model.bpm < 146.5, 3000));
+    client.sendRequest(makeUndoRedoRequest(false));
+    assert(waitUntil(() => model.bpm > 131.5 && model.bpm < 132.5, 3000));
+    // Create a second branch
+    client.sendRequest(makeSetBpmRequest(152.0f));
+    assert(waitUntil(() => model.bpm > 151.5 && model.bpm < 152.5, 3000));
+
+    import std.format : format;
+
+    client.sendRequest(makeListHistoryRequest());
+    assert(waitUntil(() => model.historyNodes.length >= 3 && model
+        .currentHistoryNodeId != 0, 4000), format("Expected ACTION_LIST_HISTORY to populate TransportModel.historyNodes (got len=%d cur=%d)",
+        model.historyNodes.length, model.currentHistoryNodeId));
+
+    // Pick a different non-root node in the history tree and switch to it
+    ulong targetNodeId = 0;
+    foreach (const ref hn; model.historyNodes) {
+      if (hn.nodeId != 0 && hn.nodeId != model.currentHistoryNodeId) {
+        targetNodeId = hn.nodeId;
+        break;
+      }
+    }
+    assert(targetNodeId != 0, "Expected at least one alternate history node");
+    client.sendRequest(makeSwitchHistoryNodeRequest(targetNodeId));
+    assert(waitUntil(() => model.currentHistoryNodeId == targetNodeId, 4000),
+        "Expected ACTION_SWITCH_HISTORY_NODE to update currentHistoryNodeId");
+  }
+
   // 9. Verify EngineProcessClient.onError surfaces process spawn failure
   string capturedErr;
   auto errClient = new EngineProcessClient((Notification n) {}, (string err) {

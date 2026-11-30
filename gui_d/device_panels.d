@@ -59,6 +59,7 @@ enum BuiltinDeviceKind {
   NEBULA,
   RESONA,
   HARMONIA,
+  KUMI,
 }
 
 /// Maps a plugin URI/name to its custom builtin device UI variant (`GENERIC` if none).
@@ -144,6 +145,8 @@ BuiltinDeviceKind resolveBuiltinDeviceKind(const(PluginSlotState)* plug) pure no
     return BuiltinDeviceKind.RESONA;
   if (u == "builtin://harmonia")
     return BuiltinDeviceKind.HARMONIA;
+  if (u == "builtin://kumi")
+    return BuiltinDeviceKind.KUMI;
   return BuiltinDeviceKind.GENERIC;
 }
 
@@ -233,6 +236,8 @@ DevicePreferredSize preferredDeviceBodySize(BuiltinDeviceKind kind) pure nothrow
     return DevicePreferredSize(560, 310);
   case BuiltinDeviceKind.HARMONIA:
     return DevicePreferredSize(580, 330);
+  case BuiltinDeviceKind.KUMI:
+    return DevicePreferredSize(640, 360);
   case BuiltinDeviceKind.GENERIC:
     return DevicePreferredSize(420, 240);
   }
@@ -278,6 +283,14 @@ struct BuiltinDeviceUiState {
   int chronoCurveTab = 0; // 0=Time curve, 1=Vol curve
   int chronoDragPoint = -1; // 0..8 dragged ChronoCut breakpoint index
   int chronoSyncedTimeSlot = -1;
+  bool[3] kumiChainSolo = [false, false, false];
+  bool[3] kumiChainMute = [false, false, false];
+  float[3] kumiChainGain = [0.75f, 0.75f, 0.75f];
+  float[3] kumiChainPan = [0.5f, 0.5f, 0.5f];
+  float[3] kumiChainDryWet = [1.0f, 1.0f, 1.0f];
+  int[3] kumiChainLatencySamples = [0, 0, 0];
+  int[8] kumiMacroAssignCount = [2, 1, 1, 0, 0, 0, 0, 0];
+  int kumiSelectedChain = 0;
   int chronoSyncedVolSlot = -1;
   float[9] chronoTimePts = [
     0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f
@@ -3094,6 +3107,89 @@ DeviceLayout buildBuiltinDeviceLayout(Rect bodyRc, const(PluginSlotState)* plug,
       ], pal);
       break;
     }
+  case BuiltinDeviceKind.KUMI: {
+      // Top header bar: 8 Macro Knobs (M1..M8, params 0..7)
+      const int macroH = dp(76);
+      const int routeH = dp(24);
+      const int ctrlH = dp(64);
+      Rect macroRc = Rect(inner.left, inner.top, inner.right, inner.top + macroH);
+      uint[8] mIds = [0u, 1u, 2u, 3u, 4u, 5u, 6u, 7u];
+      string[8] mLbls = ["M1", "M2", "M3", "M4", "M5", "M6", "M7", "M8"];
+      float[8] mDefs = [0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f];
+      string[8] mVals;
+      uint[8] mCols = [
+        pal.accentOrange, pal.accentCyan, pal.accentGreen, pal.accentPurple,
+        pal.accentOrange, pal.accentCyan, pal.accentGreen, pal.accentPurple
+      ];
+      foreach (mi; 0 .. 8) {
+        const float mv = readPlugParam(plug, cast(uint)mi, 0.0f);
+        mVals[mi] = formatPercent(mv);
+      }
+      appendKnobRow(dl.knobs, macroRc, plug, mIds, mLbls, mDefs, mVals, mCols, pal);
+
+      // Middle bar: Routing Mode tabs (Parallel / Serial / 3-Band Split) + Enable toggle
+      Rect routeBar = Rect(inner.left, macroRc.bottom + dp(4), inner.right,
+          macroRc.bottom + dp(4) + routeH);
+      const int routeIdx = cast(int)(readPlugParam(plug, 8u, 0.0f) * 2.0f + 0.5f);
+      static immutable string[3] ROUTE_LBLS = [
+        "Parallel", "Serial", "3-Band Split"
+      ];
+      static immutable float[3] ROUTE_VALS = [0.0f, 0.5f, 1.0f];
+      const int tabW = dp(92);
+      foreach (ri; 0 .. 3) {
+        Rect tRc = Rect(routeBar.left + ri * (tabW + dp(4)), routeBar.top,
+            routeBar.left + ri * (tabW + dp(4)) + tabW, routeBar.bottom);
+        dl.pills ~= DevicePillSpec(tRc, ROUTE_LBLS[ri], routeIdx == ri, ri == 2 ?
+            pal.accentCyan : pal.accentOrange, 0, 8u, ROUTE_VALS[ri], ri, true);
+      }
+      const bool kumiEn = readPlugParam(plug, 13u, 1.0f) >= 0.5f;
+      dl.pills ~= DevicePillSpec(Rect(routeBar.right - dp(68), routeBar.top,
+          routeBar.right, routeBar.bottom), kumiEn ? "ON" : "BYPASS", kumiEn,
+          pal.accentGreen, 1, 13u, 1.0f, 0, true);
+
+      // Crossover & Master controls row (Low-Mid Freq, Mid-High Freq, Dry/Wet, Output Gain)
+      dl.footerRc = Rect(inner.left, routeBar.bottom + dp(4), inner.right,
+          routeBar.bottom + dp(4) + ctrlH);
+      const float lmNorm = readPlugParam(plug, 9u, 0.5f);
+      const float mhNorm = readPlugParam(plug, 10u, 0.5f);
+      const float dwNorm = readPlugParam(plug, 11u, 1.0f);
+      const float ogNorm = readPlugParam(plug, 12u, 0.5f);
+      const float lmHz = 20.0f * powf(100.0f, lmNorm);
+      const float mhHz = 500.0f * powf(32.0f, mhNorm);
+      const float ogDb = (ogNorm - 0.5f) * 48.0f;
+      appendKnobRow(dl.knobs, dl.footerRc, plug, [9u, 10u, 11u, 12u],
+          ["Low-Mid", "Mid-High", "Dry/Wet", "Out Gain"], [
+            0.5f, 0.5f, 1.0f, 0.5f
+      ], [
+            formatFreq(lmHz), formatFreq(mhHz), formatPercent(dwNorm),
+            format("%+.1fdB", ogDb)
+      ], [
+            routeIdx == 2 ? pal.accentCyan : pal.fgMuted,
+            routeIdx == 2 ? pal.accentCyan : pal.fgMuted, pal.accentOrange,
+            pal.accentGreen
+      ], pal);
+
+      // Bottom Rack Area: 3 per-chain strips (Solo, Mute, Gain, Pan, Dry/Wet, nested summary, PDC)
+      dl.canvasRc = Rect(inner.left, dl.footerRc.bottom + dp(5), inner.right, inner
+          .bottom);
+      const int chainGap = dp(6);
+      const int chainW = (dl.canvasRc.width - chainGap * 2) / 3;
+      const int stripTop = dl.canvasRc.top + dp(18);
+      foreach (ci; 0 .. 3) {
+        const int cx0 = dl.canvasRc.left + ci * (chainW + chainGap);
+        Rect cRc = Rect(cx0, stripTop, cx0 + chainW, dl.canvasRc.bottom - dp(4));
+        // Solo ('S') and Mute ('M') pills at top-right of each chain strip
+        Rect soloRc = Rect(cRc.right - dp(46), cRc.top + dp(4), cRc.right - dp(26),
+            cRc.top + dp(20));
+        Rect muteRc = Rect(cRc.right - dp(24), cRc.top + dp(4), cRc.right - dp(4),
+            cRc.top + dp(20));
+        dl.pills ~= DevicePillSpec(soloRc, "S", ui.kumiChainSolo[ci],
+            pal.accentAmber, 8, 0u, 0.0f, ci, true);
+        dl.pills ~= DevicePillSpec(muteRc, "M", ui.kumiChainMute[ci],
+            pal.accentRed, 9, 0u, 0.0f, ci, true);
+      }
+      break;
+    }
   default:
     break;
   }
@@ -5448,6 +5544,101 @@ void drawBuiltinDevicePanel(DrawBuf buf, Rect bodyRc,
           pal.accentCyan);
       break;
     }
+  case BuiltinDeviceKind.KUMI: {
+      // Draw Macro active assignment badges above each of the 8 Macro knobs
+      foreach (mi; 0 .. 8) {
+        if (mi < dl.knobs.length) {
+          const kn = dl.knobs[mi];
+          const int assigns = ui.kumiMacroAssignCount[mi];
+          if (assigns > 0) {
+            Rect badgeRc = Rect(kn.cellRc.right - dp(18), kn.cellRc.top + dp(2),
+                kn.cellRc.right - dp(2), kn.cellRc.top + dp(13));
+            drawThemeCard(buf, badgeRc, pal.accentCyan, COLOR_TRANSPARENT, pal, 1.5f,
+                false);
+            drawCenteredText(buf, valFnt, badgeRc, toUTF32(format("%d", assigns)),
+                pal.bgWindow);
+          }
+        }
+      }
+
+      // Per-chain rack strips canvas
+      Rect c = dl.canvasRc;
+      drawThemeCard(buf, c, 0x000D1117, pal.borderSubtle, pal, 2.0f, true);
+      const int routeIdx = cast(int)(readPlugParam(plug, 8u, 0.0f) * 2.0f + 0.5f);
+      int totalPdc = 0;
+      if (routeIdx == 1) {
+        foreach (ci; 0 .. 3)
+          totalPdc += ui.kumiChainLatencySamples[ci];
+      } else {
+        foreach (ci; 0 .. 3) {
+          if (ui.kumiChainLatencySamples[ci] > totalPdc)
+            totalPdc = ui.kumiChainLatencySamples[ci];
+        }
+      }
+      const string modeTag = (routeIdx == 0) ? "PARALLEL" : (routeIdx == 1 ?
+          "SERIAL" : "3-BAND LR4 SPLIT");
+      drawVCenteredText(buf, valFnt, c.left + dp(6), Rect(c.left + dp(4),
+          c.top + dp(2), c.right - dp(4), c.top + dp(16)),
+          toUTF32(format("KUMI MODULAR RACK · %s · PDC %d smp",
+            modeTag, totalPdc)), pal.accentCyan);
+
+      const int chainGap = dp(6);
+      const int chainW = (c.width - chainGap * 2) / 3;
+      const int stripTop = c.top + dp(18);
+      static immutable string[3] PAR_NAMES = ["Chain 1", "Chain 2", "Chain 3"];
+      static immutable string[3] MB_NAMES = [
+        "Low Band", "Mid Band", "High Band"
+      ];
+      static immutable string[3] NESTED_SUMM = [
+        "EQ Eight → Flare", "Chorus → Delay", "AetherVerb"
+      ];
+      bool anySolo = ui.kumiChainSolo[0] || ui.kumiChainSolo[1] || ui
+        .kumiChainSolo[2];
+      foreach (ci; 0 .. 3) {
+        const int cx0 = c.left + ci * (chainW + chainGap);
+        Rect sRc = Rect(cx0, stripTop, cx0 + chainW, c.bottom - dp(4));
+        const bool muted = ui.kumiChainMute[ci] || (anySolo && !ui.kumiChainSolo[ci]);
+        drawThemeCard(buf, sRc, muted ? pal.bgWindow : pal.bgPanelAlt,
+            ui.kumiChainSolo[ci] ? pal.accentAmber : pal.borderSubtle, pal, 2.0f, false);
+        const string chTitle = (routeIdx == 2) ? MB_NAMES[ci] : PAR_NAMES[ci];
+        drawVCenteredText(buf, uiFnt, sRc.left + dp(6), Rect(sRc.left,
+            sRc.top + dp(3), sRc.right - dp(48), sRc.top + dp(21)),
+            toUTF32(chTitle), muted ? pal.fgMuted : pal.accentOrange);
+
+        // Nested plugin chain summary
+        Rect nestRc = Rect(sRc.left + dp(6), sRc.top + dp(24), sRc.right - dp(6), sRc
+            .top + dp(42));
+        drawThemeCard(buf, nestRc, pal.bgLcd, pal.borderSubtle, pal, 1.5f, true);
+        drawVCenteredText(buf, valFnt, nestRc.left + dp(4), nestRc,
+            toUTF32(truncateLabel(NESTED_SUMM[ci], 22)), muted ? pal.fgMuted : pal
+              .fgText);
+
+        // Gain / Pan / Dry-Wet / PDC readout
+        const int barY = sRc.top + dp(48);
+        const int barW = sRc.width - dp(12);
+        if (barW > dp(20) && barY + dp(28) <= sRc.bottom) {
+          // Gain bar
+          Rect gBar = Rect(sRc.left + dp(6), barY, sRc.right - dp(6), barY + dp(5));
+          buf.fillRect(gBar, pal.bgWindow);
+          buf.fillRect(Rect(gBar.left, gBar.top,
+              gBar.left + cast(int)(clamp01(ui.kumiChainGain[ci]) * gBar.width), gBar
+              .bottom), muted ? pal.fgMuted : pal.accentGreen);
+          const int panPct = cast(int)((ui.kumiChainPan[ci] - 0.5f) * 200.0f);
+          const string panStr = (panPct == 0) ? "C" : (panPct < 0 ? format("L%d",
+              -panPct) : format("R%d", panPct));
+          drawVCenteredText(buf, valFnt, sRc.left + dp(6), Rect(sRc.left + dp(6),
+              barY + dp(8), sRc.right - dp(6), barY + dp(22)),
+              toUTF32(format("G:%d%%  P:%s  W:%d%%",
+                cast(int)(ui.kumiChainGain[ci] * 100.0f),
+                panStr, cast(int)(ui.kumiChainDryWet[ci] * 100.0f))), pal.fgMuted);
+          drawVCenteredText(buf, valFnt, sRc.left + dp(6),
+              Rect(sRc.left + dp(6), barY + dp(22), sRc.right - dp(6), sRc.bottom - dp(
+                2)), toUTF32(format("PDC: %d smp",
+                ui.kumiChainLatencySamples[ci])), pal.accentCyan);
+        }
+      }
+      break;
+    }
   default:
     break;
   }
@@ -5631,6 +5822,20 @@ bool handleBuiltinDeviceMouse(MouseEvent event, Rect bodyRc,
         ui.eqSelectedBand = cast(int)deBand;
         if (onHint !is null)
           onHint("EQ Eight — Loaded Dynamic De-Esser Preset (6.5 kHz)");
+      } else if (pl.actionKind == 8 && dl.kind == BuiltinDeviceKind.KUMI) {
+        const int ci = pl.uiTabVal;
+        if (ci >= 0 && ci < 3) {
+          ui.kumiChainSolo[ci] = !ui.kumiChainSolo[ci];
+          if (onHint !is null)
+            onHint(format("Kumi Chain %d Solo: %s", ci + 1, ui.kumiChainSolo[ci] ? "ON" : "OFF"));
+        }
+      } else if (pl.actionKind == 9 && dl.kind == BuiltinDeviceKind.KUMI) {
+        const int ci = pl.uiTabVal;
+        if (ci >= 0 && ci < 3) {
+          ui.kumiChainMute[ci] = !ui.kumiChainMute[ci];
+          if (onHint !is null)
+            onHint(format("Kumi Chain %d Mute: %s", ci + 1, ui.kumiChainMute[ci] ? "ON" : "OFF"));
+        }
       }
       return true;
     }
@@ -6993,5 +7198,85 @@ unittest {
     }
     assert(resynthCalled, "Expected Harmonia Resynthesize button to invoke onLoadSample hook");
     drawBuiltinDevicePanel(hmBuf, hmRc, &model, &hmSlot, hmUi, FontRef.init);
+  }
+
+  // 22. v2.2 Phase 4: Kumi Modular Rack custom panel (8 Macros, Parallel/Serial/3-Band routing, crossovers, chain solo/mute/gain/pan/PDC)
+  {
+    PluginSlotState kmSlot;
+    kmSlot.uri = "builtin://kumi";
+    kmSlot.name = "Kumi";
+    assert(hasCustomBuiltinDeviceUi(&kmSlot), "Expected custom Kumi device UI");
+    assert(resolveBuiltinDeviceKind(&kmSlot) == BuiltinDeviceKind.KUMI);
+    BuiltinDeviceUiState kmUi;
+    Rect kmRc = Rect(0, 32, 640, 392);
+    auto kmBuf = new ColorDrawBuf(640, 400);
+    drawBuiltinDevicePanel(kmBuf, kmRc, &model, &kmSlot, kmUi, FontRef.init);
+    const dlKm = buildBuiltinDeviceLayout(kmRc, &kmSlot, kmUi, model.palette());
+    assert(dlKm.knobs.length >= 12, "Expected 8 Macro knobs + Low-Mid/Mid-High crossover + Dry/Wet + Output Gain knobs");
+    assert(dlKm.pills.length >= 10, "Expected Parallel/Serial/3-Band Split routing tabs, Enable, and per-chain Solo/Mute pills");
+
+    // Sweep Macro 1 knob (param 0) via vertical mouse drag
+    int kmPid = -1;
+    float kmVal = -1.0f;
+    const auto m1 = dlKm.knobs[0];
+    assert(m1.paramId == 0u, "Expected first Kumi knob to be Macro 1 (param 0)");
+    handleBuiltinDeviceMouse(new MouseEvent(MouseAction.ButtonDown,
+        MouseButton.Left, MouseFlag.LButton, cast(short)m1.cx, cast(short)m1.cy), kmRc,
+        &model, &kmSlot, kmUi, 1, (int t, int p, uint pid, float v) {
+      kmPid = cast(int)pid;
+      kmVal = v;
+    }, null, null, null, null);
+    handleBuiltinDeviceMouse(new MouseEvent(MouseAction.Move, MouseButton.None,
+        MouseFlag.LButton, cast(short)m1.cx, cast(short)(m1.cy - 40)), kmRc,
+        &model, &kmSlot, kmUi, 1, (int t, int p, uint pid, float v) {
+      kmPid = cast(int)pid;
+      kmVal = v;
+    }, null, null, null, null);
+    handleBuiltinDeviceMouse(new MouseEvent(MouseAction.ButtonUp,
+        MouseButton.Left, 0, cast(short)m1.cx, cast(short)(m1.cy - 40)), kmRc,
+        &model, &kmSlot, kmUi, 1, null, null, null, null, null);
+    assert(kmPid == 0 && kmVal > 0.25f,
+        "Expected dragging Kumi Macro 1 knob to emit param 0 > 0.25");
+
+    // Click '3-Band Split' routing mode tab (param 8 = 1.0)
+    kmPid = -1;
+    kmVal = -1.0f;
+    foreach (const ref pl; dlKm.pills) {
+      if (pl.label == "3-Band Split") {
+        handleBuiltinDeviceMouse(new MouseEvent(MouseAction.ButtonDown,
+            MouseButton.Left,
+            MouseFlag.LButton, cast(short)pl.rc.middlex, cast(short)pl.rc.middley),
+            kmRc, &model, &kmSlot, kmUi, 1, (int t, int p, uint pid, float v) {
+          kmPid = cast(int)pid;
+          kmVal = v;
+        }, null, null, null, null);
+        break;
+      }
+    }
+    assert(kmPid == 8 && kmVal > 0.95f, "Expected clicking 3-Band Split tab to emit P_ROUTING_MODE (param 8) = 1.0");
+
+    // Toggle Chain 1 Solo ('S') and Chain 2 Mute ('M')
+    bool clickedSolo = false;
+    bool clickedMute = false;
+    foreach (const ref pl; dlKm.pills) {
+      if (!clickedSolo && pl.label == "S" && pl.uiTabVal == 0) {
+        handleBuiltinDeviceMouse(new MouseEvent(MouseAction.ButtonDown,
+            MouseButton.Left,
+            MouseFlag.LButton, cast(short)pl.rc.middlex, cast(short)pl.rc.middley),
+            kmRc, &model, &kmSlot, kmUi, 1, null, null, null, null, null);
+        clickedSolo = true;
+      } else if (!clickedMute && pl.label == "M" && pl.uiTabVal == 1) {
+        handleBuiltinDeviceMouse(new MouseEvent(MouseAction.ButtonDown,
+            MouseButton.Left,
+            MouseFlag.LButton, cast(short)pl.rc.middlex, cast(short)pl.rc.middley),
+            kmRc, &model, &kmSlot, kmUi, 1, null, null, null, null, null);
+        clickedMute = true;
+      }
+    }
+    assert(clickedSolo && kmUi.kumiChainSolo[0],
+        "Expected clicking Chain 1 Solo pill to toggle kumiChainSolo[0]");
+    assert(clickedMute && kmUi.kumiChainMute[1],
+        "Expected clicking Chain 2 Mute pill to toggle kumiChainMute[1]");
+    drawBuiltinDevicePanel(kmBuf, kmRc, &model, &kmSlot, kmUi, FontRef.init);
   }
 }

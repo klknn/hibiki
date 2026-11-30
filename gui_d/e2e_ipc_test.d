@@ -504,6 +504,44 @@ unittest {
         model.channels[0].midiEffects[0].path == "midi://arp", 4000), "Expected MidiFxCmd ACTION_REMOVE to shrink Channel 0 MIDI FX chain to 1");
   }
 
+  // 8c. v2.2 Phase 4: Verify loading Kumi Modular Rack and sweeping Macro 1 & Routing Mode over live IPC
+  {
+    const int kumiTrack = 1;
+    client.sendRequest(makePluginLoadRequest(kumiTrack, "builtin://kumi", 0));
+    int kumiSlotIdx = -1;
+    assert(waitUntil(() {
+        foreach (const ref t; model.tracks) {
+          if (t.index != kumiTrack)
+            continue;
+          foreach (const ref p; t.plugins) {
+            if (p.uri == "builtin://kumi") {
+              kumiSlotIdx = p.pluginIndex;
+              return true;
+            }
+          }
+        }
+        return false;
+      }, 4000), "Expected builtin://kumi to load onto Insert Track 1");
+
+    // Sweep Macro 1 (param 0 -> 0.85) and switch Routing Mode (param 8 -> 1.0 = 3-Band Split)
+    client.sendRequest(makePluginSetParamRequest(kumiTrack, kumiSlotIdx, 0, 0.85f));
+    client.sendRequest(makePluginSetParamRequest(kumiTrack, kumiSlotIdx, 8, 1.0f));
+    assert(waitUntil(() {
+        auto kp = model.findPlugin(kumiTrack, kumiSlotIdx);
+        if (kp is null)
+          return false;
+        bool macroOk = false;
+        bool routeOk = false;
+        foreach (const ref pm; kp.params) {
+          if (pm.id == 0 && pm.currentValue > 0.84f && pm.currentValue < 0.86f)
+            macroOk = true;
+          if (pm.id == 8 && pm.currentValue > 0.99f)
+            routeOk = true;
+        }
+        return macroOk && routeOk;
+      }, 4000), "Expected Kumi Macro 1 sweep and 3-Band Split routing mode to sync over live IPC");
+  }
+
   // 9. Verify EngineProcessClient.onError surfaces process spawn failure
   string capturedErr;
   auto errClient = new EngineProcessClient((Notification n) {}, (string err) {

@@ -493,9 +493,25 @@ void drawTimelineCanvas(DrawBuf buf, Rect rc, const(TransportModel)* model,
       drawCenteredText(buf, smallFnt, frzBadge, "FRZ"d, pal.accentCyan);
     }
 
-    drawVCenteredText(buf, uiFnt, hdrRc.left + dp(10), hdrRc,
-        toUTF32(truncateLabel(title, frozen ? 9 : 12)), (muted || frozen) ? pal
-          .fgDim : pal.fgText);
+    drawVCenteredText(buf, uiFnt, hdrRc.left + dp(10), Rect(hdrRc.left,
+        hdrRc.top + dp(2), hdrRc.right, hdrRc.top + dp(28)),
+        toUTF32(truncateLabel(title,
+          frozen ? 9 : 12)), (muted || frozen) ? pal.fgDim : pal.fgText);
+
+    // Compact FRZ (Freeze/Unfreeze) & BNC (Bounce in Place) header buttons
+    if (hdrRc.height >= dp(36)) {
+      FontRef tinyBtnFnt = getDawFont(8, fnt, FontWeight.Bold);
+      Rect frzBtnRc = Rect(hdrRc.left + dp(10), hdrRc.bottom - dp(17),
+          hdrRc.left + dp(40), hdrRc.bottom - dp(4));
+      Rect bncBtnRc = Rect(hdrRc.left + dp(44), hdrRc.bottom - dp(17),
+          hdrRc.left + dp(74), hdrRc.bottom - dp(4));
+      drawThemeCard(buf, frzBtnRc, frozen ? pal.accentCyan : pal.bgControl,
+          COLOR_TRANSPARENT, pal, 1.5f, false);
+      drawCenteredText(buf, tinyBtnFnt, frzBtnRc, "FRZ"d, frozen ? pal.bgLcd : pal
+          .fgMuted);
+      drawThemeCard(buf, bncBtnRc, pal.bgControl, COLOR_TRANSPARENT, pal, 1.5f, false);
+      drawCenteredText(buf, tinyBtnFnt, bncBtnRc, "BNC"d, pal.fgMuted);
+    }
 
     // Subtle low-contrast lane seam (zero gap between lanes)
     buf.fillRect(Rect(arrRc.left, y1 - bw, arrRc.right, y1),
@@ -927,6 +943,8 @@ class TimelineCanvasWidget : Widget {
   void delegate(int trackIdx, int clipIdx, int patternIdx, PlaylistClipKind kind) onDoubleClickClip;
   void delegate(int trackIdx, bool muted) onTrackMuteToggle;
   void delegate(int trackIdx, bool soloed) onTrackSoloToggle;
+  void delegate(int trackIdx, bool freeze) onTrackFreezeToggle;
+  void delegate(int trackIdx) onTrackBounceInPlace;
   void delegate(int trackIdx, int clipIdx, const(AutomationPoint)[] pts) onAutomationPointsChanged;
   void delegate(int trackIdx, int clipIdx, int warpMode, double originalBpm,
       float pitchSemitones, const(WarpMarkerState)[] markers) onSetClipWarp;
@@ -1227,11 +1245,16 @@ class TimelineCanvasWidget : Widget {
         const int tIdx = cast(int)laneTracks[laneIdx];
         auto trk = &model_.tracks[tIdx];
 
-        // Track header mute/solo LED
+        // Track header mute/solo LED, FRZ & BNC buttons
         if (event.x < arrRc.left) {
-          Rect mLed = Rect(arrRc.left - dp(22),
-              lanesTop + laneIdx * m.laneH + dp(6), arrRc.left - dp(6),
-              lanesTop + laneIdx * m.laneH + dp(22));
+          const int y0 = lanesTop + laneIdx * m.laneH;
+          const int y1 = y0 + m.laneH;
+          Rect mLed = Rect(arrRc.left - dp(22), y0 + dp(6), arrRc.left - dp(6), y0 + dp(
+              22));
+          Rect frzBtnRc = Rect(m.tracksLeft + dp(10), y1 - dp(17), m.tracksLeft + dp(
+              40), y1 - dp(4));
+          Rect bncBtnRc = Rect(m.tracksLeft + dp(44), y1 - dp(17), m.tracksLeft + dp(
+              74), y1 - dp(4));
           if (mLed.isPointInside(event.x, event.y)) {
             if (event.button == MouseButton.Right) {
               const bool nextSolo = !trk.soloed;
@@ -1246,6 +1269,15 @@ class TimelineCanvasWidget : Widget {
               if (onTrackMuteToggle !is null)
                 onTrackMuteToggle(trk.index, nextMute);
             }
+          } else if (frzBtnRc.isPointInside(event.x, event.y)) {
+            const bool nextFrz = !trk.isFrozen;
+            if (!model_.engineConnected)
+              trk.isFrozen = nextFrz;
+            if (onTrackFreezeToggle !is null)
+              onTrackFreezeToggle(trk.index, nextFrz);
+          } else if (bncBtnRc.isPointInside(event.x, event.y)) {
+            if (onTrackBounceInPlace !is null)
+              onTrackBounceInPlace(trk.index);
           } else {
             model_.selectedTrack = trk.index;
           }
@@ -2332,5 +2364,24 @@ unittest {
         MouseFlag.RButton, cast(short)(bp0X + 2), cast(short)bp0Y));
     assert(tModel.tempoEvents[0].isRamp,
         "Expected right-clicking tempo breakpoint to toggle ramp/step");
+
+    // Track header FRZ & BNC buttons
+    int frozenTrack = -1;
+    bool frozenFlag = false;
+    int bouncedTrack = -1;
+    tlW.onTrackFreezeToggle = (int trkIdx, bool frz) {
+      frozenTrack = trkIdx;
+      frozenFlag = frz;
+    };
+    tlW.onTrackBounceInPlace = (int trkIdx) { bouncedTrack = trkIdx; };
+    const int hdrY = m1.lanesTop + m1.laneH - dp(10);
+    const short frzX = cast(short)(m1.tracksLeft + dp(25));
+    const short bncX = cast(short)(m1.tracksLeft + dp(58));
+    tlW.onMouseEvent(new MouseEvent(MouseAction.ButtonDown, MouseButton.Left,
+        MouseFlag.LButton, frzX, cast(short)hdrY));
+    assert(frozenTrack == 1 && frozenFlag, "Expected clicking FRZ track header button to dispatch onTrackFreezeToggle");
+    tlW.onMouseEvent(new MouseEvent(MouseAction.ButtonDown, MouseButton.Left,
+        MouseFlag.LButton, bncX, cast(short)hdrY));
+    assert(bouncedTrack == 1, "Expected clicking BNC track header button to dispatch onTrackBounceInPlace");
   }
 }

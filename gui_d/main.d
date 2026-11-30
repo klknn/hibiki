@@ -20,7 +20,8 @@ import gui_d.browser_panel : BrowserPanel, DEFAULT_BROWSER_ENTRIES,
 import gui_d.channel_rack : ChannelRackWidget;
 import gui_d.ipc_client;
 import gui_d.mixer_view : MixerCanvasWidget;
-import gui_d.modals : FlHistoryTreeDialog, FlSettingsDialog, FlTextPromptDialog;
+import gui_d.modals : FlExportStemsDialog, FlHistoryTreeDialog,
+  FlSettingsDialog, FlTextPromptDialog;
 import gui_d.piano_roll : PianoRollCanvasWidget;
 import gui_d.plugin_window : PluginWrapperWidget, preferredPluginWrapperSize,
   resolveActiveWrapperPlugin, WrapperTargetKind;
@@ -1081,6 +1082,18 @@ extern (C) int UIAppMain(string[] args) {
     };
     dlg.show();
   };
+  toolbar.onOpenExportStems = () {
+    auto dlg = new FlExportStemsDialog(window, &model,
+        model.currentProjectDir.length > 0 ?
+        (model.currentProjectDir ~ "/stems") : "build/stems");
+    dlg.onExportStems = (string outDir, bool float32, float tailSec) {
+      client.sendRequest(makeExportStemsRequest(outDir, float32, tailSec));
+      model.hintText = format("Exporting %s stems to %s...", float32 ?
+          "32-bit float" : "16-bit PCM", outDir);
+      refreshUi();
+    };
+    dlg.show();
+  };
   toolbar.onPatternStep = (int delta) {
     if (model.patterns.length == 0)
       return;
@@ -1663,6 +1676,21 @@ extern (C) int UIAppMain(string[] args) {
   playlistCanvas.onTrackSoloToggle = (int trackIdx, bool soloed) {
     client.sendRequest(makeTrackSoloRequest(trackIdx, soloed));
     refreshUi();
+  };
+  playlistCanvas.onTrackFreezeToggle = (int trackIdx, bool freeze) {
+    if (freeze) {
+      client.sendRequest(makeFreezeTrackRequest(trackIdx, 1.0f));
+      model.hintText = format("Freezing Track %d...", trackIdx);
+    } else {
+      client.sendRequest(makeUnfreezeTrackRequest(trackIdx));
+      model.hintText = format("Unfreezing Track %d...", trackIdx);
+    }
+    refreshUi(true);
+  };
+  playlistCanvas.onTrackBounceInPlace = (int trackIdx) {
+    client.sendRequest(makeBounceTrackInPlaceRequest(trackIdx, 1.0f));
+    model.hintText = format("Bouncing Track %d in place...", trackIdx);
+    refreshUi(true);
   };
   playlistCanvas.onTempoMapChanged = (const(TempoEventState)[] te, const(TimeSigEventState)[] tse) {
     client.sendRequest(makeSetTempoMapRequest(te, tse));

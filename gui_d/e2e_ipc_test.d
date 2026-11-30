@@ -595,6 +595,47 @@ unittest {
         "Expected ACTION_SET_TEMPO_MAP to sync tempoEvents and timeSigEvents via StateSync");
   }
 
+  // 8f. v2.2 Phase 5: Verify Track Freeze / Unfreeze toggle & Batch Stem Export over live IPC
+  {
+    const string frzCacheDir = buildPath(tempDir(), "hibiki_e2e_freeze_cache");
+    mkdirRecurse(frzCacheDir);
+    scope (exit) {
+      if (exists(frzCacheDir))
+        rmdirRecurse(frzCacheDir);
+    }
+    const int frzTrk = 1;
+    client.sendRequest(makeFreezeTrackRequest(frzTrk, 0.1f, frzCacheDir));
+    assert(waitUntil(() {
+        foreach (const ref t; model.tracks)
+          if (t.index == frzTrk && t.isFrozen)
+            return true;
+        return false;
+      }, 6000), "Expected ACTION_FREEZE_TRACK to set track 1 isFrozen=true via StateSync");
+
+    client.sendRequest(makeUnfreezeTrackRequest(frzTrk));
+    assert(waitUntil(() {
+        foreach (const ref t; model.tracks)
+          if (t.index == frzTrk && !t.isFrozen)
+            return true;
+        return false;
+      }, 4000), "Expected ACTION_UNFREEZE_TRACK to set track 1 isFrozen=false via StateSync");
+
+    // Batch Stem Export
+    const string stemsDir = buildPath(tempDir(), "hibiki_e2e_stems_out");
+    if (exists(stemsDir))
+      rmdirRecurse(stemsDir);
+    mkdirRecurse(stemsDir);
+    scope (exit) {
+      if (exists(stemsDir))
+        rmdirRecurse(stemsDir);
+    }
+    model.lastBouncePath = "";
+    client.sendRequest(makeExportStemsRequest(stemsDir, true, 0.1f));
+    assert(waitUntil(() => model.lastBouncePath.length > 0 &&
+        exists(model.lastBouncePath) && getSize(model.lastBouncePath) > 44, 8000),
+        "Expected ACTION_EXPORT_STEMS to export WAV stems and emit BounceFinished");
+  }
+
   // 9. Verify EngineProcessClient.onError surfaces process spawn failure
   string capturedErr;
   auto errClient = new EngineProcessClient((Notification n) {}, (string err) {

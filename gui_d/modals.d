@@ -609,6 +609,133 @@ class FlHistoryTreeDialog : Dialog {
   }
 }
 
+/// Batch Multi-Stem Export dialog dispatching `ProjectCmd::ACTION_EXPORT_STEMS`.
+class FlExportStemsDialog : Dialog {
+  private TransportModel* model_;
+  private string initialDir_;
+  private EditLine edDir_;
+  private FlCompactButton btnFloat32_;
+  private FlCompactButton btnPcm16_;
+  bool exportFloat32 = true;
+  float tailSec = 1.0f;
+
+  void delegate(string outputDir, bool float32, float tailSec) onExportStems;
+
+  this(Window parentWin, TransportModel* model, string initialDir = "build/stems") {
+    super(UIString.fromRaw("Export Stems"d), parentWin,
+        DialogFlag.Modal | DialogFlag.Popup, dp(440), dp(240));
+    model_ = model;
+    initialDir_ = initialDir.length > 0 ? initialDir : "build/stems";
+    buildContents();
+    syncFormatStyles();
+  }
+
+  void dismiss() {
+    if ((_popup !is null && _parentWindow !is null) || window !is null) {
+      close(null);
+    }
+  }
+
+  private void syncFormatStyles() {
+    const pal = model_ ? model_.palette() : getFlPalette();
+    if (btnFloat32_ !is null) {
+      btnFloat32_.updatePalette(pal);
+      btnFloat32_.customFillColor = exportFloat32 ? pal.accentCyan : pal
+        .bgControl;
+      btnFloat32_.customTextColor = exportFloat32 ? pal.bgLcd : pal.fgText;
+    }
+    if (btnPcm16_ !is null) {
+      btnPcm16_.updatePalette(pal);
+      btnPcm16_.customFillColor = !exportFloat32 ? pal.accentOrange : pal
+        .bgControl;
+      btnPcm16_.customTextColor = !exportFloat32 ? pal.bgLcd : pal.fgText;
+    }
+  }
+
+  private void buildContents() {
+    const pal = model_ ? model_.palette() : getFlPalette();
+    backgroundColor = pal.bgPanel;
+    padding = Rect(dp(12), dp(10), dp(12), dp(10));
+    minWidth = dp(420);
+    const string face = activeDawUiFontFace();
+
+    auto lbl = new TextWidget("stems_lbl", "Output Directory (Master + Active Inserts):"d);
+    lbl.textColor = pal.fgText;
+    lbl.fontSize = dp(11);
+    if (face.length > 0)
+      lbl.fontFace = face;
+    lbl.margins = Rect(0, 0, 0, dp(4));
+    addChild(lbl);
+
+    edDir_ = new EditLine("stems_dir", toUTF32(initialDir_));
+    edDir_.layoutWidth = FILL_PARENT;
+    edDir_.backgroundImageId = null;
+    edDir_.backgroundColor = pal.bgLcd;
+    edDir_.textColor = pal.accentCyan;
+    edDir_.fontSize = dp(12);
+    edDir_.padding = Rect(dp(8), dp(6), dp(8), dp(6));
+    edDir_.margins = Rect(0, 0, 0, dp(8));
+    addChild(edDir_);
+
+    auto fmtLbl = new TextWidget("stems_fmt_lbl", "WAV Bit Depth Format:"d);
+    fmtLbl.textColor = pal.fgText;
+    fmtLbl.fontSize = dp(11);
+    if (face.length > 0)
+      fmtLbl.fontFace = face;
+    fmtLbl.margins = Rect(0, 0, 0, dp(4));
+    addChild(fmtLbl);
+
+    auto fmtRow = new HorizontalLayout("stems_fmt_row");
+    fmtRow.layoutWidth = FILL_PARENT;
+    fmtRow.margins = Rect(0, 0, 0, dp(10));
+    btnFloat32_ = new FlCompactButton("stems_fmt_f32", "32-bit Float WAV"d,
+        pal, 10, 24, true, false);
+    btnFloat32_.layoutWidth = FILL_PARENT;
+    btnFloat32_.margins = Rect(0, 0, dp(4), 0);
+    btnFloat32_.click = (Widget s) {
+      exportFloat32 = true;
+      syncFormatStyles();
+      return true;
+    };
+    btnPcm16_ = new FlCompactButton("stems_fmt_pcm16", "16-bit PCM WAV"d,
+        pal, 10, 24, true, false);
+    btnPcm16_.layoutWidth = FILL_PARENT;
+    btnPcm16_.click = (Widget s) {
+      exportFloat32 = false;
+      syncFormatStyles();
+      return true;
+    };
+    fmtRow.addChild(btnFloat32_);
+    fmtRow.addChild(btnPcm16_);
+    addChild(fmtRow);
+
+    auto foot = new HorizontalLayout("stems_foot");
+    foot.layoutWidth = FILL_PARENT;
+    auto sp = new Widget();
+    sp.layoutWidth = FILL_PARENT;
+    auto btnCancel = new FlCompactButton("stems_cancel", "Cancel"d, pal, 11, 24, true,
+        false);
+    btnCancel.margins = Rect(0, 0, dp(6), 0);
+    btnCancel.click = (Widget s) { dismiss(); return true; };
+    auto btnExport = new FlCompactButton("stems_export", "Export Stems"d,
+        pal, 11, 24, true, false);
+    btnExport.customFillColor = pal.accentOrange;
+    btnExport.customTextColor = pal.bgLcd;
+    btnExport.click = (Widget s) {
+      const string dir = edDir_ ? strip(toUTF8(edDir_.text)) : initialDir_;
+      if (onExportStems !is null && dir.length > 0) {
+        onExportStems(dir, exportFloat32, tailSec);
+      }
+      dismiss();
+      return true;
+    };
+    foot.addChild(sp);
+    foot.addChild(btnCancel);
+    foot.addChild(btnExport);
+    addChild(foot);
+  }
+}
+
 unittest {
   import dlangui.graphics.fonts : Font, FontFamily, FontManager, FontRef, Glyph;
   import dlangui.graphics.resources : drawableCache, DrawableCache,
@@ -770,4 +897,26 @@ unittest {
   assert(node2Btn !is null, "Expected FlHistoryTreeDialog to create button for node 2");
   node2Btn.click(node2Btn);
   assert(switchedNodeId == 2, "Expected clicking node 2 to invoke onSwitchNode(2)");
+
+  // v2.2 Phase 5: FlExportStemsDialog format toggle & Export trigger
+  string stemDir;
+  bool stemF32 = true;
+  float stemTail = -1.0f;
+  auto stemDlg = new FlExportStemsDialog(null, &model, "build/my_stems");
+  scope (exit)
+    destroyWidgetTree(stemDlg);
+  stemDlg.onExportStems = (string dir, bool f32, float tail) {
+    stemDir = dir;
+    stemF32 = f32;
+    stemTail = tail;
+  };
+  stemDlg.measure(460, 260);
+  stemDlg.layout(Rect(0, 0, 460, 260));
+  auto pcmBtn = stemDlg.childById!FlCompactButton("stems_fmt_pcm16");
+  assert(pcmBtn !is null);
+  pcmBtn.click(pcmBtn);
+  auto expBtn = stemDlg.childById!FlCompactButton("stems_export");
+  assert(expBtn !is null);
+  expBtn.click(expBtn);
+  assert(stemDir == "build/my_stems" && !stemF32 && stemTail >= 0.0f);
 }

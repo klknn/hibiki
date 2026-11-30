@@ -35,6 +35,7 @@ struct ToolbarLayout {
   Rect undoRc;
   Rect redoRc;
   Rect histRc;
+  Rect stemsRc;
   Rect patPanel;
   Rect pPrev;
   Rect pLbl;
@@ -79,12 +80,13 @@ ToolbarLayout computeToolbarLayout(Rect rc) nothrow @safe {
   }
   x = tl.recOptsPanel.right + gap;
 
-  // 4. Snap & History strip (Magnet + Snap label, Undo, Redo, HIST — flush)
-  tl.snapPanel = Rect(x, top, x + dp(170), bot);
+  // 4. Snap & History strip (Magnet + Snap label, Undo, Redo, HIST, STEMS — flush)
+  tl.snapPanel = Rect(x, top, x + dp(214), bot);
   tl.snapRc = Rect(x, top, x + dp(76), bot);
   tl.undoRc = Rect(x + dp(76), top, x + dp(104), bot);
   tl.redoRc = Rect(x + dp(104), top, x + dp(132), bot);
   tl.histRc = Rect(x + dp(132), top, x + dp(170), bot);
+  tl.stemsRc = Rect(x + dp(170), top, x + dp(214), bot);
   x = tl.snapPanel.right + gap;
 
   // 5. Pattern Selector strip (< Pattern 1 > + — flush)
@@ -266,6 +268,8 @@ void drawToolbarCanvas(DrawBuf buf, Rect rc, const(TransportModel)* model,
       .fgText);
   drawCenteredText(buf, getDawFont(9, fnt, FontWeight.Bold), tl.histRc,
       "HIST"d, model.historyNodes.length > 0 ? pal.accentOrange : pal.fgText);
+  drawCenteredText(buf, getDawFont(9, fnt, FontWeight.Bold), tl.stemsRc, "STEMS"d,
+      pal.accentCyan);
 
   // 5. Pattern Selector strip (< Pattern 1 > + — flush)
   drawThemeCard(buf, tl.patPanel, pal.bgControl, COLOR_TRANSPARENT, pal, 2.0f, false);
@@ -427,6 +431,7 @@ class FlToolbarWidget : Widget {
   void delegate(double bpm) onBpmChanged;
   void delegate(bool redo) onUndoRedo;
   void delegate() onOpenHistoryTree;
+  void delegate() onOpenExportStems;
   void delegate(int delta) onPatternStep;
   void delegate() onPatternAdd;
   void delegate(string winKey) onToggleWindow;
@@ -569,6 +574,9 @@ class FlToolbarWidget : Widget {
         } else if (tl.histRc.isPointInside(event.x, event.y)) {
           if (onOpenHistoryTree !is null)
             onOpenHistoryTree();
+        } else if (tl.stemsRc.isPointInside(event.x, event.y)) {
+          if (onOpenExportStems !is null)
+            onOpenExportStems();
         }
         invalidate();
         return true;
@@ -721,4 +729,12 @@ unittest {
       MouseFlag.LButton, cast(short)tl.histRc.middlex, cast(short)tl.histRc
       .middley));
   assert(histOpened, "Expected clicking HIST toolbar button to trigger onOpenHistoryTree");
+
+  // v2.2 Phase 5: STEMS button click triggers onOpenExportStems
+  bool stemsOpened = false;
+  tb.onOpenExportStems = () { stemsOpened = true; };
+  tb.onMouseEvent(new MouseEvent(MouseAction.ButtonDown, MouseButton.Left,
+      MouseFlag.LButton, cast(short)tl.stemsRc.middlex, cast(short)tl.stemsRc
+      .middley));
+  assert(stemsOpened, "Expected clicking STEMS toolbar button to trigger onOpenExportStems");
 }

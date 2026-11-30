@@ -164,6 +164,13 @@ private void drawMixerStrip(DrawBuf buf, Rect stripRc,
   drawVCenteredText(buf, numFnt, stripRc.left + dp(5), Rect(stripRc.left,
       stripRc.top + dp(7), stripRc.right, stripRc.top + dp(21)),
       toUTF32(numStr), isSelected ? pal.accentOrange : pal.fgMuted);
+  if (trk && trk.isFrozen) {
+    Rect frzInd = Rect(stripRc.right - dp(26), stripRc.top + dp(8),
+        stripRc.right - dp(4), stripRc.top + dp(19));
+    drawThemeCard(buf, frzInd, (pal.accentCyan & 0x00FFFFFF) | 0x40000000,
+        pal.accentCyan, pal, 1.5f, false);
+    drawCenteredText(buf, smallFnt, frzInd, "FRZ"d, pal.accentCyan);
+  }
   drawVCenteredText(buf, lblFnt, stripRc.left + dp(4), Rect(stripRc.left,
       stripRc.top + dp(21), stripRc.right, stripRc.top + dp(35)),
       toUTF32(truncateLabel(label, 8)), pal.fgText);

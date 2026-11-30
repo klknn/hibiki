@@ -1792,4 +1792,39 @@ unittest {
     assert(tmDec.project.value.time_sig_events[1].num == 7 &&
         tmDec.project.value.time_sig_events[1].denom == 8);
   }
+
+  // 14. v2.2 Phase 5: Freeze, Unfreeze, Bounce-in-Place & Export Stems round-trip
+  {
+    auto rFrz = makeFreezeTrackRequest(2, 1.5f, "/tmp/frz");
+    Request frzDec;
+    assert(decodeProto(encodeLengthPrefixedRequest(rFrz)[4 .. $], frzDec));
+    assert(frzDec.track.hasValue && frzDec.track.value.action == TrackCmd
+        .Action.ACTION_FREEZE_TRACK);
+    assert(frzDec.track.value.target.track_index == 2);
+    assert(frzDec.track.value.bounce_tail_sec > 1.4f && frzDec.track.value
+        .cache_dir == "/tmp/frz");
+
+    auto rUnfrz = makeUnfreezeTrackRequest(2);
+    Request unfrzDec;
+    assert(decodeProto(encodeLengthPrefixedRequest(rUnfrz)[4 .. $], unfrzDec));
+    assert(unfrzDec.track.hasValue &&
+        unfrzDec.track.value.action == TrackCmd.Action.ACTION_UNFREEZE_TRACK);
+    assert(unfrzDec.track.value.target.track_index == 2);
+
+    auto rBnc = makeBounceTrackInPlaceRequest(3, 0.5f, "/tmp/bnc");
+    Request bncTrkDec;
+    assert(decodeProto(encodeLengthPrefixedRequest(rBnc)[4 .. $], bncTrkDec));
+    assert(bncTrkDec.track.hasValue && bncTrkDec.track.value.action ==
+        TrackCmd.Action.ACTION_BOUNCE_TRACK_IN_PLACE);
+    assert(bncTrkDec.track.value.target.track_index == 3);
+
+    auto rStems = makeExportStemsRequest("/tmp/stems_out", false, 2.0f);
+    Request stemsDec;
+    assert(decodeProto(encodeLengthPrefixedRequest(rStems)[4 .. $], stemsDec));
+    assert(stemsDec.project.hasValue &&
+        stemsDec.project.value.action == ProjectCmd.Action.ACTION_EXPORT_STEMS);
+    assert(stemsDec.project.value.path == "/tmp/stems_out");
+    assert(!stemsDec.project.value.export_float32);
+    assert(stemsDec.project.value.tail_sec > 1.9f);
+  }
 }

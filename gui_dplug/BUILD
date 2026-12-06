@@ -87,3 +87,28 @@ d_test(
         "@dplug//:dplug_math",
     ],
 )
+
+d_binary(
+    name = "gui_bench",
+    srcs = ["gui_bench.d"],
+    data = ["@biz_ud_gothic//:fonts"],
+    linkopts = select({
+        "@platforms//os:macos": [
+            "-L/opt/homebrew/lib",
+            "-framework",
+            "Cocoa",
+        ],
+        "@platforms//os:windows": [],
+        "//conditions:default": [
+            "-ldl",
+            "-lpthread",
+        ],
+    }),
+    deps = [
+        ":dplug_ui",
+        "//gui_d:gui_model",
+        "//gui_d:gui_widgets",
+        "@dlangui",
+        "@dplug//:dplug_graphics",
+    ],
+)

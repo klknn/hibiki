@@ -13,8 +13,8 @@ import gui_dplug.dplug_devices : DeviceHitLists, renderDrumMachinePanel,
 import gui_dplug.dplug_icons : drawSvgIcon, DSvgIcon;
 import gui_dplug.dplug_theme : clamp01, DFontBank, DPalette, drawHardwareCard,
   drawLedDot, drawPbrKnob, drawRoundedRect, drawSegment,
-  drawTextCenter, drawTextLeft,
-  drawVerticalFaderBar, drawWindowFrame, drawWindowFrameChrome, DRect, withAlpha;
+  drawTextCenter, drawTextLeft, drawVerticalFaderBar,
+  drawWindowFrame, drawWindowFrameChrome, DRect, fillRectFast, setFastSurface, withAlpha;
 import gui_dplug.dplug_views : renderBrowserPanel, renderChannelRackView,
   renderMixerView, renderPianoRollView, renderPlaylistView, ViewHitLists;
 import pb.core : MidiEvent;
@@ -155,6 +155,25 @@ class DplugDawView {
   bool presetDropdownOpen = false;
   int hoverX = -1;
   int hoverY = -1;
+  bool dirty = true;
+  private Canvas canvas_;
+  private int lastSurfW = 0;
+  private int lastSurfH = 0;
+
+  void markDirty() nothrow @nogc @safe {
+    dirty = true;
+  }
+
+  /// Renders only when `dirty` is true (or surface size changed); returns true if redrawn.
+  bool renderIfDirty(ImageRef!RGBA surf) {
+    const bool animActive = model && (model.isPlaying || model
+        .oscilloscopeSamples.length >= 2);
+    if (!dirty && !animActive && surf.w == lastSurfW && surf.h == lastSurfH) {
+      return false;
+    }
+    render(surf);
+    return true;
+  }
 
   // Top Menu Bar state (`-1` = closed, `0..5` = FILE/EDIT/ADD/VIEW/OPTIONS/HELP)
   int openMenuIdx = -1;
@@ -529,12 +548,16 @@ class DplugDawView {
     menuItems.length = 0;
     sylphWinRc = DRect.init;
 
-    Canvas c;
-    c.initialize(surf);
+    lastSurfW = surf.w;
+    lastSurfH = surf.h;
+    dirty = false;
+    setFastSurface(surf);
 
-    // Authentic FL Studio 2026 desktop background
-    c.fillStyle(pal.bgRoot);
-    c.fillRect(0, 0, surf.w, surf.h);
+    canvas_.initialize(surf);
+    alias c = canvas_;
+
+    // Authentic FL Studio 2026 desktop background (fast direct scanline fill)
+    fillRectFast(surf, 0, 0, surf.w, surf.h, pal.bgRoot);
 
     // 1. Top Menu Bar (24px)
     const int menuH = 24;

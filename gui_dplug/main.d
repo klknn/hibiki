@@ -274,12 +274,18 @@ int main(string[] args) {
         winW = ev.window.data1;
         winH = ev.window.data2;
         ensureSurface(winW, winH);
+        view.markDirty();
       } else if (ev.type == SDL_MOUSEBUTTONDOWN) {
-        view.onMouseDown(ev.button.x, ev.button.y, ev.button.button == SDL_BUTTON_RIGHT);
+        if (view.onMouseDown(ev.button.x, ev.button.y, ev.button.button == SDL_BUTTON_RIGHT)) {
+          view.markDirty();
+        }
       } else if (ev.type == SDL_MOUSEMOTION) {
-        view.onMouseMove(ev.motion.x, ev.motion.y);
+        if (view.onMouseMove(ev.motion.x, ev.motion.y)) {
+          view.markDirty();
+        }
       } else if (ev.type == SDL_MOUSEBUTTONUP) {
         view.onMouseUp();
+        view.markDirty();
       }
     }
 
@@ -292,12 +298,11 @@ int main(string[] args) {
     }
     foreach (ref n; notes) {
       model.applyNotification(n);
+      view.markDirty();
     }
 
     auto surf = fb.toRef();
-    view.render(surf);
-
-    if (tex !is null) {
+    if (view.renderIfDirty(surf) && tex !is null) {
       void* pixels = null;
       int dstPitch = 0;
       if (SDL_LockTexture(tex, null, &pixels, &dstPitch) == 0) {

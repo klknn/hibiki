@@ -10,7 +10,8 @@ import gui_dplug.dplug_icons : drawSvgIcon, DSvgIcon;
 import gui_dplug.dplug_theme : clamp01, DFontBank, DPalette, drawHardwareCard,
   drawLedDot, drawPbrKnob, drawPlayheadTriangle, drawRoundedRect,
   drawSegment, drawTextCenter, drawTextLeft,
-  drawVerticalFaderBar, drawWindowFrame, drawWindowFrameChrome, DRect, rgbToRgba, withAlpha;
+  drawVerticalFaderBar, drawWindowFrame, drawWindowFrameChrome, DRect,
+  fillRectFast, rgbToRgba, withAlpha;
 import pb.core : MidiEvent;
 import std.format : format;
 
@@ -218,9 +219,9 @@ void renderBrowserPanel(ref Canvas c, ref ImageRef!RGBA surf, ref DFontBank font
     .samplePreview.name : "loop140.wav";
   drawTextLeft(surf, fonts.bold, DRect(pvRc.left + 4, pvRc.top + 2,
       pvRc.right - 4, pvRc.top + 16), pvName, 9.0f, pal.accentCyan, 2.0f);
-  const float midY = pvRc.top + 40.0f;
-  c.fillStyle(withAlpha(pal.borderSubtle, 120));
-  c.fillRect(pvRc.left + 4, midY, pvRc.width - 8, 1.0f);
+  const int midY = pvRc.top + 40;
+  fillRectFast(surf, pvRc.left + 4, midY, pvRc.width - 8, 1, withAlpha(pal
+      .borderSubtle, 120));
   if (model && model.samplePreview.waveform.length >= 4) {
     const auto wf = model.samplePreview.waveform;
     const int nPts = pvRc.width - 10;
@@ -233,9 +234,9 @@ void renderBrowserPanel(ref Canvas c, ref ImageRef!RGBA surf, ref DFontBank font
           s = -1.0f;
         else if (s > 1.0f)
           s = 1.0f;
-        const float h = (s < 0 ? -s : s) * ampH;
-        c.fillStyle(pal.accentCyan);
-        c.fillRect(pvRc.left + 5 + px, midY - h, 1.0f, h * 2.0f + 1.0f);
+        const int h = cast(int)((s < 0 ? -s : s) * ampH);
+        fillRectFast(surf, pvRc.left + 5 + px, midY - h, 1, h * 2 + 1, pal
+            .accentCyan);
       }
     }
   }
@@ -505,11 +506,11 @@ void renderPlaylistView(ref Canvas c, ref ImageRef!RGBA surf, ref DFontBank font
         if (bodyH >= 6 && bodyW >= 8) {
           if (clip.kind == PlaylistClipKind.AUDIO && clip.waveform.length >= 4) {
             // Dual-tone audio waveform (translucent peak body + crisp bright core + center axis)
-            const float cy = bodyTop + bodyH * 0.5f;
+            const int cy = bodyTop + bodyH / 2;
             const float amp = bodyH * 0.46f;
-            c.fillStyle(withAlpha(pal.fgDim, 110));
-            c.fillRect(clRc.left + 3, cy, bodyW, 1.0f);
+            fillRectFast(surf, clRc.left + 3, cy, bodyW, 1, withAlpha(pal.fgDim, 110));
             const RGBA wCol = clip.muted ? pal.fgDim : pal.accentCyan;
+            const RGBA wOuter = withAlpha(wCol, 110);
             foreach (px; 0 .. bodyW) {
               const size_t idx = (cast(size_t)px * clip.waveform.length) / cast(size_t)bodyW;
               float s = clip.waveform[idx];
@@ -517,12 +518,10 @@ void renderPlaylistView(ref Canvas c, ref ImageRef!RGBA surf, ref DFontBank font
                 s = -s;
               if (s > 1.0f)
                 s = 1.0f;
-              const float h = s * amp;
-              c.fillStyle(withAlpha(wCol, 110));
-              c.fillRect(clRc.left + 3 + px, cy - h, 1.0f, h * 2.0f + 1.0f);
-              const float hc = h * 0.62f;
-              c.fillStyle(wCol);
-              c.fillRect(clRc.left + 3 + px, cy - hc, 1.0f, hc * 2.0f + 1.0f);
+              const int h = cast(int)(s * amp);
+              fillRectFast(surf, clRc.left + 3 + px, cy - h, 1, h * 2 + 1, wOuter);
+              const int hc = cast(int)(h * 0.62f);
+              fillRectFast(surf, clRc.left + 3 + px, cy - hc, 1, hc * 2 + 1, wCol);
             }
           } else if (clip.kind == PlaylistClipKind.AUTOMATION) {
             // Anti-aliased amber automation spline + circular white control nodes
@@ -567,19 +566,17 @@ void renderPlaylistView(ref Canvas c, ref ImageRef!RGBA surf, ref DFontBank font
               const RGBA nCol = clip.muted ? pal.fgDim : pal.noteFill;
               const RGBA aCol = clip.muted ? pal.fgDim : pal.accentGreen;
               foreach (const ref b; bars) {
-                const float bx0 = clRc.left + 3 + cast(float)(b.normStart * bodyW);
-                float bx1 = clRc.left + 3 + cast(float)(b.normEnd * bodyW);
-                if (bx1 < bx0 + 3.0f)
-                  bx1 = bx0 + 3.0f;
+                const int bx0 = clRc.left + 3 + cast(int)(b.normStart * bodyW);
+                int bx1 = clRc.left + 3 + cast(int)(b.normEnd * bodyW);
+                if (bx1 < bx0 + 3)
+                  bx1 = bx0 + 3;
                 if (bx1 > clRc.right - 2)
                   bx1 = clRc.right - 2;
                 const float normP = clamp01(cast(float)(b.pitch - effMin) / cast(
                     float)pRange);
-                const float by = bodyBot - noteH - normP * spanY;
-                c.fillStyle(nCol);
-                c.fillRect(bx0, by, bx1 - bx0, noteH);
-                c.fillStyle(aCol);
-                c.fillRect(bx0, by, 2.0f, noteH);
+                const int by = bodyBot - 3 - cast(int)(normP * spanY);
+                fillRectFast(surf, bx0, by, bx1 - bx0, 3, nCol);
+                fillRectFast(surf, bx0, by, 2, 3, aCol);
               }
             }
           }

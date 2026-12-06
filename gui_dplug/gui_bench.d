@@ -145,6 +145,12 @@ int main() {
     const auto stPWork = measureLoop(&renderDplugWorkspace, WARMUP, ITERS);
     const auto stPSylph = measureLoop(&renderDplugWithSylph, WARMUP, ITERS);
 
+    void renderDplugIdle() {
+      view.renderIfDirty(fb.toRef());
+    }
+
+    const auto stPIdle = measureLoop(&renderDplugIdle, WARMUP, ITERS);
+
     writefln("Cold Init + Fonts : gui_d (dlangui/FT) = %6.2f ms | gui_dplug (dplug/stb) = %6.2f ms",
         initDMs, initPMs);
     writefln("First Frame (Work): gui_d = %6.2f ms | gui_dplug = %6.2f ms",
@@ -155,6 +161,8 @@ int main() {
     writefln("+ Sylph v2 (100f) : gui_d = %6.2f ms avg (min %5.2f, p95 %5.2f ms, %6.1f FPS) | gui_dplug = %6.2f ms avg (min %5.2f, p95 %5.2f ms, %6.1f FPS)",
         stDSylph.avgMs, stDSylph.minMs, stDSylph.p95Ms, stDSylph.fps,
         stPSylph.avgMs, stPSylph.minMs, stPSylph.p95Ms, stPSylph.fps);
+    writefln("Idle Dirty-Skip   : gui_dplug = %6.4f ms avg (p95 %6.4f ms)",
+        stPIdle.avgMs, stPIdle.p95Ms);
     stdout.flush();
   } catch (Throwable e) {
     writeln("BENCH ERROR: ", e.toString());

@@ -4,12 +4,15 @@ import core.stdc.math : expf, powf, sinf, tanhf;
 import dplug.canvas : Canvas;
 import dplug.graphics.color : RGBA;
 import dplug.graphics.image : ImageRef, OwnedImage, toRef;
-import gui_d.transport_model : ChannelState, ParamItemState, PlaybackMode,
-  PluginSlotState, TransportModel;
+import gui_d.transport_model : BrowserCategory, ChannelState, ParamItemState,
+  PlaybackMode, PluginSlotState, TransportModel;
 import gui_dplug.dplug_theme : clamp01, DFontBank, DPalette, drawHardwareCard,
-  drawLedDot, drawPbrKnob,
-  drawRoundedRect, drawSegment,
-  drawTextCenter, drawTextLeft, drawVerticalFaderBar, DRect, withAlpha;
+  drawLedDot, drawPbrKnob, drawRoundedRect,
+  drawSegment, drawTextCenter,
+  drawTextLeft, drawVerticalFaderBar, drawWindowFrame, DRect, withAlpha;
+import gui_dplug.dplug_views : renderBrowserPanel, renderChannelRackView,
+  renderMixerView, renderPianoRollView, renderPlaylistView, ViewHitLists;
+import pb.core : MidiEvent;
 import std.format : format;
 
 /// Curated factory presets for Sylph v2 (`builtin://sylph`), matching `builtin_sylph.d`.
@@ -138,6 +141,16 @@ class DplugDawView {
   int hoverX = -1;
   int hoverY = -1;
 
+  // FL Studio 2026 workspace window visibility (matches `gui_d.workspace.DEFAULT_FL`)
+  bool visPlaylist = true;
+  bool visChannelRack = true;
+  bool visPianoRoll = true;
+  bool visBrowser = true;
+  bool visMixer = true;
+  bool visPlugin = false;
+  int activeWinId = 0; // 0=PL, 1=CR, 2=PR, 3=BR, 4=MX, 5=SYLPH
+  BrowserCategory activeBrowserCat = BrowserCategory.ALL;
+
   // Active drag state
   int dragKind = 0; // 0=none, 1=knob, 2=slider, 3=mixerFader, 4=bpm
   uint dragParamId = 0;
@@ -151,12 +164,11 @@ class DplugDawView {
   KnobHit[] knobs;
   SliderHit[] sliders;
   PillHit[] pills;
-  MixerStripHit[] mixerStrips;
+  ViewHitLists viewHits;
   DRect bpmRc;
   DRect presetBoxRc;
   DRect[] presetItemRcs;
-  DRect[] channelRowRcs;
-  DRect[16] stepRcs;
+  DRect sylphWinRc;
 
   this(TransportModel* m) {
     model = m;
@@ -260,190 +272,237 @@ class DplugDawView {
     }
   }
 
-  /// Renders the full DAW UI onto `surf` (`OwnedImage!RGBA.toRef()`) using `dplug:canvas`.
+  /// Renders the full FL Studio 2026 DAW shell onto `surf` (`OwnedImage!RGBA.toRef()`) using `dplug:canvas`.
   void render(ImageRef!RGBA surf) {
     if (surf.w < 320 || surf.h < 240)
       return;
     fonts.ensureLoaded();
+    if (model) {
+      pal = DPalette.fromFlPalette(model.palette());
+    }
     knobs.length = 0;
     sliders.length = 0;
     pills.length = 0;
-    mixerStrips.length = 0;
+    viewHits.clear();
     presetItemRcs.length = 0;
-    channelRowRcs.length = 0;
+    sylphWinRc = DRect.init;
 
     Canvas c;
     c.initialize(surf);
 
-    // Background obsidian gradient
-    auto bgG = c.createLinearGradient(0, 0, 0, surf.h);
-    bgG.addColorStop(0.0f, RGBA(18, 22, 30, 255));
-    bgG.addColorStop(1.0f, RGBA(11, 14, 20, 255));
-    c.fillStyle(bgG);
+    // Authentic FL Studio 2026 desktop background
+    c.fillStyle(pal.bgRoot);
     c.fillRect(0, 0, surf.w, surf.h);
 
-    const int pad = 8;
-    const int topH = 46;
-    const int mixerH = surf.h > 640 ? 176 : 136;
-    DRect topRc = DRect(pad, pad, surf.w - pad, pad + topH);
-    DRect botRc = DRect(pad, surf.h - pad - mixerH, surf.w - pad, surf.h - pad);
-    DRect midRc = DRect(pad, topRc.bottom + 8, surf.w - pad, botRc.top - 8);
-
-    // 1. Top Transport & Oscilloscope Bar
+    const int topH = 48;
+    DRect topRc = DRect(0, 0, surf.w, topH);
     renderTopBar(c, surf, topRc);
 
-    // 2. Middle Stage: Left Channel Rack (215px) + Right Sylph v2 Hardware Synth
-    const int rackW = midRc.width > 980 ? 220 : 185;
-    DRect rackRc = DRect(midRc.left, midRc.top, midRc.left + rackW, midRc.bottom);
-    DRect synthRc = DRect(rackRc.right + 8, midRc.top, midRc.right, midRc.bottom);
-    renderChannelRack(c, surf, rackRc);
-    renderSylphPanel(c, surf, synthRc);
+    const int pad = 4;
+    const int gap = 4;
+    DRect workRc = DRect(pad, topRc.bottom + pad, surf.w - pad, surf.h - pad);
 
-    // 3. Bottom Studio Mixer Dock
-    renderMixerDock(c, surf, botRc);
+    // Left docked Browser (204px)
+    DRect deskRc = workRc;
+    if (visBrowser && workRc.width > 560) {
+      const int brW = workRc.width > 1100 ? 204 : 176;
+      DRect brRc = DRect(workRc.left, workRc.top, workRc.left + brW, workRc
+          .bottom);
+      renderBrowserPanel(c, surf, fonts, pal, model, brRc, activeWinId == 3,
+          activeBrowserCat, viewHits);
+      deskRc.left = brRc.right + gap;
+    }
 
-    // 4. Floating Preset Dropdown Overlay (rendered last on top of everything)
-    if (presetDropdownOpen && presetBoxRc.width > 0) {
+    // Main Desktop: Authentic `DEFAULT_FL` 4-quadrant tiling (Playlist | Channel Rack / Piano Roll | Mixer)
+    const bool hasTop = visPlaylist || visChannelRack;
+    const bool hasBot = visPianoRoll || visMixer;
+    const int topRowH = (hasTop && hasBot) ? ((deskRc.height - gap) * 55) / 100 : (
+        hasTop ? deskRc.height : 0);
+    DRect topRow = DRect(deskRc.left, deskRc.top, deskRc.right, deskRc.top + topRowH);
+    DRect botRow = DRect(deskRc.left, hasTop ? topRow.bottom + gap : deskRc.top,
+        deskRc.right, deskRc.bottom);
+
+    if (visPlaylist && visChannelRack) {
+      const int plW = ((topRow.width - gap) * 58) / 100;
+      renderPlaylistView(c, surf, fonts, pal, model, DRect(topRow.left,
+          topRow.top, topRow.left + plW, topRow.bottom), activeWinId == 0, viewHits);
+      renderChannelRackView(c, surf, fonts, pal, model,
+          DRect(topRow.left + plW + gap, topRow.top, topRow.right, topRow.bottom),
+          activeWinId == 1, viewHits);
+    } else if (visPlaylist) {
+      renderPlaylistView(c, surf, fonts, pal, model, topRow, activeWinId == 0, viewHits);
+    } else if (visChannelRack) {
+      renderChannelRackView(c, surf, fonts, pal, model, topRow, activeWinId == 1, viewHits);
+    }
+
+    if (visPianoRoll && visMixer) {
+      const int prW = ((botRow.width - gap) * 50) / 100;
+      renderPianoRollView(c, surf, fonts, pal, model, DRect(botRow.left,
+          botRow.top, botRow.left + prW, botRow.bottom), activeWinId == 2, viewHits);
+      renderMixerView(c, surf, fonts, pal, model, DRect(botRow.left + prW + gap,
+          botRow.top, botRow.right, botRow.bottom), activeWinId == 4, viewHits);
+    } else if (visPianoRoll) {
+      renderPianoRollView(c, surf, fonts, pal, model, botRow, activeWinId == 2, viewHits);
+    } else if (visMixer) {
+      renderMixerView(c, surf, fonts, pal, model, botRow, activeWinId == 4, viewHits);
+    }
+
+    // Floating Sylph v2 Hardware Synth Window (toggled via Toolbar `SYN` or clicking Sylph channel pill)
+    if (visPlugin) {
+      const int sw = surf.w > 1040 ? 980 : (surf.w - 36);
+      const int sh = surf.h > 660 ? 590 : (surf.h - 76);
+      const int sx = (surf.w - sw) / 2;
+      const int sy = topRc.bottom + (surf.h - topRc.bottom - sh) / 2;
+      sylphWinRc = DRect(sx, sy, sx + sw, sy + sh);
+      c.fillStyle(RGBA(0, 0, 0, 120));
+      c.fillRect(sx + 6, sy + 8, sw, sh);
+      DRect closeRc;
+      DRect sBody = drawWindowFrame(c, surf, fonts, sylphWinRc,
+          "Sylph v2 — Dual Supersaw & Punch Engine",
+          activeWinId == 5, pal.accentCyan, pal, closeRc);
+      viewHits.windowCloses ~= ViewHitLists.WindowCloseHit(closeRc, 5);
+      renderSylphPanel(c, surf, DRect(sBody.left + 4, sBody.top + 4,
+          sBody.right - 4, sBody.bottom - 4));
+    }
+
+    // Floating Preset Dropdown Overlay (rendered last on top of everything)
+    if (visPlugin && presetDropdownOpen && presetBoxRc.width > 0) {
       renderPresetDropdownOverlay(c, surf);
     }
   }
 
   private void renderTopBar(ref Canvas c, ImageRef!RGBA surf, DRect rc) {
-    drawHardwareCard(c, rc, pal.bgPanelTop, pal.bgPanelBot, pal.borderSubtle, 7.0f);
-    drawTextLeft(surf, fonts.bold, DRect(rc.left + 8, rc.top, rc.left + 150,
-        rc.bottom), "HIBIKI // DPLUG", 13.5f, pal.accentCyan, 4.0f);
+    c.fillStyle(pal.bgToolbar);
+    c.fillRect(rc.left, rc.top, rc.width, rc.height);
+    c.fillStyle(pal.borderStrong);
+    c.fillRect(rc.left, rc.bottom - 1, rc.width, 1.0f);
 
+    const int top = rc.top + 6;
+    const int bot = rc.bottom - 6;
+    const int midY = (top + bot) / 2;
+    int x = rc.left + 8;
+
+    // 1. Master Vol & Pitch knobs
+    const float mVol = model ? model.masterVolume : 0.82f;
+    const float mPit = model ? (model.masterPitch / 24.0f + 0.5f) : 0.5f;
+    drawPbrKnob(c, x + 13.0f, midY, 11.0f, clamp01(mVol), pal.accentOrange, false);
+    drawPbrKnob(c, x + 42.0f, midY, 11.0f, clamp01(mPit), pal.accentCyan, true);
+    x += 62;
+
+    // 2. Unified Transport + Tempo/Time cluster
     const bool playing = model && model.isPlaying;
     const bool recording = model && model.isRecording;
     const bool isSong = model && model.playbackMode == PlaybackMode.SONG;
+    const bool loopOn = model && model.loopEnabled;
 
-    int bx = rc.left + 154;
-    const int by0 = rc.top + 9;
-    const int by1 = rc.bottom - 9;
-    DRect playRc = DRect(bx, by0, bx + 54, by1);
-    DRect stopRc = DRect(bx + 58, by0, bx + 112, by1);
-    DRect recRc = DRect(bx + 116, by0, bx + 166, by1);
-    DRect modeRc = DRect(bx + 174, by0, bx + 228, by1);
+    DRect transWell = DRect(x, top, x + 324, bot);
+    drawRoundedRect(c, transWell, 4.0f, pal.bgToolbarWell, pal.borderSubtle, 1.0f);
 
+    DRect modeRc = DRect(x + 3, top + 3, x + 53, bot - 3);
+    DRect playRc = DRect(x + 56, top + 3, x + 98, bot - 3);
+    DRect stopRc = DRect(x + 101, top + 3, x + 143, bot - 3);
+    DRect recRc = DRect(x + 146, top + 3, x + 184, bot - 3);
+    pills ~= PillHit(modeRc, isSong ? "SONG" : "PAT", isSong, pal.accentOrange, 10,
+        0, 0.0f, 0);
     pills ~= PillHit(playRc, "PLAY", playing, pal.accentGreen, 2, 0, 0.0f, 0);
     pills ~= PillHit(stopRc, "STOP", !playing && !recording, pal.accentAmber, 2, 0,
         0.0f, 1);
     pills ~= PillHit(recRc, "REC", recording, pal.accentRed, 2, 0, 0.0f, 2);
-    pills ~= PillHit(modeRc, isSong ? "SONG" : "PAT", isSong, pal.accentCyan, 10, 0,
-        0.0f, 0);
-
     foreach (const ref pl; pills[$ - 4 .. $]) {
       drawPill(c, surf, pl);
     }
 
-    // BPM OLED readout (vertical drag adjusts tempo)
-    bpmRc = DRect(modeRc.right + 10, rc.top + 7, modeRc.right + 108, rc.bottom - 7);
-    drawHardwareCard(c, bpmRc, pal.bgOled, pal.bgOled, pal.borderSubtle, 5.0f, true);
-    const double bpm = model ? model.bpm : 128.0;
-    drawTextCenter(surf, fonts.bold, bpmRc, format("%.1f BPM", bpm), 12.0f, pal
-        .accentAmber);
+    // BPM LCD readout (vertical drag adjusts tempo)
+    bpmRc = DRect(x + 188, top + 3, x + 250, bot - 3);
+    drawHardwareCard(c, bpmRc, pal.bgOled, pal.bgOled, pal.borderSubtle, 3.0f, true);
+    const double bpm = model ? model.bpm : 140.0;
+    drawTextCenter(surf, fonts.bold, bpmRc, format("%.1f", bpm), 11.5f, pal
+        .accentOrange);
 
-    // Live Oscilloscope OLED
-    const int scopeW = rc.width > 860 ? 180 : 120;
-    DRect scopeRc = DRect(bpmRc.right + 10, rc.top + 7, bpmRc.right + 10 + scopeW,
-        rc.bottom - 7);
-    drawHardwareCard(c, scopeRc, pal.bgOled, pal.bgOled, pal.borderSubtle, 5.0f, true);
-    const float midY = scopeRc.midY;
-    c.fillStyle(RGBA(40, 52, 70, 140));
-    c.fillRect(scopeRc.left + 4, midY, scopeRc.width - 8, 1.0f);
-    if (model && model.oscilloscopeSamples.length >= 2) {
-      const size_t n = model.oscilloscopeSamples.length;
-      const float sw = scopeRc.width - 8;
-      const float sh = (scopeRc.height - 8) * 0.45f;
-      float px = scopeRc.left + 4;
-      float py = midY - model.oscilloscopeSamples[0] * sh;
-      foreach (i; 1 .. n) {
-        const float nx = scopeRc.left + 4 + (cast(float)i / cast(float)(n - 1)) * sw;
-        float s = model.oscilloscopeSamples[i];
-        if (s < -1.0f)
-          s = -1.0f;
-        else if (s > 1.0f)
-          s = 1.0f;
-        const float ny = midY - s * sh;
-        drawSegment(c, px, py, nx, ny, 1.6f, pal.accentCyan);
-        px = nx;
-        py = ny;
-      }
+    // Bar:Beat LCD readout
+    DRect timeRc = DRect(x + 254, top + 3, x + 321, bot - 3);
+    drawHardwareCard(c, timeRc, pal.bgOled, pal.bgOled, pal.borderSubtle, 3.0f, true);
+    const double sec = model ? model.playheadPosSec : 0.0;
+    const double beats = sec * (bpm / 60.0);
+    const int bar = cast(int)(beats / 4.0) + 1;
+    const int beat = (cast(int)beats % 4) + 1;
+    drawTextCenter(surf, fonts.bold, timeRc, format("%03d:%02d", bar, beat),
+        11.0f, loopOn ? pal.accentGreen : pal.fgText);
+    x = transWell.right + 8;
+
+    // 3. Pattern Selector (< Pattern 1 >)
+    DRect patWell = DRect(x, top, x + 146, bot);
+    drawRoundedRect(c, patWell, 4.0f, pal.bgToolbarWell, pal.borderSubtle, 1.0f);
+    DRect pPrev = DRect(x + 2, top + 3, x + 22, bot - 3);
+    DRect pLbl = DRect(x + 24, top + 3, x + 122, bot - 3);
+    DRect pNext = DRect(x + 124, top + 3, x + 144, bot - 3);
+    pills ~= PillHit(pPrev, "<", false, pal.accentOrange, 12, 0, 0.0f, -1);
+    pills ~= PillHit(pNext, ">", false, pal.accentOrange, 12, 0, 0.0f, 1);
+    drawPill(c, surf, pills[$ - 2]);
+    drawPill(c, surf, pills[$ - 1]);
+    const string patName = (model && model.selectedPatternIndex >= 0 &&
+        model.selectedPatternIndex < cast(int)model.patterns.length) ? model
+      .patterns[model.selectedPatternIndex].name : "Pattern 1";
+    drawHardwareCard(c, pLbl, pal.bgOled, pal.bgOled, pal.borderSubtle, 3.0f, true);
+    drawTextCenter(surf, fonts.bold, pLbl, patName, 10.0f, pal.fgText);
+    x = patWell.right + 8;
+
+    // 4. FL Studio 2026 Workspace Window Switchers (PL | CR | PR | BR | MX | SYN)
+    DRect winWell = DRect(x, top, x + 210, bot);
+    drawRoundedRect(c, winWell, 4.0f, pal.bgToolbarWell, pal.borderSubtle, 1.0f);
+    static immutable string[6] W_LBLS = ["PL", "CR", "PR", "BR", "MX", "SYN"];
+    const bool[6] wVis = [
+      visPlaylist, visChannelRack, visPianoRoll, visBrowser, visMixer, visPlugin
+    ];
+    const RGBA[6] wCols = [
+      pal.accentGreen, pal.accentOrange, pal.noteFill, pal.accentAmber,
+      pal.accentCyan, pal.accentPurple
+    ];
+    foreach (i; 0 .. 6) {
+      DRect wr = DRect(x + 3 + cast(int)i * 34, top + 3, x + 3 + cast(int)i * 34 + 32,
+          bot - 3);
+      pills ~= PillHit(wr, W_LBLS[i], wVis[i], wCols[i], 11, 0, 0.0f, cast(int)i);
+      drawPill(c, surf, pills[$ - 1]);
     }
+    x = winWell.right + 8;
 
-    // Hint bar & Audition button on right
-    DRect audRc = DRect(rc.right - 84, by0, rc.right - 8, by1);
+    // 5. Right-aligned Test C4 button + Live Oscilloscope & CPU monitor
+    DRect audRc = DRect(rc.right - 78, top + 3, rc.right - 8, bot - 3);
     pills ~= PillHit(audRc, "TEST C4", false, pal.accentPurple, 9, 0, 0.0f, 60);
     drawPill(c, surf, pills[$ - 1]);
 
-    DRect hintRc = DRect(scopeRc.right + 10, rc.top, audRc.left - 8, rc.bottom);
-    if (hintRc.width > 40 && model) {
-      const string status = model.hintText.length > 0 ? model.hintText
-        : format("CPU %d%%  |  dplug:canvas HiDPI", model.cpuPercent);
-      drawTextLeft(surf, fonts.regular, hintRc, status, 11.0f, pal.fgMuted, 2.0f);
-    }
-  }
-
-  private void renderChannelRack(ref Canvas c, ImageRef!RGBA surf, DRect rc) {
-    drawHardwareCard(c, rc, pal.bgCardTop, pal.bgCardBot, pal.borderSubtle, 7.0f);
-    c.fillStyle(pal.accentCyan);
-    c.fillRect(rc.left + 2, rc.top + 1, rc.width - 4, 2.0f);
-    drawTextLeft(surf, fonts.bold, DRect(rc.left + 6, rc.top + 4, rc.right - 74,
-        rc.top + 24), "CHANNELS", 11.5f, pal.accentCyan, 2.0f);
-
-    DRect addRc = DRect(rc.right - 72, rc.top + 5, rc.right - 6, rc.top + 23);
-    pills ~= PillHit(addRc, "+ SYLPH", true, pal.accentAmber, 8, 0, 0.0f, 0);
-    drawPill(c, surf, pills[$ - 1]);
-
-    // Channel list
-    const int listTop = rc.top + 28;
-    const int stepAreaH = 84;
-    const int listBot = rc.bottom - stepAreaH - 6;
-    const int rowH = 28;
-    if (model) {
-      foreach (ci, const ref ch; model.channels) {
-        const int ry0 = listTop + cast(int)ci * (rowH + 3);
-        if (ry0 + rowH > listBot)
-          break;
-        DRect rRc = DRect(rc.left + 6, ry0, rc.right - 6, ry0 + rowH);
-        channelRowRcs ~= rRc;
-        const bool sel = (cast(int)ci == model.selectedChannelIndex);
-        drawHardwareCard(c, rRc, sel ? RGBA(46, 62, 86, 255) : RGBA(30, 36, 48,
-            255), sel ? RGBA(34, 46, 66, 255) : RGBA(24, 28, 38, 255), sel ?
-            pal.accentCyan : pal.borderSubtle, 5.0f);
-        drawLedDot(c, rRc.left + 11, rRc.midY, 3.5f, !ch.muted, sel ?
-            pal.accentCyan : pal.accentGreen);
-        drawTextLeft(surf, sel ? fonts.bold : fonts.regular, DRect(rRc.left + 18,
-            rRc.top, rRc.right - 34, rRc.bottom), ch.name, 11.5f, sel ?
-            pal.fgText : pal.fgMuted, 2.0f);
-        drawTextCenter(surf, fonts.regular, DRect(rRc.right - 32, rRc.top,
-            rRc.right - 4, rRc.bottom), format("I%d", ch.mixerInsert), 10.0f, pal
-            .accentAmber);
+    if (audRc.left - x > 90) {
+      DRect scopeRc = DRect(x, top + 1, audRc.left - 8, bot - 1);
+      drawHardwareCard(c, scopeRc, pal.bgOled, pal.bgOled, pal.borderSubtle, 4.0f,
+          true);
+      const float smidY = scopeRc.midY;
+      c.fillStyle(withAlpha(pal.borderSubtle, 120));
+      c.fillRect(scopeRc.left + 4, smidY, scopeRc.width - 8, 1.0f);
+      if (model && model.oscilloscopeSamples.length >= 2) {
+        const size_t n = model.oscilloscopeSamples.length;
+        const float sw = scopeRc.width - 54;
+        if (sw > 10.0f) {
+          const float sh = (scopeRc.height - 8) * 0.45f;
+          float px = scopeRc.left + 4;
+          float py = smidY - model.oscilloscopeSamples[0] * sh;
+          foreach (i; 1 .. n) {
+            const float nx = scopeRc.left + 4 + (cast(float)i / cast(float)(n - 1)) * sw;
+            float s = model.oscilloscopeSamples[i];
+            if (s < -1.0f)
+              s = -1.0f;
+            else if (s > 1.0f)
+              s = 1.0f;
+            const float ny = smidY - s * sh;
+            drawSegment(c, px, py, nx, ny, 1.5f, pal.accentGreen);
+            px = nx;
+            py = ny;
+          }
+        }
       }
-    }
-
-    // 16-Step Sequencer Grid for active channel at bottom of rack
-    DRect sBox = DRect(rc.left + 6, listBot + 4, rc.right - 6, rc.bottom - 6);
-    drawHardwareCard(c, sBox, pal.bgOled, pal.bgOled, pal.borderSubtle, 5.0f, true);
-    drawTextLeft(surf, fonts.bold, DRect(sBox.left + 4, sBox.top + 2,
-        sBox.right - 4, sBox.top + 16), "16-STEP PATTERN", 9.5f, pal.fgMuted, 2.0f);
-    const int sw = (sBox.width - 10) / 8;
-    const int sh = (sBox.height - 24) / 2;
-    const int selCh = model ? model.selectedChannelIndex : 0;
-    const bool validCh = model && selCh >= 0 && selCh < cast(int)model.channels
-      .length;
-    foreach (si; 0 .. 16) {
-      const int col = si % 8;
-      const int row = si / 8;
-      const int sx0 = sBox.left + 5 + col * sw + 1;
-      const int sy0 = sBox.top + 18 + row * (sh + 2);
-      DRect prc = DRect(sx0, sy0, sx0 + sw - 3, sy0 + sh - 2);
-      stepRcs[si] = prc;
-      const bool on = validCh && si < model.channels[selCh].steps.length &&
-        model.channels[selCh].steps[si];
-      const RGBA baseCol = ((si / 4) % 2 == 0) ? RGBA(44, 52, 68, 255) : RGBA(58, 46,
-          54, 255);
-      drawRoundedRect(c, prc, 3.0f, on ? pal.accentAmber : baseCol);
+      const int cpu = model ? model.cpuPercent : 0;
+      drawTextCenter(surf, fonts.bold, DRect(scopeRc.right - 48, scopeRc.top,
+          scopeRc.right - 2, scopeRc.bottom), format("CPU %d%%", cpu), 9.0f, pal
+          .fgMuted);
     }
   }
 
@@ -854,77 +913,6 @@ class DplugDawView {
     renderKnobsRange(c, surf, plug, pkStart, knobs.length);
   }
 
-  private void renderMixerDock(ref Canvas c, ImageRef!RGBA surf, DRect rc) {
-    drawHardwareCard(c, rc, pal.bgPanelTop, pal.bgPanelBot, pal.borderSubtle, 7.0f);
-    const int numStrips = 13; // Master (0) + Inserts 1..12
-    const int sw = (rc.width - 12) / numStrips;
-    foreach (si; 0 .. numStrips) {
-      const int x0 = rc.left + 6 + si * sw;
-      DRect sRc = DRect(x0 + 2, rc.top + 6, x0 + sw - 2, rc.bottom - 6);
-      const bool isMaster = (si == 0);
-      drawHardwareCard(c, sRc, isMaster ? RGBA(44, 42, 54, 255) : RGBA(28, 33,
-          44, 255), RGBA(20, 24, 33, 255), isMaster ? pal.accentAmber : pal
-          .borderSubtle, 5.0f);
-
-      float vol = 0.8f;
-      float mL = 0.0f;
-      float mR = 0.0f;
-      bool muted = false;
-      bool solo = false;
-      string lbl = isMaster ? "MST" : format("I%d", si);
-      if (model) {
-        foreach (const ref tr; model.tracks) {
-          if (tr.index == si) {
-            vol = tr.volume;
-            mL = tr.peakL;
-            mR = tr.peakR;
-            muted = tr.muted;
-            solo = tr.soloed;
-            if (!isMaster && tr.name.length > 0 && tr.name.length <= 5)
-              lbl = tr.name;
-            break;
-          }
-        }
-      }
-
-      drawTextCenter(surf, fonts.bold, DRect(sRc.left, sRc.top + 2, sRc.right,
-          sRc.top + 18), lbl, 10.0f, isMaster ? pal.accentAmber : pal.accentCyan);
-
-      // Mute / Solo micro buttons
-      const int btnY0 = sRc.top + 20;
-      const int btnY1 = sRc.top + 36;
-      DRect mRc = DRect(sRc.left + 4, btnY0, sRc.midX - 1, btnY1);
-      DRect soRc = DRect(sRc.midX + 1, btnY0, sRc.right - 4, btnY1);
-      drawRoundedRect(c, mRc, 3.0f, muted ? pal.accentRed : RGBA(42, 48, 62, 255));
-      drawRoundedRect(c, soRc, 3.0f, solo ? pal.accentAmber : RGBA(42, 48, 62, 255));
-      drawTextCenter(surf, fonts.bold, mRc, "M", 9.0f, muted ? RGBA(15, 18, 24, 255) : pal
-          .fgMuted);
-      drawTextCenter(surf, fonts.bold, soRc, "S", 9.0f, solo ? RGBA(15, 18, 24, 255) : pal
-          .fgMuted);
-
-      // Stereo LED Peak Meter + Vertical Fader
-      DRect fArea = DRect(sRc.left + 4, btnY1 + 4, sRc.right - 14, sRc.bottom - 6);
-      DRect mArea = DRect(sRc.right - 12, btnY1 + 4, sRc.right - 4, sRc.bottom - 6);
-      drawVerticalFaderBar(c, fArea, vol, isMaster ? pal.accentAmber : pal
-          .accentCyan);
-
-      // Meter groove + stereo L/R bars
-      drawRoundedRect(c, mArea, 2.0f, pal.bgOled);
-      const int mh = mArea.height - 2;
-      const int hL = cast(int)(clamp01(mL) * mh);
-      const int hR = cast(int)(clamp01(mR) * mh);
-      if (hL > 0) {
-        c.fillStyle(mL > 0.9f ? pal.accentRed : pal.accentGreen);
-        c.fillRect(mArea.left + 1, mArea.bottom - 1 - hL, 2.5f, hL);
-      }
-      if (hR > 0) {
-        c.fillStyle(mR > 0.9f ? pal.accentRed : pal.accentGreen);
-        c.fillRect(mArea.left + 4.5f, mArea.bottom - 1 - hR, 2.5f, hR);
-      }
-      mixerStrips ~= MixerStripHit(si, fArea, mRc, soRc);
-    }
-  }
-
   private void renderPresetDropdownOverlay(ref Canvas c, ImageRef!RGBA surf) {
     const int itemH = 26;
     const int menuH = 6 * itemH + 8;
@@ -1026,6 +1014,51 @@ class DplugDawView {
         model.playbackMode = nextMode;
         if (cb.onSetPlaybackMode !is null)
           cb.onSetPlaybackMode(nextMode);
+      } else if (pl.kind == 11) {
+        // Workspace window switcher buttons (PL, CR, PR, BR, MX, SYN)
+        if (pl.auxIdx == 0)
+          visPlaylist = !visPlaylist;
+        else if (pl.auxIdx == 1)
+          visChannelRack = !visChannelRack;
+        else if (pl.auxIdx == 2)
+          visPianoRoll = !visPianoRoll;
+        else if (pl.auxIdx == 3)
+          visBrowser = !visBrowser;
+        else if (pl.auxIdx == 4)
+          visMixer = !visMixer;
+        else if (pl.auxIdx == 5) {
+          visPlugin = !visPlugin;
+          presetDropdownOpen = false;
+        }
+        activeWinId = pl.auxIdx;
+      } else if (pl.kind == 12 && model && model.patterns.length > 0) {
+        int np = model.selectedPatternIndex + pl.auxIdx;
+        if (np < 0)
+          np = cast(int)model.patterns.length - 1;
+        else if (np >= cast(int)model.patterns.length)
+          np = 0;
+        model.selectedPatternIndex = np;
+      }
+      return true;
+    }
+
+    // 2b. Window close buttons (top-right 'x' in FL sub-window headers)
+    foreach_reverse (const ref wc; viewHits.windowCloses) {
+      if (!wc.rc.contains(x, y))
+        continue;
+      if (wc.winId == 0)
+        visPlaylist = false;
+      else if (wc.winId == 1)
+        visChannelRack = false;
+      else if (wc.winId == 2)
+        visPianoRoll = false;
+      else if (wc.winId == 3)
+        visBrowser = false;
+      else if (wc.winId == 4)
+        visMixer = false;
+      else if (wc.winId == 5) {
+        visPlugin = false;
+        presetDropdownOpen = false;
       }
       return true;
     }
@@ -1038,7 +1071,7 @@ class DplugDawView {
       return true;
     }
 
-    // 4. Rotary PBR knobs
+    // 4. Rotary PBR knobs (inside Sylph v2 floating window)
     foreach (const ref kn; knobs) {
       if (!kn.rc.contains(x, y))
         continue;
@@ -1051,10 +1084,11 @@ class DplugDawView {
         dragStartY = y;
         dragStartVal = readParam(activeGenerator(), kn.paramId, kn.defaultVal);
       }
+      activeWinId = 5;
       return true;
     }
 
-    // 5. Vertical ADSR fader bars
+    // 5. Vertical ADSR fader bars (inside Sylph v2 floating window)
     foreach (const ref sl; sliders) {
       DRect hit = DRect(sl.rc.left - 2, sl.rc.top - 4, sl.rc.right + 2, sl.rc
           .bottom + 4);
@@ -1072,37 +1106,135 @@ class DplugDawView {
         dragDefaultVal = sl.defaultVal;
         dragTrackRc = sl.rc;
       }
+      activeWinId = 5;
       return true;
     }
 
-    // 6. Channel Rack rows & 16-step pads
-    foreach (ci, rRc; channelRowRcs) {
-      if (rRc.contains(x, y) && model) {
-        model.selectedChannelIndex = cast(int)ci;
+    // If click falls inside floating Sylph window, absorb it so background views don't fire
+    if (visPlugin && sylphWinRc.contains(x, y)) {
+      activeWinId = 5;
+      return true;
+    }
+
+    // 6. Browser tabs & items
+    foreach (const ref bt; viewHits.browserTabs) {
+      if (bt.rc.contains(x, y)) {
+        activeBrowserCat = bt.cat;
+        activeWinId = 3;
         return true;
       }
     }
-    foreach (si; 0 .. 16) {
-      if (stepRcs[si].contains(x, y) && model && model.selectedChannelIndex >= 0 &&
-          model.selectedChannelIndex < cast(int)model.channels.length) {
-        auto ch = &model.channels[model.selectedChannelIndex];
-        if (si < ch.steps.length) {
-          ch.steps[si] = !ch.steps[si];
+    foreach (const ref bi; viewHits.browserItems) {
+      if (bi.rc.contains(x, y) && model) {
+        activeWinId = 3;
+        if (bi.uri == "builtin://sylph") {
+          visPlugin = true;
+          activeWinId = 5;
+        }
+        model.hintText = "Selected: " ~ bi.name;
+        return true;
+      }
+    }
+
+    // 7. Playlist tools & track mutes
+    foreach (const ref pt; viewHits.playlistTools) {
+      if (pt.rc.contains(x, y) && model) {
+        model.playlistTool = pt.tool;
+        activeWinId = 0;
+        return true;
+      }
+    }
+    foreach (const ref pm; viewHits.playlistMutes) {
+      if (pm.rc.contains(x, y) && model) {
+        foreach (ref tr; model.tracks) {
+          if (tr.index == pm.trackIdx) {
+            tr.muted = !tr.muted;
+            if (cb.onMixerMute !is null)
+              cb.onMixerMute(pm.trackIdx, tr.muted);
+            activeWinId = 0;
+            return true;
+          }
+        }
+      }
+    }
+
+    // 8. Channel Rack (+ SYLPH, channel pill/mute, and 16-step sequencer per row)
+    if (viewHits.channelAddBtnRc.contains(x, y)) {
+      if (cb.onAddSylphChannel !is null)
+        cb.onAddSylphChannel();
+      activeWinId = 1;
+      return true;
+    }
+    foreach (const ref cr; viewHits.channelRows) {
+      if (cr.muteRc.contains(x, y) && model && cr.channelIdx < cast(int)model
+          .channels.length) {
+        model.channels[cr.channelIdx].muted = !model.channels[cr.channelIdx]
+          .muted;
+        activeWinId = 1;
+        return true;
+      }
+      if (cr.pillRc.contains(x, y) && model && cr.channelIdx < cast(int)model
+          .channels.length) {
+        const bool wasSel = model.selectedChannelIndex == cr.channelIdx;
+        model.selectedChannelIndex = cr.channelIdx;
+        if (wasSel || model.channels[cr.channelIdx].uri == "builtin://sylph") {
+          visPlugin = true;
+          activeWinId = 5;
+        } else {
+          activeWinId = 1;
+        }
+        return true;
+      }
+    }
+    foreach (const ref st; viewHits.steps) {
+      if (st.rc.contains(x, y) && model && st.channelIdx >= 0 &&
+          st.channelIdx < cast(int)model.channels.length) {
+        auto ch = &model.channels[st.channelIdx];
+        if (st.stepIdx < ch.steps.length) {
+          ch.steps[st.stepIdx] = !ch.steps[st.stepIdx];
           if (cb.onStepToggle !is null)
-            cb.onStepToggle(model.selectedChannelIndex, si, ch.steps[si]);
+            cb.onStepToggle(st.channelIdx, st.stepIdx, ch.steps[st.stepIdx]);
+          activeWinId = 1;
           return true;
         }
       }
     }
 
-    // 7. Mixer strips (fader + mute + solo)
-    foreach (const ref ms; mixerStrips) {
+    // 9. Piano Roll grid click (toggle/add MIDI note)
+    if (viewHits.pianoGridRc.contains(x, y) && model && viewHits.pianoRowH > 0) {
+      const int row = (y - viewHits.pianoGridRc.top) / viewHits.pianoRowH;
+      const int pitch = viewHits.pianoBaseNote - row;
+      const int step = ((x - viewHits.pianoGridRc.left) * 16) / (
+          viewHits.pianoGridRc.width > 1 ? viewHits.pianoGridRc.width : 1);
+      const uint res = model.activeMidi.resolution > 0 ? model.activeMidi
+        .resolution : 480;
+      const uint tick = cast(uint)(step * (res / 4));
+      if (pitch >= 24 && pitch <= 108) {
+        MidiEvent ev;
+        ev.pitch = cast(uint)pitch;
+        ev.tick = tick;
+        ev.duration_ticks = res / 4;
+        ev.velocity = 104;
+        model.activeMidi.events ~= ev;
+        activeWinId = 2;
+        return true;
+      }
+    }
+
+    // 10. Mixer strips (select + fader + mute + solo)
+    foreach (const ref ms; viewHits.mixerStrips) {
+      if (ms.selectRc.contains(x, y) && model) {
+        model.selectedMixerInsert = ms.trackIdx;
+        activeWinId = 4;
+        return true;
+      }
       if (ms.muteRc.contains(x, y) && model) {
         foreach (ref tr; model.tracks) {
           if (tr.index == ms.trackIdx) {
             tr.muted = !tr.muted;
             if (cb.onMixerMute !is null)
               cb.onMixerMute(ms.trackIdx, tr.muted);
+            activeWinId = 4;
             return true;
           }
         }
@@ -1113,6 +1245,7 @@ class DplugDawView {
             tr.soloed = !tr.soloed;
             if (cb.onMixerSolo !is null)
               cb.onMixerSolo(ms.trackIdx, tr.soloed);
+            activeWinId = 4;
             return true;
           }
         }
@@ -1130,6 +1263,7 @@ class DplugDawView {
         dragKind = 3;
         dragMixerTrack = ms.trackIdx;
         dragTrackRc = ms.faderRc;
+        activeWinId = 4;
         return true;
       }
     }
@@ -1195,11 +1329,20 @@ unittest {
   auto view = new DplugDawView(&model);
   auto img = new OwnedImage!RGBA();
   img.size(1280, 820, 0, 16);
-  view.render(img.toRef());
 
+  // 1. Default FL Studio 2026 workspace (Browser + Playlist + Channel Rack + Piano Roll + Mixer)
+  view.render(img.toRef());
+  assert(view.viewHits.browserTabs.length == 4, "Expected 4 Browser category tabs");
+  assert(view.viewHits.playlistTools.length == 5, "Expected 5 Playlist tools");
+  assert(view.viewHits.channelRows.length >= 4, "Expected Channel Rack rows");
+  assert(view.viewHits.steps.length >= 64, "Expected 16-step sequencer per channel row");
+  assert(view.viewHits.mixerStrips.length >= 5, "Expected Studio Mixer strips");
+
+  // 2. Open floating Sylph v2 hardware synth window and exercise preset dropdown + ADSR fader
+  view.visPlugin = true;
+  view.render(img.toRef());
   assert(view.knobs.length == 33, "Expected 33 PBR knobs across Sylph v2 panel");
   assert(view.sliders.length == 16, "Expected 16 visual ADSR fader bars");
-  assert(view.mixerStrips.length == 13, "Expected Master + 12 Mixer Insert strips");
 
   // Open preset dropdown overlay & click 'Hard Kick' (index 1)
   int paramEmits = 0;

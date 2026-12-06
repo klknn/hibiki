@@ -5,6 +5,7 @@ import dplug.canvas : Canvas, CanvasGradient, FillRule;
 import dplug.graphics.color : RGBA;
 import dplug.graphics.font : fillText, Font, HorizontalAlignment, VerticalAlignment;
 import dplug.graphics.image : ImageRef;
+import gui_d.theme : FlPalette;
 
 /// Axis-aligned integer rectangle used across `gui_dplug` layout and hit-testing.
 struct DRect {
@@ -34,24 +35,85 @@ struct DRect {
   }
 }
 
-/// Studio PBR / Hardware-inspired dark anodized color palette for `gui_dplug`.
+/// Converts `0x00RRGGBB` color from `gui_d.theme.FlPalette` to `dplug.graphics.color.RGBA`.
+RGBA rgbToRgba(uint rgb, ubyte a = 255) pure nothrow @nogc @safe {
+  return RGBA(cast(ubyte)((rgb >> 16) & 0xFF), cast(ubyte)((rgb >> 8) & 0xFF),
+      cast(ubyte)(rgb & 0xFF), a);
+}
+
+/// Studio PBR / FL Studio 2026 color palette for `gui_dplug` synchronized with `gui_d.theme.FlPalette`.
 struct DPalette {
-  RGBA bgRoot = RGBA(15, 18, 24, 255);
-  RGBA bgPanelTop = RGBA(34, 40, 52, 255);
-  RGBA bgPanelBot = RGBA(24, 28, 37, 255);
-  RGBA bgCardTop = RGBA(38, 45, 58, 255);
-  RGBA bgCardBot = RGBA(28, 33, 44, 255);
-  RGBA bgOled = RGBA(10, 13, 19, 255);
-  RGBA bgControl = RGBA(44, 52, 66, 255);
-  RGBA borderSubtle = RGBA(54, 64, 82, 255);
-  RGBA borderLight = RGBA(78, 92, 118, 190);
-  RGBA fgText = RGBA(232, 238, 248, 255);
-  RGBA fgMuted = RGBA(140, 154, 178, 255);
-  RGBA accentCyan = RGBA(50, 184, 255, 255);
-  RGBA accentAmber = RGBA(245, 158, 11, 255);
-  RGBA accentGreen = RGBA(52, 211, 153, 255);
-  RGBA accentPurple = RGBA(167, 139, 250, 255);
-  RGBA accentRed = RGBA(244, 63, 94, 255);
+  RGBA bgRoot = RGBA(27, 31, 36, 255); // bgDesktop
+  RGBA bgToolbar = RGBA(45, 50, 58, 255);
+  RGBA bgToolbarWell = RGBA(36, 41, 49, 255);
+  RGBA bgWindow = RGBA(42, 47, 55, 255);
+  RGBA bgWindowHeader = RGBA(36, 41, 48, 255);
+  RGBA bgWindowHeaderActive = RGBA(52, 59, 69, 255);
+  RGBA bgPanelTop = RGBA(49, 55, 64, 255);
+  RGBA bgPanelBot = RGBA(39, 44, 52, 255);
+  RGBA bgCardTop = RGBA(52, 58, 68, 255);
+  RGBA bgCardBot = RGBA(42, 47, 55, 255);
+  RGBA bgOled = RGBA(22, 26, 32, 255);
+  RGBA bgControl = RGBA(58, 65, 76, 255);
+  RGBA borderSubtle = RGBA(66, 74, 86, 255);
+  RGBA borderStrong = RGBA(21, 24, 28, 255);
+  RGBA borderLight = RGBA(94, 106, 124, 190);
+  RGBA fgText = RGBA(232, 236, 242, 255);
+  RGBA fgMuted = RGBA(150, 160, 172, 255);
+  RGBA fgDim = RGBA(102, 112, 124, 255);
+  RGBA accentOrange = RGBA(255, 143, 45, 255);
+  RGBA accentCyan = RGBA(62, 214, 196, 255);
+  RGBA accentAmber = RGBA(255, 190, 59, 255);
+  RGBA accentGreen = RGBA(76, 224, 122, 255);
+  RGBA accentPurple = RGBA(155, 114, 207, 255);
+  RGBA accentRed = RGBA(242, 76, 76, 255);
+  RGBA accentBlue = RGBA(82, 148, 226, 255);
+  RGBA stepGroupA = RGBA(66, 73, 84, 255);
+  RGBA stepGroupB = RGBA(92, 73, 78, 255);
+  RGBA stepActive = RGBA(216, 220, 228, 255);
+  RGBA ledOff = RGBA(29, 33, 39, 255);
+  RGBA clipPattern = RGBA(56, 87, 112, 255);
+  RGBA clipAudio = RGBA(41, 91, 85, 255);
+  RGBA clipAutomation = RGBA(89, 67, 109, 255);
+  RGBA noteFill = RGBA(108, 224, 134, 255);
+
+  static DPalette fromFlPalette(FlPalette fl) pure nothrow @nogc @safe {
+    DPalette p;
+    p.bgRoot = rgbToRgba(fl.bgDesktop);
+    p.bgToolbar = rgbToRgba(fl.bgToolbar);
+    p.bgToolbarWell = rgbToRgba(fl.bgToolbarWell);
+    p.bgWindow = rgbToRgba(fl.bgWindow);
+    p.bgWindowHeader = rgbToRgba(fl.bgWindowHeader);
+    p.bgWindowHeaderActive = rgbToRgba(fl.bgWindowHeaderActive);
+    p.bgPanelTop = rgbToRgba(fl.bgPanel);
+    p.bgPanelBot = rgbToRgba(fl.bgPanelAlt);
+    p.bgCardTop = rgbToRgba(fl.bgPanel);
+    p.bgCardBot = rgbToRgba(fl.bgWindow);
+    p.bgOled = rgbToRgba(fl.bgLcd);
+    p.bgControl = rgbToRgba(fl.bgControl);
+    p.borderSubtle = rgbToRgba(fl.borderSubtle);
+    p.borderStrong = rgbToRgba(fl.borderStrong);
+    p.borderLight = rgbToRgba(fl.bgControlHover, 200);
+    p.fgText = rgbToRgba(fl.fgText);
+    p.fgMuted = rgbToRgba(fl.fgMuted);
+    p.fgDim = rgbToRgba(fl.fgDim);
+    p.accentOrange = rgbToRgba(fl.accentOrange);
+    p.accentCyan = rgbToRgba(fl.accentCyan);
+    p.accentAmber = rgbToRgba(fl.accentAmber);
+    p.accentGreen = rgbToRgba(fl.accentGreen);
+    p.accentPurple = rgbToRgba(fl.accentPurple);
+    p.accentRed = rgbToRgba(fl.accentRed);
+    p.accentBlue = rgbToRgba(fl.accentBlue);
+    p.stepGroupA = rgbToRgba(fl.stepGroupA);
+    p.stepGroupB = rgbToRgba(fl.stepGroupB);
+    p.stepActive = rgbToRgba(fl.stepActive);
+    p.ledOff = rgbToRgba(fl.ledOff);
+    p.clipPattern = rgbToRgba(fl.clipPattern);
+    p.clipAudio = rgbToRgba(fl.clipAudio);
+    p.clipAutomation = rgbToRgba(fl.clipAutomation);
+    p.noteFill = rgbToRgba(fl.noteFill);
+    return p;
+  }
 }
 
 /// Holds bundled `dplug.graphics.font.Font` instances loaded via `string_imports` (zero FreeType).
@@ -125,6 +187,23 @@ void drawRoundedRect(ref Canvas c, DRect rc, float radius, RGBA col) nothrow @no
   c.fillStyle(col);
   traceRoundedRect(c, rc.left, rc.top, rc.width, rc.height, radius);
   c.fill();
+}
+
+/// Draws a filled rounded rectangle with a crisp border ring.
+void drawRoundedRect(ref Canvas c, DRect rc, float radius, RGBA fillCol,
+    RGBA borderCol, float borderWidth) nothrow @nogc {
+  if (rc.width <= 0 || rc.height <= 0)
+    return;
+  c.fillStyle(borderCol);
+  traceRoundedRect(c, rc.left, rc.top, rc.width, rc.height, radius);
+  c.fill();
+  const float bw = borderWidth > 0.5f ? borderWidth : 1.0f;
+  if (rc.width > bw * 2 && rc.height > bw * 2) {
+    c.fillStyle(fillCol);
+    traceRoundedRect(c, rc.left + bw, rc.top + bw, rc.width - bw * 2,
+        rc.height - bw * 2, radius > bw ? radius - bw : 0.0f);
+    c.fill();
+  }
 }
 
 /// Draws a metallic hardware card with vertical gradient, subtle drop shadow, and top accent edge.
@@ -209,13 +288,23 @@ void drawArcRing(ref Canvas c, float cx, float cy, float rOuter, float rInner,
 }
 
 /// Draws a PBR-inspired machined metallic rotary knob with glowing value arc and pointer.
-void drawPbrKnob(ref Canvas c, float cx, float cy, float r, float normVal, RGBA accent) nothrow @nogc {
+void drawPbrKnob(ref Canvas c, float cx, float cy, float r, float normVal,
+    RGBA accent, bool bipolar = false) nothrow @nogc {
   if (r < 5.0f)
     return;
   const float v = clamp01(normVal);
   // Track arc background (135 deg .. 405 deg)
   drawArcRing(c, cx, cy, r + 3.8f, r + 1.2f, 135.0f, 405.0f, RGBA(18, 22, 30, 220));
-  if (v > 0.008f) {
+  if (bipolar) {
+    const float midDeg = 270.0f;
+    const float valDeg = 135.0f + 270.0f * v;
+    const float a0 = valDeg < midDeg ? valDeg : midDeg;
+    const float a1 = valDeg > midDeg ? valDeg : midDeg;
+    if (a1 - a0 > 2.0f) {
+      drawArcRing(c, cx, cy, r + 4.8f, r + 0.6f, a0, a1, withAlpha(accent, 72));
+      drawArcRing(c, cx, cy, r + 3.8f, r + 1.2f, a0, a1, accent);
+    }
+  } else if (v > 0.008f) {
     const float endDeg = 135.0f + 270.0f * v;
     // Soft outer halo + crisp glowing value arc
     drawArcRing(c, cx, cy, r + 4.8f, r + 0.6f, 135.0f, endDeg, withAlpha(accent, 72));
@@ -324,4 +413,41 @@ void drawTextCenter(ImageRef!RGBA surf, Font fnt, DRect rc, const(char)[] text,
     return;
   surf.fillText(fnt, text, sizePx, 0.0f, col, rc.midX, rc.midY,
       HorizontalAlignment.center, VerticalAlignment.center);
+}
+
+/// Draws an FL Studio 2026 sub-window frame (24px header bar + border) and returns the inner body rect.
+DRect drawWindowFrame(ref Canvas c, ref ImageRef!RGBA surf, ref DFontBank fonts,
+    DRect rc, const(char)[] title, bool active, RGBA accentDot,
+    ref const DPalette pal, out DRect closeRc) nothrow @nogc {
+  const int hdrH = 24;
+  drawRoundedRect(c, rc, 4.0f, pal.bgWindow, pal.borderStrong, 1.0f);
+  DRect hdrRc = DRect(rc.left + 1, rc.top + 1, rc.right - 1, rc.top + hdrH);
+  c.fillStyle(active ? pal.bgWindowHeaderActive : pal.bgWindowHeader);
+  c.fillRect(hdrRc.left, hdrRc.top, hdrRc.width, hdrRc.height);
+  if (active) {
+    c.fillStyle(withAlpha(accentDot, 220));
+    c.fillRect(hdrRc.left, hdrRc.top, hdrRc.width, 2.0f);
+  }
+  c.fillStyle(pal.borderStrong);
+  c.fillRect(rc.left + 1, rc.top + hdrH, rc.width - 2, 1.0f);
+
+  drawLedDot(c, hdrRc.left + 10.0f, hdrRc.midY, 3.5f, active, accentDot);
+  drawTextLeft(surf, fonts.bold, DRect(hdrRc.left + 18, hdrRc.top,
+      hdrRc.right - 26, hdrRc.bottom), title, 11.0f, active ? pal.fgText : pal
+      .fgMuted, 2.0f);
+
+  closeRc = DRect(hdrRc.right - 22, hdrRc.top + 3, hdrRc.right - 4, hdrRc.bottom - 3);
+  drawTextCenter(surf, fonts.bold, closeRc, "x", 11.0f, pal.fgMuted);
+  return DRect(rc.left + 1, rc.top + hdrH + 1, rc.right - 1, rc.bottom - 1);
+}
+
+/// Draws an FL Studio playhead downward triangle at `(x, topY)`.
+void drawPlayheadTriangle(ref Canvas c, float x, float topY, RGBA col) nothrow @nogc {
+  c.fillStyle(col);
+  c.beginPath();
+  c.moveTo(x - 5.0f, topY);
+  c.lineTo(x + 5.0f, topY);
+  c.lineTo(x, topY + 7.0f);
+  c.closePath();
+  c.fill();
 }

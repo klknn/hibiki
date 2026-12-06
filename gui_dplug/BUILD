@@ -12,6 +12,7 @@ d_library(
     srcs = [
         "dplug_daw_view.d",
         "dplug_theme.d",
+        "dplug_views.d",
     ],
     string_imports = BUNDLED_UI_FONTS,
     deps = [
@@ -67,6 +68,7 @@ d_test(
     srcs = [
         "dplug_daw_view.d",
         "dplug_theme.d",
+        "dplug_views.d",
     ],
     string_imports = BUNDLED_UI_FONTS,
     deps = [

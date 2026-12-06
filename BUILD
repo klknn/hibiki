@@ -621,6 +621,7 @@ d_dub_json(
         "//dproto",
         "//engine:hbk-play",
         "//gui_d:hibiki_gui",
+        "//gui_dplug:hibiki_dplug",
         "//pb:commands_d_proto",
         "//pb:core_d_proto",
         "//pb:notifications_d_proto",

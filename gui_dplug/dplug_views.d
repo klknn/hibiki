@@ -1,10 +1,11 @@
 module gui_dplug.dplug_views;
 
+import core.stdc.math : ceil, lround;
 import dplug.canvas : Canvas;
 import dplug.graphics.color : RGBA;
 import dplug.graphics.image : ImageRef;
 import gui_d.transport_model : BrowserCategory, ChannelState, EditorTool,
-  PlaylistClipKind, TrackStripState, TransportModel;
+  PlaylistClipKind, TimelineClipState, TrackStripState, TransportModel;
 import gui_dplug.dplug_icons : drawSvgIcon, DSvgIcon;
 import gui_dplug.dplug_theme : clamp01, DFontBank, DPalette, drawHardwareCard,
   drawLedDot, drawPbrKnob, drawPlayheadTriangle, drawRoundedRect,
@@ -240,6 +241,98 @@ void renderBrowserPanel(ref Canvas c, ref ImageRef!RGBA surf, ref DFontBank font
   }
 }
 
+private struct MiniNoteBar {
+  double normStart;
+  double normEnd;
+  int pitch;
+}
+
+/// Collects pattern step & MIDI note preview bars for a Playlist Pattern Clip (matching `gui_d.timeline_view`).
+private void collectPatternPreviewBars(const(TransportModel)* model,
+    ref const(TimelineClipState) clip, out MiniNoteBar[] outBars) @safe {
+  if (!model || clip.patternIndex < 0 || clip.patternIndex >= cast(int)model
+      .patterns.length)
+    return;
+  const ref pat = model.patterns[clip.patternIndex];
+  const int patLen = (pat.lengthSteps >= 1 && pat.lengthSteps <= 64) ? pat
+    .lengthSteps : 16;
+  const double patBeats = patLen * 0.25;
+  const double bpm = model.bpm > 20.0 ? model.bpm : 140.0;
+  const double clipBeats = clip.durationSec * (bpm / 60.0);
+  if (clipBeats <= 0.0 || patBeats <= 0.0)
+    return;
+
+  struct RawBar {
+    double b0;
+    double b1;
+    int pitch;
+  }
+
+  RawBar[] raw;
+  void appendCh(int chIdx, const(bool)[] steps, const(float)[] pitches, const(MidiEvent)[] notes) {
+    if (notes.length > 0) {
+      foreach (const ref ev; notes) {
+        if (ev.cc_number != 0 || ev.velocity == 0)
+          continue;
+        const double b0 = cast(double)ev.tick / 480.0;
+        const double dur = (ev.duration_ticks > 0 ? cast(double)ev.duration_ticks : 120.0) / 480.0;
+        raw ~= RawBar(b0, b0 + dur, cast(int)ev.pitch);
+      }
+      return;
+    }
+    const int basePitch = 48 + (chIdx % 8) * 3;
+    foreach (s; 0 .. patLen) {
+      if (s < cast(int)steps.length && steps[s]) {
+        int p = basePitch;
+        if (s < cast(int)pitches.length) {
+          p += cast(int)(pitches[s] * 12.0f);
+        }
+        raw ~= RawBar(s * 0.25, s * 0.25 + 0.22, p);
+      }
+    }
+  }
+
+  if (clip.patternIndex == model.selectedPatternIndex) {
+    foreach (const ref ch; model.channels) {
+      appendCh(ch.index, ch.steps[], ch.stepPitches[], ch.notes);
+    }
+  } else {
+    foreach (const ref cp; pat.channelSteps) {
+      appendCh(cp.channelIndex, cp.steps[], cp.stepPitches[], cp.notes);
+    }
+  }
+  if (raw.length == 0)
+    return;
+
+  int reps = cast(int)ceil(clipBeats / patBeats);
+  if (reps < 1)
+    reps = 1;
+  if (reps > 16)
+    reps = 16;
+  foreach (rep; 0 .. reps) {
+    const double baseB = rep * patBeats;
+    foreach (const ref rb; raw) {
+      const double t0 = baseB + rb.b0;
+      if (t0 >= clipBeats)
+        continue;
+      double t1 = baseB + rb.b1;
+      if (t1 > clipBeats)
+        t1 = clipBeats;
+      if (t1 > t0)
+        outBars ~= MiniNoteBar(t0 / clipBeats, t1 / clipBeats, rb.pitch);
+    }
+  }
+}
+
+private string midiNoteName(int pitch) pure @safe {
+  static immutable string[12] NAMES = [
+    "C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B"
+  ];
+  const int m = ((pitch % 12) + 12) % 12;
+  const int oct = (pitch / 12) - 1;
+  return format("%s%d", NAMES[m], oct);
+}
+
 /// Renders the FL Studio 2026 Playlist (Arrangement) window with ruler, tracks, clips, and playhead.
 void renderPlaylistView(ref Canvas c, ref ImageRef!RGBA surf, ref DFontBank fonts,
     ref const DPalette pal, const(TransportModel)* model, DRect rc,
@@ -317,7 +410,7 @@ void renderPlaylistView(ref Canvas c, ref ImageRef!RGBA surf, ref DFontBank font
   }
 
   // Track lanes (Tracks 1..N)
-  const int rowH = 30;
+  const int rowH = 38;
   hits.playlistRowH = rowH;
   const int maxRows = gridRc.height / rowH;
   foreach (r; 0 .. maxRows) {
@@ -374,31 +467,121 @@ void renderPlaylistView(ref Canvas c, ref ImageRef!RGBA surf, ref DFontBank font
         const int drawX1 = (cx0 + cw) > gridRc.right ? gridRc.right : (cx0 + cw);
         if (drawX1 - drawX0 < 4)
           continue;
-        DRect clRc = DRect(drawX0, ry0 + 2, drawX1 - 1, ry1 - 3);
+        DRect clRc = DRect(drawX0, ry0 + 2, drawX1 - 1, ry1 - 2);
         RGBA baseCol = clip.kind == PlaylistClipKind.AUDIO ? pal.clipAudio
           : (clip.kind == PlaylistClipKind.AUTOMATION ?
               pal.clipAutomation : rgbToRgba(clip.color));
-        drawRoundedRect(c, clRc, 3.0f, withAlpha(baseCol, clip.muted ?
-            110 : 210), withAlpha(pal.fgText, 120), 1.0f);
-        // Header strip inside clip
-        c.fillStyle(withAlpha(baseCol, 255));
-        c.fillRect(clRc.left + 1, clRc.top + 1, clRc.width - 2, 10.0f);
-        drawTextLeft(surf, fonts.bold, DRect(clRc.left + 3, clRc.top,
-            clRc.right - 2, clRc.top + 12), clip.name, 8.2f, pal.fgText, 1.0f);
-        // Mini waveform or step dots inside clip body
-        if (clip.waveform.length >= 4 && clRc.width > 12) {
-          const float cy = clRc.top + 18.0f;
-          const int nw = clRc.width - 6;
-          foreach (px; 0 .. nw) {
-            const size_t idx = (cast(size_t)px * clip.waveform.length) / cast(size_t)nw;
-            float s = clip.waveform[idx];
-            if (s < 0)
-              s = -s;
-            if (s > 1.0f)
-              s = 1.0f;
-            const float h = s * 6.5f;
-            c.fillStyle(withAlpha(pal.fgText, 180));
-            c.fillRect(clRc.left + 3 + px, cy - h, 1.0f, h * 2.0f + 1.0f);
+        if (clip.muted)
+          baseCol = pal.bgPanelBot;
+        // Translucent clip body so grid lines stay subtly visible, matching `gui_d/timeline_view.d`
+        drawRoundedRect(c, clRc, 3.0f, withAlpha(baseCol, clip.muted ? 95 : 155),
+            withAlpha(pal.fgText, 115), 1.0f);
+        // Opaque clip header strip
+        const int hdrH = 13;
+        c.fillStyle(withAlpha(baseCol, 245));
+        c.fillRect(clRc.left + 1, clRc.top + 1, clRc.width - 2, hdrH);
+        c.fillStyle(withAlpha(pal.fgText, 45));
+        c.fillRect(clRc.left + 1, clRc.top + 1, clRc.width - 2, 1.0f);
+        drawTextLeft(surf, fonts.bold, DRect(clRc.left + 3, clRc.top + 1,
+            clRc.right - 2, clRc.top + hdrH + 1), clip.name, 8.4f, clip.muted ?
+            pal.fgDim : pal.fgText, 1.0f);
+
+        // WRP pill on Audio clips
+        if (clip.kind == PlaylistClipKind.AUDIO && clRc.width >= 60) {
+          DRect wrpRc = DRect(clRc.right - 30, clRc.top + 2, clRc.right - 3, clRc
+              .top + hdrH - 1);
+          const bool warped = clip.warpMode != 0;
+          drawRoundedRect(c, wrpRc, 2.0f, warped ? pal.accentAmber : pal
+              .bgPanelTop);
+          drawTextCenter(surf, fonts.bold, wrpRc, "WRP", 7.5f, warped ? RGBA(16,
+              18, 22, 255) : pal.fgDim);
+        }
+
+        const int bodyTop = clRc.top + hdrH + 2;
+        const int bodyBot = clRc.bottom - 2;
+        const int bodyH = bodyBot - bodyTop;
+        const int bodyW = clRc.width - 6;
+
+        if (bodyH >= 6 && bodyW >= 8) {
+          if (clip.kind == PlaylistClipKind.AUDIO && clip.waveform.length >= 4) {
+            // Dual-tone audio waveform (translucent peak body + crisp bright core + center axis)
+            const float cy = bodyTop + bodyH * 0.5f;
+            const float amp = bodyH * 0.46f;
+            c.fillStyle(withAlpha(pal.fgDim, 110));
+            c.fillRect(clRc.left + 3, cy, bodyW, 1.0f);
+            const RGBA wCol = clip.muted ? pal.fgDim : pal.accentCyan;
+            foreach (px; 0 .. bodyW) {
+              const size_t idx = (cast(size_t)px * clip.waveform.length) / cast(size_t)bodyW;
+              float s = clip.waveform[idx];
+              if (s < 0)
+                s = -s;
+              if (s > 1.0f)
+                s = 1.0f;
+              const float h = s * amp;
+              c.fillStyle(withAlpha(wCol, 110));
+              c.fillRect(clRc.left + 3 + px, cy - h, 1.0f, h * 2.0f + 1.0f);
+              const float hc = h * 0.62f;
+              c.fillStyle(wCol);
+              c.fillRect(clRc.left + 3 + px, cy - hc, 1.0f, hc * 2.0f + 1.0f);
+            }
+          } else if (clip.kind == PlaylistClipKind.AUTOMATION) {
+            // Anti-aliased amber automation spline + circular white control nodes
+            const RGBA envCol = clip.muted ? pal.fgDim : pal.accentAmber;
+            if (clip.autoPoints.length >= 2) {
+              foreach (i; 0 .. clip.autoPoints.length - 1) {
+                const auto p0 = clip.autoPoints[i];
+                const auto p1 = clip.autoPoints[i + 1];
+                const float x0 = clRc.left + 3 + cast(float)(p0.normTime * bodyW);
+                const float y0 = bodyBot - p0.value * bodyH;
+                const float x1 = clRc.left + 3 + cast(float)(p1.normTime * bodyW);
+                const float y1 = bodyBot - p1.value * bodyH;
+                drawSegment(c, x0, y0, x1, y1, 1.8f, envCol);
+              }
+              foreach (const ref pt; clip.autoPoints) {
+                const float nx = clRc.left + 3 + cast(float)(pt.normTime * bodyW);
+                const float ny = bodyBot - pt.value * bodyH;
+                c.fillStyle(pal.bgOled);
+                c.fillCircle(nx, ny, 3.2f);
+                c.fillStyle(pal.fgText);
+                c.fillCircle(nx, ny, 2.2f);
+              }
+            }
+          } else if (clip.kind == PlaylistClipKind.PATTERN || clip.kind == PlaylistClipKind
+              .MIDI) {
+            // Mini Pattern / MIDI note bars matching `gui_d/timeline_view.d`
+            MiniNoteBar[] bars;
+            collectPatternPreviewBars(model, clip, bars);
+            if (bars.length > 0) {
+              int minP = bars[0].pitch;
+              int maxP = bars[0].pitch;
+              foreach (const ref b; bars) {
+                if (b.pitch < minP)
+                  minP = b.pitch;
+                if (b.pitch > maxP)
+                  maxP = b.pitch;
+              }
+              const int pRange = (maxP - minP > 12) ? (maxP - minP) : 12;
+              const int effMin = minP - (pRange - (maxP - minP)) / 2;
+              const float noteH = 3.0f;
+              const float spanY = bodyH - noteH;
+              const RGBA nCol = clip.muted ? pal.fgDim : pal.noteFill;
+              const RGBA aCol = clip.muted ? pal.fgDim : pal.accentGreen;
+              foreach (const ref b; bars) {
+                const float bx0 = clRc.left + 3 + cast(float)(b.normStart * bodyW);
+                float bx1 = clRc.left + 3 + cast(float)(b.normEnd * bodyW);
+                if (bx1 < bx0 + 3.0f)
+                  bx1 = bx0 + 3.0f;
+                if (bx1 > clRc.right - 2)
+                  bx1 = clRc.right - 2;
+                const float normP = clamp01(cast(float)(b.pitch - effMin) / cast(
+                    float)pRange);
+                const float by = bodyBot - noteH - normP * spanY;
+                c.fillStyle(nCol);
+                c.fillRect(bx0, by, bx1 - bx0, noteH);
+                c.fillStyle(aCol);
+                c.fillRect(bx0, by, 2.0f, noteH);
+              }
+            }
           }
         }
       }
@@ -553,10 +736,10 @@ void renderPianoRollView(ref Canvas c, ref ImageRef!RGBA surf, ref DFontBank fon
   c.fillStyle(pal.bgWindowHeader);
   c.fillRect(body.left, body.top, keyW, rulerH);
 
-  // Determine visible pitch rows
-  const int rowH = 12;
+  // Determine visible pitch rows (14px rows so note names C4/G4 fit cleanly inside bars)
+  const int rowH = 14;
   const int numRows = gridRc.height / rowH;
-  const int topNote = 76; // E5 down to G3
+  const int topNote = 74; // D5 down to F3
   hits.pianoBaseNote = topNote;
   hits.pianoNumRows = numRows;
   hits.pianoRowH = rowH;
@@ -610,13 +793,62 @@ void renderPianoRollView(ref Canvas c, ref ImageRef!RGBA surf, ref DFontBank fon
     }
   }
 
-  // Velocity lane background
+  // Velocity lane background with 50% / 100% reference lines
   c.fillStyle(pal.bgOled);
   c.fillRect(body.left, velRc.top, body.width, velRc.height);
   c.fillStyle(pal.borderSubtle);
   c.fillRect(body.left, velRc.top, body.width, 1.0f);
+  c.fillStyle(withAlpha(pal.borderSubtle, 90));
+  c.fillRect(gridRc.left, velRc.top + 8, gridRc.width, 1.0f);
+  c.fillRect(gridRc.left, velRc.top + (velRc.height + 5) / 2, gridRc.width, 1.0f);
   drawTextCenter(surf, fonts.bold, DRect(body.left, velRc.top, body.left + keyW,
-      velRc.bottom), "VEL", 8.5f, pal.fgMuted);
+      velRc.bottom), "Velocity", 8.2f, pal.fgMuted);
+
+  // 4b. Ghost Notes from sibling channels in the active pattern (matching `gui_d/piano_roll.d`)
+  if (model && model.ghostNotesEnabled) {
+    foreach (ci, const ref gch; model.channels) {
+      if (cast(int)ci == model.selectedChannelIndex)
+        continue;
+      foreach (st; 0 .. 16) {
+        if (st >= cast(int)gch.steps.length || !gch.steps[st])
+          continue;
+        const int gp = 60 + cast(int)(gch.stepPitches[st] * 12.0f) + (cast(int)ci % 4) * 2;
+        const int gr = topNote - gp;
+        if (gr < 0 || gr >= numRows)
+          continue;
+        const float gx0 = gridRc.left + st * stepW + 1.0f;
+        const float gw = stepW * 0.85f;
+        c.fillStyle(withAlpha(pal.fgMuted, 64));
+        c.fillRect(gx0, gridRc.top + gr * rowH + 2, gw, rowH - 4);
+      }
+    }
+  }
+
+  // Helper to draw an FL Studio 2026 Piano Roll MIDI note bar (border + brighter attack + note name)
+  void drawMidiNoteBar(DRect nRc, int pitch, float velFrac, float stemX) {
+    drawRoundedRect(c, nRc, 2.5f, pal.noteFill, pal.borderStrong, 1.0f);
+    // Brighter left attack cap (4px) + subtle top highlight
+    const int atkW = nRc.width > 6 ? 4 : (nRc.width - 2);
+    if (atkW > 0) {
+      c.fillStyle(pal.accentGreen);
+      c.fillRect(nRc.left + 1, nRc.top + 1, atkW, nRc.height - 2);
+    }
+    c.fillStyle(RGBA(235, 255, 240, 80));
+    c.fillRect(nRc.left + 1, nRc.top + 1, nRc.width - 2, 1.0f);
+    if (nRc.width >= 22 && nRc.height >= 10) {
+      drawTextLeft(surf, fonts.bold, DRect(nRc.left + 5, nRc.top, nRc.right - 2,
+          nRc.bottom), midiNoteName(pitch), 8.2f, RGBA(18, 28, 22, 255), 1.0f);
+    }
+    // Velocity stem + glowing lollipop cap
+    const float vh = clamp01(velFrac) * (velRc.height - 11.0f);
+    const float stemTop = velRc.bottom - 3.0f - vh;
+    c.fillStyle(pal.noteFill);
+    c.fillRect(stemX + 2.0f, stemTop, 2.5f, vh);
+    c.fillStyle(pal.borderStrong);
+    c.fillCircle(stemX + 3.25f, stemTop, 3.2f);
+    c.fillStyle(pal.noteFill);
+    c.fillCircle(stemX + 3.25f, stemTop, 2.2f);
+  }
 
   // Render notes from `model.activeMidi.events` (or fallback from active channel's steps)
   const int res = (model && model.activeMidi.resolution > 0) ? model.activeMidi
@@ -624,6 +856,8 @@ void renderPianoRollView(ref Canvas c, ref ImageRef!RGBA surf, ref DFontBank fon
   const float ticksPerStep = cast(float)res * 0.25f;
   if (model && model.activeMidi.events.length > 0) {
     foreach (const ref ev; model.activeMidi.events) {
+      if (ev.cc_number != 0 || ev.velocity == 0)
+        continue;
       const int r = topNote - cast(int)ev.pitch;
       if (r < 0 || r >= numRows)
         continue;
@@ -636,14 +870,7 @@ void renderPianoRollView(ref Canvas c, ref ImageRef!RGBA surf, ref DFontBank fon
           cast(int)(x0 + nw) - 1, gridRc.top + (r + 1) * rowH - 1);
       if (nRc.right <= gridRc.left || nRc.left >= gridRc.right)
         continue;
-      drawRoundedRect(c, nRc, 2.0f, pal.noteFill, RGBA(24, 52, 32, 255), 1.0f);
-
-      // Velocity bar
-      const float velFrac = clamp01(cast(float)ev.velocity / 127.0f);
-      const float vh = velFrac * (velRc.height - 8.0f);
-      c.fillStyle(pal.noteFill);
-      c.fillRect(x0 + 2.0f, velRc.bottom - 3.0f - vh, 3.0f, vh);
-      drawLedDot(c, x0 + 3.5f, velRc.bottom - 3.0f - vh, 2.5f, true, pal.fgText);
+      drawMidiNoteBar(nRc, cast(int)ev.pitch, cast(float)ev.velocity / 127.0f, x0);
     }
   } else if (model && model.selectedChannelIndex >= 0 &&
       model.selectedChannelIndex < cast(int)model.channels.length) {
@@ -651,18 +878,25 @@ void renderPianoRollView(ref Canvas c, ref ImageRef!RGBA surf, ref DFontBank fon
     foreach (st; 0 .. 16) {
       if (!ch.steps[st])
         continue;
-      const int note = 60 + ((st % 4) == 0 ? 0 : ((st % 4) == 2 ? 7 : 12));
+      const int note = 60 + cast(int)(ch.stepPitches[st] * 12.0f);
       const int r = topNote - note;
       if (r < 0 || r >= numRows)
         continue;
       const float x0 = gridRc.left + st * stepW;
       DRect nRc = DRect(cast(int)x0 + 1, gridRc.top + r * rowH + 1,
           cast(int)(x0 + stepW) - 1, gridRc.top + (r + 1) * rowH - 1);
-      drawRoundedRect(c, nRc, 2.0f, pal.noteFill, RGBA(24, 52, 32, 255), 1.0f);
-      const float vh = clamp01(ch.stepVelocities[st]) * (velRc.height - 8.0f);
-      c.fillStyle(pal.noteFill);
-      c.fillRect(x0 + 2.0f, velRc.bottom - 3.0f - vh, 3.0f, vh);
+      drawMidiNoteBar(nRc, note, ch.stepVelocities[st], x0);
     }
+  }
+
+  // Playhead triangle & vertical orange line in Piano Roll
+  const double prBpm = (model && model.bpm > 20.0) ? model.bpm : 140.0;
+  const double prBeats = (model ? model.playheadPosSec : 0.0) * (prBpm / 60.0);
+  const float prPhX = gridRc.left + cast(float)(prBeats * 4.0) * stepW;
+  if (prPhX >= gridRc.left && prPhX <= gridRc.right) {
+    drawPlayheadTriangle(c, prPhX, rulerRc.bottom - 7.0f, pal.accentOrange);
+    c.fillStyle(withAlpha(pal.accentOrange, 210));
+    c.fillRect(prPhX, rulerRc.bottom, 1.5f, gridRc.height);
   }
 }
 

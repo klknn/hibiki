@@ -1,7 +1,7 @@
 module gui_dplug.main;
 
 import bindbc.sdl;
-import core.stdc.string : memcpy;
+import core.stdc.string : memcpy, strlen;
 import core.sync.mutex : Mutex;
 import dplug.graphics.color : RGBA;
 import dplug.graphics.image : OwnedImage, toRef;
@@ -58,7 +58,9 @@ private int renderHeadlessScreenshot(string outPath, int w, int h, string openPl
   initDefaultModel(model);
   model.hintText = "Hibiki DAW // FL Studio 2026 — dplug:canvas";
   auto view = new DplugDawView(&model);
-  if (openPluginUri.length > 0 && model.channels.length > 0) {
+  if (openPluginUri == "modal:settings") {
+    view.modal.openSettings();
+  } else if (openPluginUri.length > 0 && model.channels.length > 0) {
     model.channels[0].uri = openPluginUri;
     model.channels[0].generatorPlugin = TransportModel.makeDefaultPluginSlot(
         model.channels[0].name, openPluginUri, true, 0);
@@ -263,7 +265,12 @@ int main(string[] args) {
   }
 
   ensureSurface(winW, winH);
+  SDL_StartTextInput();
+  scope (exit)
+    SDL_StopTextInput();
 
+  int mouseX = 0;
+  int mouseY = 0;
   bool running = true;
   SDL_Event ev;
   while (running) {
@@ -276,16 +283,48 @@ int main(string[] args) {
         ensureSurface(winW, winH);
         view.markDirty();
       } else if (ev.type == SDL_MOUSEBUTTONDOWN) {
-        if (view.onMouseDown(ev.button.x, ev.button.y, ev.button.button == SDL_BUTTON_RIGHT)) {
+        mouseX = ev.button.x;
+        mouseY = ev.button.y;
+        if (view.onMouseDown(mouseX, mouseY, ev.button.button == SDL_BUTTON_RIGHT)) {
           view.markDirty();
         }
       } else if (ev.type == SDL_MOUSEMOTION) {
-        if (view.onMouseMove(ev.motion.x, ev.motion.y)) {
+        mouseX = ev.motion.x;
+        mouseY = ev.motion.y;
+        if (view.onMouseMove(mouseX, mouseY)) {
           view.markDirty();
         }
       } else if (ev.type == SDL_MOUSEBUTTONUP) {
         view.onMouseUp();
         view.markDirty();
+      } else if (ev.type == SDL_MOUSEWHEEL) {
+        if (view.onMouseWheel(mouseX, mouseY, ev.wheel.y)) {
+          view.markDirty();
+        }
+      } else if (ev.type == SDL_TEXTINPUT) {
+        const size_t len = strlen(ev.text.text.ptr);
+        if (len > 0 && view.onTextInput(ev.text.text[0 .. len])) {
+          view.markDirty();
+        }
+      } else if (ev.type == SDL_KEYDOWN) {
+        const auto sym = ev.key.keysym.sym;
+        const auto mod = ev.key.keysym.mod;
+        const bool ctrlCmd = (mod & (KMOD_CTRL | KMOD_GUI)) != 0;
+        const bool shift = (mod & KMOD_SHIFT) != 0;
+        int kc = 0;
+        if (sym == SDLK_BACKSPACE)
+          kc = 8;
+        else if (sym == SDLK_RETURN || sym == SDLK_KP_ENTER)
+          kc = 13;
+        else if (sym == SDLK_ESCAPE)
+          kc = 27;
+        else if (sym == SDLK_SPACE)
+          kc = 32;
+        else if (sym >= 32 && sym < 127)
+          kc = cast(int)sym;
+        if (kc != 0 && view.onKeyDown(kc, ctrlCmd, shift)) {
+          view.markDirty();
+        }
       }
     }
 

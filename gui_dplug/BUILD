@@ -15,6 +15,7 @@ d_library(
         "dplug_icons.d",
         "dplug_theme.d",
         "dplug_views.d",
+        "dplug_widgets.d",
     ],
     string_imports = BUNDLED_UI_FONTS,
     deps = [
@@ -73,6 +74,7 @@ d_test(
         "dplug_icons.d",
         "dplug_theme.d",
         "dplug_views.d",
+        "dplug_widgets.d",
     ],
     string_imports = BUNDLED_UI_FONTS,
     deps = [

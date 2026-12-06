@@ -12,8 +12,11 @@ import gui_dplug.dplug_theme : clamp01, DFontBank, DPalette, drawHardwareCard,
   drawSegment, drawTextCenter, drawTextLeft,
   drawVerticalFaderBar, drawWindowFrame, drawWindowFrameChrome, DRect,
   fillRectFast, rgbToRgba, withAlpha;
+import gui_dplug.dplug_widgets : DTextField, renderHorizontalScrollBar, renderVerticalScrollBar;
 import pb.core : MidiEvent;
+import std.algorithm : canFind;
 import std.format : format;
+import std.uni : toLower;
 
 /// Hit-test targets collected each frame by `dplug_views` for mouse interaction.
 struct ViewHitLists {
@@ -152,10 +155,11 @@ private immutable BrowserEntry[] DEFAULT_BROWSER_ENTRIES = [
       .PLUGINS),
 ];
 
-/// Renders the FL Studio 2026 left-docked Browser panel with category tabs, tree, and sample preview.
+/// Renders the FL Studio 2026 left-docked Browser panel with category tabs, live search, scrollbar, and sample preview.
 void renderBrowserPanel(ref Canvas c, ref ImageRef!RGBA surf, ref DFontBank fonts,
     ref const DPalette pal, const(TransportModel)* model, DRect rc, bool active,
-    BrowserCategory activeCat, ref ViewHitLists hits) {
+    BrowserCategory activeCat,
+    ref DTextField searchField, int scrollIdx, ref ViewHitLists hits) {
   DRect closeRc;
   DRect body = drawWindowFrame(c, surf, fonts, rc, "Browser — All", active,
       pal.accentOrange, pal, closeRc);
@@ -181,23 +185,54 @@ void renderBrowserPanel(ref Canvas c, ref ImageRef!RGBA surf, ref DFontBank font
     hits.browserTabs ~= ViewHitLists.BrowserTabHit(tr, CATS[i]);
   }
 
-  // Tree items list
-  const int previewH = 66;
-  const int listTop = tabBar.bottom + 6;
-  const int listBot = body.bottom - previewH - 6;
-  int y = listTop;
+  // Live search input bar
+  DRect searchRc = DRect(body.left + 4, tabBar.bottom + 4, body.right - 4, tabBar
+      .bottom + 26);
+  searchField.render(c, surf, fonts, pal, searchRc);
+
+  // Filter matching entries by category + search query
+  const string queryLower = searchField.text.length > 0 ? toLower(searchField
+      .text) : "";
+  const(BrowserEntry)[] filtered;
   foreach (const ref e; DEFAULT_BROWSER_ENTRIES) {
     if (activeCat != BrowserCategory.ALL && activeCat != BrowserCategory
         .PROJECT && e.cat != activeCat) {
       continue;
     }
-    const int rowH = e.isHeader ? 20 : 21;
+    if (queryLower.length > 0) {
+      if (e.isHeader)
+        continue;
+      if (!canFind(toLower(e.label), queryLower) && !canFind(toLower(e.uri), queryLower))
+        continue;
+    }
+    filtered ~= e;
+  }
+
+  // Tree items list with scrollbar
+  const int previewH = 66;
+  const int listTop = searchRc.bottom + 4;
+  const int listBot = body.bottom - previewH - 6;
+  const int rowH = 21;
+  const int visRows = (listBot - listTop) > rowH ? ((listBot - listTop) / rowH) : 1;
+  const int totalRows = cast(int)filtered.length;
+  int startRow = scrollIdx;
+  if (startRow < 0)
+    startRow = 0;
+  if (totalRows > visRows && startRow > totalRows - visRows)
+    startRow = totalRows - visRows;
+  if (totalRows <= visRows)
+    startRow = 0;
+
+  const bool showSb = totalRows > visRows;
+  const int itemRight = showSb ? (body.right - 12) : (body.right - 4);
+  int y = listTop;
+  foreach (idx; startRow .. totalRows) {
     if (y + rowH > listBot)
       break;
-    DRect rr = DRect(body.left + 4, y, body.right - 4, y + rowH - 1);
+    const ref e = filtered[idx];
+    DRect rr = DRect(body.left + 4, y, itemRight, y + rowH - 1);
     if (e.isHeader) {
-      c.fillStyle(pal.bgToolbarWell);
-      c.fillRect(rr.left, rr.top, rr.width, rr.height);
+      fillRectFast(surf, rr.left, rr.top, rr.width, rr.height, pal.bgToolbarWell);
       drawTextLeft(surf, fonts.bold, rr, e.label, 9.0f, pal.accentOrange, 6.0f);
     } else {
       drawRoundedRect(c, rr, 2.5f, pal.bgPanelBot, pal.borderSubtle, 0.5f);
@@ -209,6 +244,10 @@ void renderBrowserPanel(ref Canvas c, ref ImageRef!RGBA surf, ref DFontBank font
           .isGenerator);
     }
     y += rowH;
+  }
+  if (showSb) {
+    renderVerticalScrollBar(surf, pal, DRect(body.right - 9, listTop,
+        body.right - 3, listBot), startRow, visRows, totalRows);
   }
 
   // Bottom sample waveform preview box
@@ -336,8 +375,8 @@ private string midiNoteName(int pitch) pure @safe {
 
 /// Renders the FL Studio 2026 Playlist (Arrangement) window with ruler, tracks, clips, and playhead.
 void renderPlaylistView(ref Canvas c, ref ImageRef!RGBA surf, ref DFontBank fonts,
-    ref const DPalette pal, const(TransportModel)* model, DRect rc,
-    bool active, ref ViewHitLists hits) {
+    ref const DPalette pal, const(TransportModel)* model, DRect rc, bool active,
+    ref ViewHitLists hits, int scrollTrack = 0) {
   auto ch = drawWindowFrameChrome(c, surf, fonts, rc,
       "Playlist — Arrangement", active, pal.accentGreen, pal, true);
   DRect body = ch.bodyRc;
@@ -410,12 +449,22 @@ void renderPlaylistView(ref Canvas c, ref ImageRef!RGBA surf, ref DFontBank font
     }
   }
 
-  // Track lanes (Tracks 1..N)
+  // Track lanes (Tracks 1..12 with vertical scroll)
   const int rowH = 38;
   hits.playlistRowH = rowH;
   const int maxRows = gridRc.height / rowH;
+  const int totalTracks = 12;
+  int sc = scrollTrack;
+  if (sc < 0)
+    sc = 0;
+  if (totalTracks > maxRows && sc > totalTracks - maxRows)
+    sc = totalTracks - maxRows;
+  if (totalTracks <= maxRows)
+    sc = 0;
   foreach (r; 0 .. maxRows) {
-    const int trkIdx = r + 1;
+    const int trkIdx = sc + r + 1;
+    if (trkIdx > totalTracks)
+      break;
     const int ry0 = gridRc.top + r * rowH;
     const int ry1 = ry0 + rowH;
 
@@ -585,6 +634,10 @@ void renderPlaylistView(ref Canvas c, ref ImageRef!RGBA surf, ref DFontBank font
     }
   }
 
+  // Vertical track scrollbar
+  renderVerticalScrollBar(surf, pal, DRect(gridRc.right - 7, gridRc.top + 1,
+      gridRc.right - 1, gridRc.bottom - 1), sc, maxRows, totalTracks);
+
   // Playhead vertical line + triangle
   const double playSec = model ? model.playheadPosSec : 0.0;
   const float phX = gridRc.left + cast(float)(playSec / secPerPx);
@@ -706,8 +759,8 @@ void renderChannelRackView(ref Canvas c, ref ImageRef!RGBA surf,
 
 /// Renders the FL Studio 2026 Piano Roll with left keyboard, beat grid, mint-green notes, and velocity lane.
 void renderPianoRollView(ref Canvas c, ref ImageRef!RGBA surf, ref DFontBank fonts,
-    ref const DPalette pal, const(TransportModel)* model, DRect rc,
-    bool active, ref ViewHitLists hits) {
+    ref const DPalette pal, const(TransportModel)* model, DRect rc, bool active,
+    ref ViewHitLists hits, int pianoTopNote = 74) {
   string chName = "Sylph";
   if (model && model.selectedChannelIndex >= 0 &&
       model.selectedChannelIndex < cast(int)model.channels.length) {
@@ -736,7 +789,11 @@ void renderPianoRollView(ref Canvas c, ref ImageRef!RGBA surf, ref DFontBank fon
   // Determine visible pitch rows (14px rows so note names C4/G4 fit cleanly inside bars)
   const int rowH = 14;
   const int numRows = gridRc.height / rowH;
-  const int topNote = 74; // D5 down to F3
+  int topNote = pianoTopNote;
+  if (topNote < 48)
+    topNote = 48;
+  if (topNote > 96)
+    topNote = 96;
   hits.pianoBaseNote = topNote;
   hits.pianoNumRows = numRows;
   hits.pianoRowH = rowH;
@@ -886,6 +943,10 @@ void renderPianoRollView(ref Canvas c, ref ImageRef!RGBA surf, ref DFontBank fon
     }
   }
 
+  // Vertical pitch scrollbar (MIDI 36..96)
+  renderVerticalScrollBar(surf, pal, DRect(gridRc.right - 7, gridRc.top + 1,
+      gridRc.right - 1, gridRc.bottom - 1), 96 - topNote, numRows, 60);
+
   // Playhead triangle & vertical orange line in Piano Roll
   const double prBpm = (model && model.bpm > 20.0) ? model.bpm : 140.0;
   const double prBeats = (model ? model.playheadPosSec : 0.0) * (prBpm / 60.0);
@@ -897,10 +958,10 @@ void renderPianoRollView(ref Canvas c, ref ImageRef!RGBA surf, ref DFontBank fon
   }
 }
 
-/// Renders the FL Studio 2026 Studio Mixer (Master + Inserts + Right FX Slot Rack).
+/// Renders the FL Studio 2026 Studio Mixer (Master + Scrollable Inserts 1..12 + Right FX Slot Rack).
 void renderMixerView(ref Canvas c, ref ImageRef!RGBA surf, ref DFontBank fonts,
-    ref const DPalette pal, const(TransportModel)* model, DRect rc,
-    bool active, ref ViewHitLists hits) {
+    ref const DPalette pal, const(TransportModel)* model, DRect rc, bool active,
+    ref ViewHitLists hits, int mixerScroll = 0) {
   auto ch = drawWindowFrameChrome(c, surf, fonts, rc, "Mixer — Master",
       active, pal.accentCyan, pal, true);
   DRect body = ch.bodyRc;
@@ -908,16 +969,26 @@ void renderMixerView(ref Canvas c, ref ImageRef!RGBA surf, ref DFontBank fonts,
   hits.windowChromes ~= ViewHitLists.WindowChromeHit(4, rc, ch.headerRc,
       ch.maxRc, ch.closeRc, ch.resizeRc);
 
-  // Split: Left Mixer Strips | Right FX Slot Rack (138px if wide enough)
+  // Split: Left Mixer Strips (with bottom horizontal scrollbar) | Right FX Slot Rack (138px if wide enough)
   const int fxW = body.width > 480 ? 138 : 0;
+  const int sbH = 8;
   DRect stripsRc = DRect(body.left + 4, body.top + 4, fxW > 0 ?
-      body.right - fxW - 6 : body.right - 4, body.bottom - 4);
+      body.right - fxW - 6 : body.right - 4, body.bottom - sbH - 4);
   const int numStrips = stripsRc.width > 420 ? 9 : (stripsRc.width > 280 ? 7 : 5);
+  const int visInserts = numStrips - 1;
+  int mScroll = mixerScroll;
+  if (mScroll < 0)
+    mScroll = 0;
+  if (12 > visInserts && mScroll > 12 - visInserts)
+    mScroll = 12 - visInserts;
+  if (12 <= visInserts)
+    mScroll = 0;
   const int gap = 3;
   const int sw = (stripsRc.width - gap * (numStrips - 1)) / numStrips;
 
-  foreach (si; 0 .. numStrips) {
-    const int sx = stripsRc.left + si * (sw + gap);
+  foreach (slotIdx; 0 .. numStrips) {
+    const int si = (slotIdx == 0) ? 0 : (mScroll + slotIdx);
+    const int sx = stripsRc.left + slotIdx * (sw + gap);
     DRect sRc = DRect(sx, stripsRc.top, sx + sw, stripsRc.bottom);
     const bool isMaster = si == 0;
     const bool sel = model && model.selectedMixerInsert == si;
@@ -995,6 +1066,10 @@ void renderMixerView(ref Canvas c, ref ImageRef!RGBA surf, ref DFontBank fonts,
     hits.mixerStrips ~= ViewHitLists.MixerStripHit(faderRc, mRc, soRc,
         DRect(sRc.left, sRc.top, sRc.right, btnY0), si);
   }
+
+  // Horizontal insert scrollbar
+  renderHorizontalScrollBar(surf, pal, DRect(stripsRc.left, stripsRc.bottom + 2,
+      stripsRc.right, body.bottom - 2), mScroll, visInserts, 12);
 
   // Right-side FX Slot Rack
   if (fxW > 0) {

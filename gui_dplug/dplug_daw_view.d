@@ -17,6 +17,7 @@ import gui_dplug.dplug_theme : clamp01, DFontBank, DPalette, drawHardwareCard,
   drawWindowFrame, drawWindowFrameChrome, DRect, fillRectFast, setFastSurface, withAlpha;
 import gui_dplug.dplug_views : renderBrowserPanel, renderChannelRackView,
   renderMixerView, renderPianoRollView, renderPlaylistView, ViewHitLists;
+import gui_dplug.dplug_widgets : DModalDialog, DModalKind, DTextField;
 import pb.core : MidiEvent;
 import std.format : format;
 
@@ -191,6 +192,13 @@ class DplugDawView {
   bool visPlugin = false;
   int activeWinId = 0;
   BrowserCategory activeBrowserCat = BrowserCategory.ALL;
+  DTextField browserSearch = DTextField("", "Search synths & samples...");
+  DModalDialog modal;
+  int browserScroll = 0;
+  int playlistScroll = 0;
+  int pianoTopNote = 74;
+  int mixerScroll = 0;
+  DRect lastBrowserRc;
 
   DRect[6] winBounds;
   DRect[6] winRestore;
@@ -573,14 +581,16 @@ class DplugDawView {
     const int gap = 4;
     DRect workRc = DRect(pad, topRc.bottom + pad, surf.w - pad, surf.h - pad);
 
-    // 3. Left docked Browser (204px)
+    // 3. Left docked Browser (204px) with live search & scrollbar
     DRect deskRc = workRc;
+    lastBrowserRc = DRect.init;
     if (visBrowser && workRc.width > 560) {
       const int brW = workRc.width > 1100 ? 204 : 176;
       DRect brRc = DRect(workRc.left, workRc.top, workRc.left + brW, workRc
           .bottom);
+      lastBrowserRc = brRc;
       renderBrowserPanel(c, surf, fonts, pal, model, brRc, activeWinId == 3,
-          activeBrowserCat, viewHits);
+          activeBrowserCat, browserSearch, browserScroll, viewHits);
       deskRc.left = brRc.right + gap;
     }
 
@@ -597,13 +607,13 @@ class DplugDawView {
       DRect wRc = winMaximized[winId] ? deskRc : winBounds[winId];
       const bool act = activeWinId == winId;
       if (winId == 0) {
-        renderPlaylistView(c, surf, fonts, pal, model, wRc, act, viewHits);
+        renderPlaylistView(c, surf, fonts, pal, model, wRc, act, viewHits, playlistScroll);
       } else if (winId == 1) {
         renderChannelRackView(c, surf, fonts, pal, model, wRc, act, viewHits);
       } else if (winId == 2) {
-        renderPianoRollView(c, surf, fonts, pal, model, wRc, act, viewHits);
+        renderPianoRollView(c, surf, fonts, pal, model, wRc, act, viewHits, pianoTopNote);
       } else if (winId == 4) {
-        renderMixerView(c, surf, fonts, pal, model, wRc, act, viewHits);
+        renderMixerView(c, surf, fonts, pal, model, wRc, act, viewHits, mixerScroll);
       } else if (winId == 5) {
         sylphWinRc = wRc;
         renderActivePluginWindow(c, surf, wRc, act);
@@ -615,9 +625,14 @@ class DplugDawView {
       renderPresetDropdownOverlay(c, surf);
     }
 
-    // 6. Top Menu Dropdown Overlay (rendered last above everything)
+    // 6. Top Menu Dropdown Overlay
     if (openMenuIdx >= 0 && openMenuIdx < 6) {
       renderMenuDropdown(c, surf, openMenuIdx);
+    }
+
+    // 7. Modal Dialog Overlay (Save / Load / Rename / Studio Settings)
+    if (modal.isOpen()) {
+      modal.render(c, surf, fonts, pal, model);
     }
   }
 
@@ -715,12 +730,14 @@ class DplugDawView {
   private void renderMenuDropdown(ref Canvas c, ImageRef!RGBA surf, int idx) {
     if (idx == 0) {
       menuItems = [
-        MenuItemEntry("New Project", 100), MenuItemEntry("Save Project", 101),
-        MenuItemEntry("Load Project", 102),
+        MenuItemEntry("New Project", 100), MenuItemEntry("Save Project...",
+            101), MenuItemEntry("Load Project...", 102),
       ];
     } else if (idx == 1) {
       menuItems = [
-        MenuItemEntry("Undo", 200), MenuItemEntry("Redo", 201),
+        MenuItemEntry("Undo (Cmd+Z)", 200),
+        MenuItemEntry("Redo (Cmd+Shift+Z)", 201),
+        MenuItemEntry("Rename Pattern...", 202),
         MenuItemEntry("Reset Default Layout", 400),
       ];
     } else if (idx == 2) {
@@ -742,6 +759,7 @@ class DplugDawView {
       ];
     } else if (idx == 4) {
       menuItems = [
+        MenuItemEntry("Studio Settings...", 505),
         MenuItemEntry("Theme: FL Default Dark", 500),
         MenuItemEntry("Theme: Ultramarine", 501),
         MenuItemEntry("Theme: Midnight Mint", 502),
@@ -804,21 +822,28 @@ class DplugDawView {
       model.initDefaultTemplate();
       model.hintText = "New Project initialized";
     } else if (actionId == 101) {
-      if (cb.onSaveProject !is null)
-        cb.onSaveProject();
-      if (model)
-        model.hintText = "Saved project";
+      modal.openTextPrompt(DModalKind.SAVE_PROJECT, "Save Project",
+          "Project file path (.hbk):",
+          model ? model.currentProjectPath : "build/hibiki_save.hbk");
+      browserSearch.focused = false;
     } else if (actionId == 102) {
-      if (cb.onLoadProject !is null)
-        cb.onLoadProject();
-      if (model)
-        model.hintText = "Loaded project";
+      modal.openTextPrompt(DModalKind.LOAD_PROJECT, "Load Project",
+          "Project file path (.hbk):",
+          model ? model.currentProjectPath : "build/hibiki_save.hbk");
+      browserSearch.focused = false;
     } else if (actionId == 200) {
       if (cb.onUndoRedo !is null)
         cb.onUndoRedo(false);
     } else if (actionId == 201) {
       if (cb.onUndoRedo !is null)
         cb.onUndoRedo(true);
+    } else if (actionId == 202) {
+      const string pName = (model && model.selectedPatternIndex >= 0 &&
+          model.selectedPatternIndex < cast(int)model.patterns.length) ? model
+        .patterns[model.selectedPatternIndex].name : "Pattern 1";
+      modal.openTextPrompt(DModalKind.RENAME_PATTERN, "Rename Pattern", "Pattern name:",
+          pName);
+      browserSearch.focused = false;
     } else if (actionId == 300) {
       addGeneratorChannel("Sylph", "builtin://sylph", "Synths");
     } else if (actionId == 301) {
@@ -849,6 +874,9 @@ class DplugDawView {
       model.themeId = FlThemeId.WARM_AMBER;
     } else if (actionId == 504 && model) {
       model.loopEnabled = !model.loopEnabled;
+    } else if (actionId == 505) {
+      modal.openSettings();
+      browserSearch.focused = false;
     } else if (actionId >= 600 && model) {
       model.hintText = "Drag window title bars to move, bottom-right corner to resize, click SYN for Synth UI";
     }
@@ -1483,10 +1511,93 @@ class DplugDawView {
     drawTextCenter(surf, fonts.bold, pl.rc, pl.label, 10.0f, fg);
   }
 
+  private void submitModal() {
+    if (!modal.isOpen())
+      return;
+    const auto k = modal.kind;
+    const string val = modal.input.text;
+    modal.close();
+    if (k == DModalKind.SAVE_PROJECT) {
+      if (model && val.length > 0)
+        model.currentProjectPath = val;
+      if (cb.onSaveProject !is null)
+        cb.onSaveProject();
+      if (model)
+        model.hintText = "Saved: " ~ (val.length > 0 ? val : "project");
+    } else if (k == DModalKind.LOAD_PROJECT) {
+      if (model && val.length > 0)
+        model.currentProjectPath = val;
+      if (cb.onLoadProject !is null)
+        cb.onLoadProject();
+      if (model)
+        model.hintText = "Loaded: " ~ (val.length > 0 ? val : "project");
+    } else if (k == DModalKind.RENAME_PATTERN) {
+      if (model && val.length > 0 && model.selectedPatternIndex >= 0 &&
+          model.selectedPatternIndex < cast(int)model.patterns.length) {
+        model.patterns[model.selectedPatternIndex].name = val;
+        model.hintText = "Renamed pattern to: " ~ val;
+      }
+    }
+  }
+
   /// Handles left/right mouse button down. Returns true if UI state changed.
   bool onMouseDown(int x, int y, bool rightButton = false) {
     hoverX = x;
     hoverY = y;
+
+    // -1. Active Modal Dialog absorbs all pointer events
+    if (modal.isOpen()) {
+      if (modal.cancelRc.contains(x, y)) {
+        modal.close();
+        return true;
+      }
+      if (modal.okRc.width > 0 && modal.okRc.contains(x, y)) {
+        submitModal();
+        return true;
+      }
+      if (modal.kind == DModalKind.SETTINGS && model) {
+        static immutable FlThemeId[4] TIDS = [
+          FlThemeId.DEFAULT_DARK, FlThemeId.ULTRAMARINE,
+          FlThemeId.MIDNIGHT_MINT, FlThemeId.WARM_AMBER,
+        ];
+        foreach (i; 0 .. 4) {
+          if (modal.themeRcs[i].contains(x, y)) {
+            model.themeId = TIDS[i];
+            return true;
+          }
+        }
+        static immutable int[3] LATS = [5, 10, 20];
+        foreach (i; 0 .. 3) {
+          if (modal.latencyRcs[i].contains(x, y)) {
+            model.bufferLatencyMs = LATS[i];
+            return true;
+          }
+        }
+        if (modal.ghostRc.contains(x, y)) {
+          model.ghostNotesEnabled = !model.ghostNotesEnabled;
+          return true;
+        }
+        if (modal.loopRc.contains(x, y)) {
+          model.loopEnabled = !model.loopEnabled;
+          return true;
+        }
+      } else {
+        modal.input.focused = modal.input.lastRc.contains(x, y);
+      }
+      if (!modal.boxRc.contains(x, y)) {
+        modal.close();
+      }
+      return true;
+    }
+
+    // Browser search bar focus check
+    if (visBrowser && browserSearch.lastRc.contains(x, y)) {
+      browserSearch.focused = true;
+      activeWinId = 3;
+      openMenuIdx = -1;
+      return true;
+    }
+    browserSearch.focused = false;
 
     // 0. Top Menu Dropdown overlay gets absolute highest priority
     if (openMenuIdx >= 0) {
@@ -1933,6 +2044,117 @@ class DplugDawView {
     dragMixerTrack = -1;
     dragWinId = -1;
   }
+
+  /// Handles UTF-8 text input (`SDL_TEXTINPUT`) for focused `DTextField` (modal or browser search).
+  bool onTextInput(const(char)[] utf8) {
+    if (modal.isOpen() && modal.input.focused) {
+      modal.input.appendUtf8(utf8);
+      return true;
+    }
+    if (browserSearch.focused) {
+      browserSearch.appendUtf8(utf8);
+      browserScroll = 0;
+      return true;
+    }
+    return false;
+  }
+
+  /// Handles key presses (`Backspace=8`, `Enter=13`, `Escape=27`, `Space=32`, `Cmd/Ctrl+Z`).
+  bool onKeyDown(int keyCode, bool ctrlOrCmd = false, bool shift = false) {
+    if (modal.isOpen()) {
+      if (keyCode == 27) {
+        modal.close();
+        return true;
+      }
+      if (keyCode == 13 && modal.kind != DModalKind.SETTINGS) {
+        submitModal();
+        return true;
+      }
+      if (keyCode == 8 && modal.input.focused) {
+        modal.input.backspace();
+        return true;
+      }
+      return true;
+    }
+    if (browserSearch.focused) {
+      if (keyCode == 27) {
+        browserSearch.clear();
+        browserSearch.focused = false;
+        browserScroll = 0;
+        return true;
+      }
+      if (keyCode == 13) {
+        browserSearch.focused = false;
+        return true;
+      }
+      if (keyCode == 8) {
+        browserSearch.backspace();
+        browserScroll = 0;
+        return true;
+      }
+      return false;
+    }
+    if (keyCode == 27) {
+      if (openMenuIdx >= 0 || presetDropdownOpen) {
+        openMenuIdx = -1;
+        presetDropdownOpen = false;
+        return true;
+      }
+      return false;
+    }
+    if (keyCode == 32 && model) {
+      if (cb.onTransport !is null)
+        cb.onTransport(model.isPlaying ? 1 : 0);
+      return true;
+    }
+    if (ctrlOrCmd && (keyCode == 'z' || keyCode == 'Z')) {
+      if (cb.onUndoRedo !is null)
+        cb.onUndoRedo(shift);
+      return true;
+    }
+    return false;
+  }
+
+  /// Handles mouse wheel scrolling (`deltaY > 0` = scroll up) over Browser, Playlist, Piano Roll, and Mixer.
+  bool onMouseWheel(int x, int y, int deltaY) {
+    if (deltaY == 0 || modal.isOpen())
+      return false;
+    const int step = deltaY > 0 ? -1 : 1;
+    if (visBrowser && lastBrowserRc.contains(x, y)) {
+      browserScroll += step;
+      if (browserScroll < 0)
+        browserScroll = 0;
+      return true;
+    }
+    foreach_reverse (const ref wc; viewHits.windowChromes) {
+      if (!wc.boundsRc.contains(x, y))
+        continue;
+      if (wc.winId == 0) {
+        playlistScroll += step;
+        if (playlistScroll < 0)
+          playlistScroll = 0;
+        if (playlistScroll > 10)
+          playlistScroll = 10;
+        return true;
+      } else if (wc.winId == 2) {
+        pianoTopNote -= step * 2;
+        if (pianoTopNote < 48)
+          pianoTopNote = 48;
+        if (pianoTopNote > 96)
+          pianoTopNote = 96;
+        return true;
+      } else if (wc.winId == 4) {
+        mixerScroll += step;
+        if (mixerScroll < 0)
+          mixerScroll = 0;
+        if (mixerScroll > 11)
+          mixerScroll = 11;
+        return true;
+      }
+      return false;
+    }
+    return false;
+  }
 }
 
 unittest {
@@ -2005,4 +2227,42 @@ unittest {
   assert(view.onMouseDown(sl0.rc.midX, sl0.rc.midY));
   assert(lastPid == 13);
   view.onMouseUp();
+
+  // 6. Browser live search typing & filtering
+  view.visPlugin = false;
+  view.render(img.toRef());
+  const size_t allItems = view.viewHits.browserItems.length;
+  assert(view.onMouseDown(view.browserSearch.lastRc.midX, view.browserSearch
+      .lastRc.midY));
+  assert(view.browserSearch.focused);
+  assert(view.onTextInput("prism"));
+  view.render(img.toRef());
+  assert(view.viewHits.browserItems.length == 1, "Expected 'prism' search to filter to 1 item");
+  assert(view.onKeyDown(27)); // Escape clears & unfocuses search
+  assert(!view.browserSearch.focused && view.browserSearch.text.length == 0);
+
+  // 7. Save Project modal prompt + text edit + Enter submit
+  bool savedCalled = false;
+  view.cb.onSaveProject = () { savedCalled = true; };
+  view.executeMenuAction(101);
+  assert(view.modal.isOpen() && view.modal.kind == DModalKind.SAVE_PROJECT);
+  view.render(img.toRef());
+  view.modal.input.clear();
+  assert(view.onTextInput("demo.hbk"));
+  assert(view.onKeyDown(13)); // Enter submits modal
+  assert(!view.modal.isOpen() && savedCalled && model.currentProjectPath == "demo.hbk");
+
+  // 8. Studio Settings modal + theme switch + mouse wheel scroll
+  view.executeMenuAction(505);
+  assert(view.modal.isOpen() && view.modal.kind == DModalKind.SETTINGS);
+  view.render(img.toRef());
+  assert(view.onMouseDown(view.modal.themeRcs[1].midX, view.modal.themeRcs[1]
+      .midY));
+  assert(model.themeId == FlThemeId.ULTRAMARINE);
+  assert(view.onKeyDown(27)); // Escape closes settings
+  assert(!view.modal.isOpen());
+  view.render(img.toRef());
+  const int origTop = view.pianoTopNote;
+  assert(view.onMouseWheel(view.winBounds[2].midX, view.winBounds[2].midY, 1));
+  assert(view.pianoTopNote == origTop + 2);
 }

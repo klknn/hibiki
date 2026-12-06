@@ -5,6 +5,7 @@ import dplug.graphics.color : RGBA;
 import dplug.graphics.image : ImageRef;
 import gui_d.transport_model : BrowserCategory, ChannelState, EditorTool,
   PlaylistClipKind, TrackStripState, TransportModel;
+import gui_dplug.dplug_icons : drawSvgIcon, DSvgIcon;
 import gui_dplug.dplug_theme : clamp01, DFontBank, DPalette, drawHardwareCard,
   drawLedDot, drawPbrKnob, drawPlayheadTriangle, drawRoundedRect,
   drawSegment, drawTextCenter, drawTextLeft,
@@ -258,8 +259,9 @@ void renderPlaylistView(ref Canvas c, ref ImageRef!RGBA surf, ref DFontBank font
   c.fillStyle(pal.borderStrong);
   c.fillRect(toolBar.left, toolBar.bottom - 1, toolBar.width, 1.0f);
 
-  static immutable string[5] TOOL_NAMES = [
-    "DRAW", "PAINT", "DEL", "MUTE", "SLICE"
+  static immutable DSvgIcon[5] TOOL_ICONS = [
+    DSvgIcon.TOOL_DRAW, DSvgIcon.TOOL_PAINT, DSvgIcon.TOOL_DELETE,
+    DSvgIcon.TOOL_MUTE, DSvgIcon.TOOL_SLICE,
   ];
   static immutable EditorTool[5] TOOLS = [
     EditorTool.DRAW, EditorTool.PAINT, EditorTool.DELETE, EditorTool.MUTE,
@@ -268,14 +270,14 @@ void renderPlaylistView(ref Canvas c, ref ImageRef!RGBA surf, ref DFontBank font
   const EditorTool curTool = model ? model.playlistTool : EditorTool.PAINT;
   int tx = toolBar.left + 6;
   foreach (i; 0 .. 5) {
-    DRect tr = DRect(tx, toolBar.top + 3, tx + 44, toolBar.bottom - 3);
+    DRect tr = DRect(tx, toolBar.top + 3, tx + 26, toolBar.bottom - 3);
     const bool on = curTool == TOOLS[i];
     drawRoundedRect(c, tr, 3.0f, on ? pal.accentOrange : pal.bgControl, on ?
         pal.accentOrange : pal.borderSubtle, 1.0f);
-    drawTextCenter(surf, fonts.bold, tr, TOOL_NAMES[i], 8.5f, on ? RGBA(16, 18,
-        22, 255) : pal.fgMuted);
+    DRect icRc = DRect(tr.midX - 6, tr.midY - 6, tr.midX + 6, tr.midY + 6);
+    drawSvgIcon(c, icRc, TOOL_ICONS[i], on ? RGBA(16, 18, 22, 255) : pal.fgText);
     hits.playlistTools ~= ViewHitLists.PlaylistToolHit(tr, TOOLS[i]);
-    tx += 47;
+    tx += 29;
   }
 
   // Ruler + Track headers + Grid

@@ -10,6 +10,7 @@ import gui_d.transport_model : BrowserCategory, ChannelState, ParamItemState,
 import gui_dplug.dplug_devices : DeviceHitLists, renderDrumMachinePanel,
   renderGenericDevicePanel,
   renderHarmoniaPanel, renderNebulaPanel, renderPrismWtPanel, renderResonaPanel;
+import gui_dplug.dplug_icons : drawSvgIcon, DSvgIcon;
 import gui_dplug.dplug_theme : clamp01, DFontBank, DPalette, drawHardwareCard,
   drawLedDot, drawPbrKnob, drawRoundedRect, drawSegment,
   drawTextCenter, drawTextLeft,
@@ -854,32 +855,45 @@ class DplugDawView {
     const bool isSong = model && model.playbackMode == PlaybackMode.SONG;
     const bool loopOn = model && model.loopEnabled;
 
-    DRect transWell = DRect(x, top, x + 324, bot);
+    DRect transWell = DRect(x, top, x + 318, bot);
     drawRoundedRect(c, transWell, 4.0f, pal.bgToolbarWell, pal.borderSubtle, 1.0f);
 
-    DRect modeRc = DRect(x + 3, top + 3, x + 53, bot - 3);
-    DRect playRc = DRect(x + 56, top + 3, x + 98, bot - 3);
-    DRect stopRc = DRect(x + 101, top + 3, x + 143, bot - 3);
-    DRect recRc = DRect(x + 146, top + 3, x + 184, bot - 3);
+    DRect modeRc = DRect(x + 3, top + 3, x + 49, bot - 3);
+    DRect playRc = DRect(x + 52, top + 3, x + 82, bot - 3);
+    DRect stopRc = DRect(x + 85, top + 3, x + 115, bot - 3);
+    DRect recRc = DRect(x + 118, top + 3, x + 148, bot - 3);
+    DRect loopRc = DRect(x + 151, top + 3, x + 181, bot - 3);
     pills ~= PillHit(modeRc, isSong ? "SONG" : "PAT", isSong, pal.accentOrange, 10,
         0, 0.0f, 0);
-    pills ~= PillHit(playRc, "PLAY", playing, pal.accentGreen, 2, 0, 0.0f, 0);
-    pills ~= PillHit(stopRc, "STOP", !playing && !recording, pal.accentAmber, 2, 0,
-        0.0f, 1);
-    pills ~= PillHit(recRc, "REC", recording, pal.accentRed, 2, 0, 0.0f, 2);
-    foreach (const ref pl; pills[$ - 4 .. $]) {
-      drawPill(c, surf, pl);
+    drawPill(c, surf, pills[$ - 1]);
+
+    // SVG icon transport buttons (PLAY, STOP, REC, LOOP)
+    pills ~= PillHit(playRc, "", playing, pal.accentGreen, 2, 0, 0.0f, 0);
+    pills ~= PillHit(stopRc, "", !playing && !recording, pal.accentAmber, 2, 0, 0.0f,
+        1);
+    pills ~= PillHit(recRc, "", recording, pal.accentRed, 2, 0, 0.0f, 2);
+    pills ~= PillHit(loopRc, "", loopOn, pal.accentCyan, 13, 0, 0.0f, 0);
+    const DSvgIcon[4] tIcons = [
+      DSvgIcon.PLAY, DSvgIcon.STOP, DSvgIcon.RECORD, DSvgIcon.LOOP
+    ];
+    foreach (ti; 0 .. 4) {
+      const auto pl = pills[$ - 4 + ti];
+      drawRoundedRect(c, pl.rc, 4.0f, pl.active ? pl.activeCol : pal.bgControl);
+      DRect icRc = DRect(pl.rc.midX - 7, pl.rc.midY - 7, pl.rc.midX + 7, pl.rc
+          .midY + 7);
+      drawSvgIcon(c, icRc, tIcons[ti], pl.active ? RGBA(16, 18, 22, 255) : pal
+          .fgText);
     }
 
     // BPM LCD readout (vertical drag adjusts tempo)
-    bpmRc = DRect(x + 188, top + 3, x + 250, bot - 3);
+    bpmRc = DRect(x + 185, top + 3, x + 247, bot - 3);
     drawHardwareCard(c, bpmRc, pal.bgOled, pal.bgOled, pal.borderSubtle, 3.0f, true);
     const double bpm = model ? model.bpm : 140.0;
     drawTextCenter(surf, fonts.bold, bpmRc, format("%.1f", bpm), 11.5f, pal
         .accentOrange);
 
     // Bar:Beat LCD readout
-    DRect timeRc = DRect(x + 254, top + 3, x + 321, bot - 3);
+    DRect timeRc = DRect(x + 250, top + 3, x + 315, bot - 3);
     drawHardwareCard(c, timeRc, pal.bgOled, pal.bgOled, pal.borderSubtle, 3.0f, true);
     const double sec = model ? model.playheadPosSec : 0.0;
     const double beats = sec * (bpm / 60.0);
@@ -889,16 +903,35 @@ class DplugDawView {
         11.0f, loopOn ? pal.accentGreen : pal.fgText);
     x = transWell.right + 8;
 
-    // 3. Pattern Selector (< Pattern 1 >)
+    // 2b. Undo / Redo SVG icon buttons
+    DRect histWell = DRect(x, top, x + 64, bot);
+    drawRoundedRect(c, histWell, 4.0f, pal.bgToolbarWell, pal.borderSubtle, 1.0f);
+    DRect undoRc = DRect(x + 3, top + 3, x + 31, bot - 3);
+    DRect redoRc = DRect(x + 33, top + 3, x + 61, bot - 3);
+    pills ~= PillHit(undoRc, "", false, pal.accentOrange, 14, 0, 0.0f, 0);
+    pills ~= PillHit(redoRc, "", false, pal.accentOrange, 14, 0, 0.0f, 1);
+    drawRoundedRect(c, undoRc, 3.0f, pal.bgControl);
+    drawRoundedRect(c, redoRc, 3.0f, pal.bgControl);
+    drawSvgIcon(c, DRect(undoRc.midX - 7, undoRc.midY - 7, undoRc.midX + 7,
+        undoRc.midY + 7), DSvgIcon.UNDO, pal.fgText);
+    drawSvgIcon(c, DRect(redoRc.midX - 7, redoRc.midY - 7, redoRc.midX + 7,
+        redoRc.midY + 7), DSvgIcon.REDO, pal.fgText);
+    x = histWell.right + 8;
+
+    // 3. Pattern Selector (< Pattern 1 >) with SVG chevron icons
     DRect patWell = DRect(x, top, x + 146, bot);
     drawRoundedRect(c, patWell, 4.0f, pal.bgToolbarWell, pal.borderSubtle, 1.0f);
     DRect pPrev = DRect(x + 2, top + 3, x + 22, bot - 3);
     DRect pLbl = DRect(x + 24, top + 3, x + 122, bot - 3);
     DRect pNext = DRect(x + 124, top + 3, x + 144, bot - 3);
-    pills ~= PillHit(pPrev, "<", false, pal.accentOrange, 12, 0, 0.0f, -1);
-    pills ~= PillHit(pNext, ">", false, pal.accentOrange, 12, 0, 0.0f, 1);
-    drawPill(c, surf, pills[$ - 2]);
-    drawPill(c, surf, pills[$ - 1]);
+    pills ~= PillHit(pPrev, "", false, pal.accentOrange, 12, 0, 0.0f, -1);
+    pills ~= PillHit(pNext, "", false, pal.accentOrange, 12, 0, 0.0f, 1);
+    drawRoundedRect(c, pPrev, 3.0f, pal.bgControl);
+    drawRoundedRect(c, pNext, 3.0f, pal.bgControl);
+    drawSvgIcon(c, DRect(pPrev.midX - 6, pPrev.midY - 6, pPrev.midX + 6,
+        pPrev.midY + 6), DSvgIcon.CHEVRON_LEFT, pal.fgText);
+    drawSvgIcon(c, DRect(pNext.midX - 6, pNext.midY - 6, pNext.midX + 6,
+        pNext.midY + 6), DSvgIcon.CHEVRON_RIGHT, pal.fgText);
     const string patName = (model && model.selectedPatternIndex >= 0 &&
         model.selectedPatternIndex < cast(int)model.patterns.length) ? model
       .patterns[model.selectedPatternIndex].name : "Pattern 1";
@@ -906,10 +939,14 @@ class DplugDawView {
     drawTextCenter(surf, fonts.bold, pLbl, patName, 10.0f, pal.fgText);
     x = patWell.right + 8;
 
-    // 4. FL Studio 2026 Workspace Window Switchers (PL | CR | PR | BR | MX | SYN)
-    DRect winWell = DRect(x, top, x + 210, bot);
+    // 4. FL Studio 2026 Workspace Window Switchers (crisp SVG vector icons!)
+    DRect winWell = DRect(x, top, x + 194, bot);
     drawRoundedRect(c, winWell, 4.0f, pal.bgToolbarWell, pal.borderSubtle, 1.0f);
-    static immutable string[6] W_LBLS = ["PL", "CR", "PR", "BR", "MX", "SYN"];
+    static immutable DSvgIcon[6] W_ICONS = [
+      DSvgIcon.WIN_PLAYLIST, DSvgIcon.WIN_CHANNEL_RACK,
+      DSvgIcon.WIN_PIANO_ROLL,
+      DSvgIcon.WIN_BROWSER, DSvgIcon.WIN_MIXER, DSvgIcon.WIN_PLUGIN,
+    ];
     const bool[6] wVis = [
       visPlaylist, visChannelRack, visPianoRoll, visBrowser, visMixer, visPlugin
     ];
@@ -918,10 +955,13 @@ class DplugDawView {
       pal.accentCyan, pal.accentPurple
     ];
     foreach (i; 0 .. 6) {
-      DRect wr = DRect(x + 3 + cast(int)i * 34, top + 3, x + 3 + cast(int)i * 34 + 32,
+      DRect wr = DRect(x + 3 + cast(int)i * 31 + 1, top + 3, x + 3 + cast(int)i * 31 + 30,
           bot - 3);
-      pills ~= PillHit(wr, W_LBLS[i], wVis[i], wCols[i], 11, 0, 0.0f, cast(int)i);
-      drawPill(c, surf, pills[$ - 1]);
+      pills ~= PillHit(wr, "", wVis[i], wCols[i], 11, 0, 0.0f, cast(int)i);
+      drawRoundedRect(c, wr, 4.0f, wVis[i] ? wCols[i] : pal.bgControl);
+      DRect icRc = DRect(wr.midX - 8, wr.midY - 8, wr.midX + 8, wr.midY + 8);
+      drawSvgIcon(c, icRc, W_ICONS[i], wVis[i] ? RGBA(16, 18, 22, 255) : pal
+          .fgText);
     }
     x = winWell.right + 8;
 
@@ -1514,6 +1554,11 @@ class DplugDawView {
         else if (np >= cast(int)model.patterns.length)
           np = 0;
         model.selectedPatternIndex = np;
+      } else if (pl.kind == 13 && model) {
+        model.loopEnabled = !model.loopEnabled;
+      } else if (pl.kind == 14) {
+        if (cb.onUndoRedo !is null)
+          cb.onUndoRedo(pl.auxIdx != 0);
       }
       return true;
     }

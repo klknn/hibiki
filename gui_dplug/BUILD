@@ -12,6 +12,7 @@ d_library(
     srcs = [
         "dplug_daw_view.d",
         "dplug_devices.d",
+        "dplug_icons.d",
         "dplug_theme.d",
         "dplug_views.d",
     ],
@@ -69,6 +70,7 @@ d_test(
     srcs = [
         "dplug_daw_view.d",
         "dplug_devices.d",
+        "dplug_icons.d",
         "dplug_theme.d",
         "dplug_views.d",
     ],

@@ -6,9 +6,9 @@ import dplug.graphics.image : ImageRef;
 import gui_d.transport_model : BrowserCategory, ChannelState, EditorTool,
   PlaylistClipKind, TrackStripState, TransportModel;
 import gui_dplug.dplug_theme : clamp01, DFontBank, DPalette, drawHardwareCard,
-  drawLedDot, drawPbrKnob, drawPlayheadTriangle,
-  drawRoundedRect, drawSegment, drawTextCenter,
-  drawTextLeft, drawVerticalFaderBar, drawWindowFrame, DRect, rgbToRgba, withAlpha;
+  drawLedDot, drawPbrKnob, drawPlayheadTriangle, drawRoundedRect,
+  drawSegment, drawTextCenter, drawTextLeft,
+  drawVerticalFaderBar, drawWindowFrame, drawWindowFrameChrome, DRect, rgbToRgba, withAlpha;
 import pb.core : MidiEvent;
 import std.format : format;
 
@@ -58,7 +58,16 @@ struct ViewHitLists {
 
   struct WindowCloseHit {
     DRect rc;
-    int winId; // 0=PL, 1=CR, 2=PR, 3=BR, 4=MX, 5=SYLPH
+    int winId; // 0=PL, 1=CR, 2=PR, 3=BR, 4=MX, 5=PLUGIN
+  }
+
+  struct WindowChromeHit {
+    int winId; // 0=PL, 1=CR, 2=PR, 3=BR, 4=MX, 5=PLUGIN
+    DRect boundsRc;
+    DRect headerRc;
+    DRect maxRc;
+    DRect closeRc;
+    DRect resizeRc;
   }
 
   BrowserTabHit[] browserTabs;
@@ -77,6 +86,7 @@ struct ViewHitLists {
   int pianoRowH = 12;
   MixerStripHit[] mixerStrips;
   WindowCloseHit[] windowCloses;
+  WindowChromeHit[] windowChromes;
 
   void clear() {
     browserTabs.length = 0;
@@ -90,6 +100,7 @@ struct ViewHitLists {
     pianoGridRc = DRect.init;
     mixerStrips.length = 0;
     windowCloses.length = 0;
+    windowChromes.length = 0;
   }
 }
 
@@ -232,10 +243,12 @@ void renderBrowserPanel(ref Canvas c, ref ImageRef!RGBA surf, ref DFontBank font
 void renderPlaylistView(ref Canvas c, ref ImageRef!RGBA surf, ref DFontBank fonts,
     ref const DPalette pal, const(TransportModel)* model, DRect rc,
     bool active, ref ViewHitLists hits) {
-  DRect closeRc;
-  DRect body = drawWindowFrame(c, surf, fonts, rc, "Playlist — Arrangement",
-      active, pal.accentGreen, pal, closeRc);
-  hits.windowCloses ~= ViewHitLists.WindowCloseHit(closeRc, 0);
+  auto ch = drawWindowFrameChrome(c, surf, fonts, rc,
+      "Playlist — Arrangement", active, pal.accentGreen, pal, true);
+  DRect body = ch.bodyRc;
+  hits.windowCloses ~= ViewHitLists.WindowCloseHit(ch.closeRc, 0);
+  hits.windowChromes ~= ViewHitLists.WindowChromeHit(0, rc, ch.headerRc,
+      ch.maxRc, ch.closeRc, ch.resizeRc);
 
   // Tool strip (24px)
   const int toolH = 24;
@@ -408,10 +421,12 @@ void renderChannelRackView(ref Canvas c, ref ImageRef!RGBA surf,
   const string patName = (model && model.selectedPatternIndex >= 0 &&
       model.selectedPatternIndex < cast(int)model.patterns.length) ? model
     .patterns[model.selectedPatternIndex].name : "Pattern 1";
-  DRect closeRc;
-  DRect body = drawWindowFrame(c, surf, fonts, rc,
-      "Channel Rack — " ~ patName, active, pal.accentOrange, pal, closeRc);
-  hits.windowCloses ~= ViewHitLists.WindowCloseHit(closeRc, 1);
+  auto chr = drawWindowFrameChrome(c, surf, fonts, rc,
+      "Channel Rack — " ~ patName, active, pal.accentOrange, pal, true);
+  DRect body = chr.bodyRc;
+  hits.windowCloses ~= ViewHitLists.WindowCloseHit(chr.closeRc, 1);
+  hits.windowChromes ~= ViewHitLists.WindowChromeHit(1, rc, chr.headerRc,
+      chr.maxRc, chr.closeRc, chr.resizeRc);
 
   // Header strip with + SYLPH button
   const int subH = 24;
@@ -516,10 +531,12 @@ void renderPianoRollView(ref Canvas c, ref ImageRef!RGBA surf, ref DFontBank fon
       model.selectedChannelIndex < cast(int)model.channels.length) {
     chName = model.channels[model.selectedChannelIndex].name;
   }
-  DRect closeRc;
-  DRect body = drawWindowFrame(c, surf, fonts, rc, "Piano Roll — " ~ chName,
-      active, pal.noteFill, pal, closeRc);
-  hits.windowCloses ~= ViewHitLists.WindowCloseHit(closeRc, 2);
+  auto chr = drawWindowFrameChrome(c, surf, fonts, rc,
+      "Piano Roll — " ~ chName, active, pal.noteFill, pal, true);
+  DRect body = chr.bodyRc;
+  hits.windowCloses ~= ViewHitLists.WindowCloseHit(chr.closeRc, 2);
+  hits.windowChromes ~= ViewHitLists.WindowChromeHit(2, rc, chr.headerRc,
+      chr.maxRc, chr.closeRc, chr.resizeRc);
 
   const int keyW = 46;
   const int rulerH = 18;
@@ -651,10 +668,12 @@ void renderPianoRollView(ref Canvas c, ref ImageRef!RGBA surf, ref DFontBank fon
 void renderMixerView(ref Canvas c, ref ImageRef!RGBA surf, ref DFontBank fonts,
     ref const DPalette pal, const(TransportModel)* model, DRect rc,
     bool active, ref ViewHitLists hits) {
-  DRect closeRc;
-  DRect body = drawWindowFrame(c, surf, fonts, rc, "Mixer — Master", active,
-      pal.accentCyan, pal, closeRc);
-  hits.windowCloses ~= ViewHitLists.WindowCloseHit(closeRc, 4);
+  auto ch = drawWindowFrameChrome(c, surf, fonts, rc, "Mixer — Master",
+      active, pal.accentCyan, pal, true);
+  DRect body = ch.bodyRc;
+  hits.windowCloses ~= ViewHitLists.WindowCloseHit(ch.closeRc, 4);
+  hits.windowChromes ~= ViewHitLists.WindowChromeHit(4, rc, ch.headerRc,
+      ch.maxRc, ch.closeRc, ch.resizeRc);
 
   // Split: Left Mixer Strips | Right FX Slot Rack (138px if wide enough)
   const int fxW = body.width > 480 ? 138 : 0;

@@ -6,11 +6,12 @@ import core.sync.mutex : Mutex;
 import dplug.graphics.color : RGBA;
 import dplug.graphics.image : OwnedImage, toRef;
 import gui_d.ipc_client : EngineProcessClient, makePluginSetParamRequest,
-  makeSendVirtualMidiRequest,
-  makeSequencerAddChannelRequest, makeSequencerModeRequest,
+  makeProjectLoadRequest, makeProjectSaveRequest,
+  makeSendVirtualMidiRequest, makeSequencerAddChannelRequest,
+  makeSequencerModeRequest,
   makeSequencerStepRequest,
-  makeSetBpmRequest, makeTrackMuteRequest,
-  makeTrackSoloRequest, makeTrackVolumeRequest, makeTransportRequest;
+  makeSetBpmRequest, makeTrackMuteRequest, makeTrackSoloRequest,
+  makeTrackVolumeRequest, makeTransportRequest, makeUndoRedoRequest;
 import gui_d.transport_model : ChannelState, PlaybackMode, TransportModel;
 import gui_dplug.dplug_daw_view : DplugDawView;
 import pb.commands : TransportCmd;
@@ -52,11 +53,18 @@ private void initDefaultModel(ref TransportModel model) {
   }
 }
 
-private int renderHeadlessScreenshot(string outPath, int w, int h) {
+private int renderHeadlessScreenshot(string outPath, int w, int h, string openPluginUri = "") {
   TransportModel model;
   initDefaultModel(model);
-  model.hintText = "Hibiki DAW (dplug:canvas) — Sylph v2 + Channel Rack + Studio Mixer";
+  model.hintText = "Hibiki DAW // FL Studio 2026 — dplug:canvas";
   auto view = new DplugDawView(&model);
+  if (openPluginUri.length > 0 && model.channels.length > 0) {
+    model.channels[0].uri = openPluginUri;
+    model.channels[0].generatorPlugin = TransportModel.makeDefaultPluginSlot(
+        model.channels[0].name, openPluginUri, true, 0);
+    view.visPlugin = true;
+    view.bringToFront(5);
+  }
   auto fb = new OwnedImage!RGBA();
   fb.size(w, h, 0, 16);
   auto surf = fb.toRef();
@@ -84,6 +92,9 @@ int main(string[] args) {
   foreach (i; 1 .. args.length) {
     if (args[i] == "--screenshot" && i + 1 < args.length) {
       return renderHeadlessScreenshot(args[i + 1], 1280, 820);
+    }
+    if (args[i] == "--screenshot-plugin" && i + 2 < args.length) {
+      return renderHeadlessScreenshot(args[i + 2], 1280, 820, args[i + 1]);
     }
   }
 
@@ -192,14 +203,15 @@ int main(string[] args) {
   view.cb.onMixerSolo = (int trk, bool s) {
     client.sendRequest(makeTrackSoloRequest(trk, s));
   };
-  view.cb.onAddSylphChannel = () {
+  view.cb.onAddChannel = (string name, string uri, string cat) {
     const int chIdx = cast(int)model.channels.length;
     ChannelState ch;
+    ch.initDefaults();
     ch.index = chIdx;
-    ch.name = format("Sylph %d", chIdx + 1);
-    ch.uri = "builtin://sylph";
-    ch.category = "Synths";
-    ch.color = 0x00249CE8;
+    ch.name = name;
+    ch.uri = uri;
+    ch.category = cat;
+    ch.color = uri == "builtin://drum_machine" ? 0x00FF8F2D : 0x003ED6C4;
     ch.mixerInsert = (chIdx % 11) + 1;
     ch.generatorPlugin = TransportModel.makeDefaultPluginSlot(ch.name, ch.uri, true,
         0);
@@ -207,6 +219,19 @@ int main(string[] args) {
     model.selectedChannelIndex = chIdx;
     client.sendRequest(makeSequencerAddChannelRequest(ch.index, ch.name,
         ch.uri, ch.category, ch.color, ch.mixerInsert));
+  };
+  view.cb.onAddSylphChannel = () {
+    view.cb.onAddChannel(format("Sylph %d", model.channels.length + 1), "builtin://sylph",
+        "Synths");
+  };
+  view.cb.onUndoRedo = (bool redo) {
+    client.sendRequest(makeUndoRedoRequest(redo));
+  };
+  view.cb.onSaveProject = () {
+    client.sendRequest(makeProjectSaveRequest(model.currentProjectPath));
+  };
+  view.cb.onLoadProject = () {
+    client.sendRequest(makeProjectLoadRequest(model.currentProjectPath));
   };
   view.cb.onAuditionNote = (int chIdx, uint note) {
     client.sendRequest(makeSendVirtualMidiRequest(100 + chIdx, note, 100, true));

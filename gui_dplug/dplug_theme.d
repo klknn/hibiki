@@ -415,30 +415,78 @@ void drawTextCenter(ImageRef!RGBA surf, Font fnt, DRect rc, const(char)[] text,
       HorizontalAlignment.center, VerticalAlignment.center);
 }
 
-/// Draws an FL Studio 2026 sub-window frame (24px header bar + border) and returns the inner body rect.
-DRect drawWindowFrame(ref Canvas c, ref ImageRef!RGBA surf, ref DFontBank fonts,
-    DRect rc, const(char)[] title, bool active, RGBA accentDot,
-    ref const DPalette pal, out DRect closeRc) nothrow @nogc {
+/// Hit-test chrome rects emitted by `drawWindowFrame`.
+struct DWindowChrome {
+  DRect bodyRc;
+  DRect headerRc;
+  DRect maxRc;
+  DRect closeRc;
+  DRect resizeRc;
+}
+
+/// Draws an FL Studio 2026 sub-window frame (24px draggable header + maximize/close + bottom-right resize grip).
+DWindowChrome drawWindowFrameChrome(ref Canvas c, ref ImageRef!RGBA surf,
+    ref DFontBank fonts, DRect rc, const(char)[] title, bool active,
+    RGBA accentDot, ref const DPalette pal, bool floating = true) nothrow @nogc {
+  DWindowChrome ch;
   const int hdrH = 24;
-  drawRoundedRect(c, rc, 4.0f, pal.bgWindow, pal.borderStrong, 1.0f);
+  if (floating) {
+    c.fillStyle(RGBA(0, 0, 0, active ? 110 : 65));
+    c.fillRect(rc.left + 3, rc.top + 4, rc.width, rc.height);
+  }
+  drawRoundedRect(c, rc, 4.0f, pal.bgWindow, active ? withAlpha(accentDot,
+      160) : pal.borderStrong, 1.0f);
   DRect hdrRc = DRect(rc.left + 1, rc.top + 1, rc.right - 1, rc.top + hdrH);
   c.fillStyle(active ? pal.bgWindowHeaderActive : pal.bgWindowHeader);
   c.fillRect(hdrRc.left, hdrRc.top, hdrRc.width, hdrRc.height);
   if (active) {
-    c.fillStyle(withAlpha(accentDot, 220));
+    c.fillStyle(withAlpha(accentDot, 225));
     c.fillRect(hdrRc.left, hdrRc.top, hdrRc.width, 2.0f);
   }
   c.fillStyle(pal.borderStrong);
   c.fillRect(rc.left + 1, rc.top + hdrH, rc.width - 2, 1.0f);
 
   drawLedDot(c, hdrRc.left + 10.0f, hdrRc.midY, 3.5f, active, accentDot);
+  const int rightBtnsW = floating ? 44 : 24;
   drawTextLeft(surf, fonts.bold, DRect(hdrRc.left + 18, hdrRc.top,
-      hdrRc.right - 26, hdrRc.bottom), title, 11.0f, active ? pal.fgText : pal
-      .fgMuted, 2.0f);
+      hdrRc.right - rightBtnsW, hdrRc.bottom), title, 11.0f, active ?
+      pal.fgText : pal.fgMuted, 2.0f);
 
-  closeRc = DRect(hdrRc.right - 22, hdrRc.top + 3, hdrRc.right - 4, hdrRc.bottom - 3);
-  drawTextCenter(surf, fonts.bold, closeRc, "x", 11.0f, pal.fgMuted);
-  return DRect(rc.left + 1, rc.top + hdrH + 1, rc.right - 1, rc.bottom - 1);
+  ch.closeRc = DRect(hdrRc.right - 22, hdrRc.top + 3, hdrRc.right - 4, hdrRc
+      .bottom - 3);
+  drawTextCenter(surf, fonts.bold, ch.closeRc, "x", 11.0f, pal.fgMuted);
+
+  if (floating) {
+    ch.maxRc = DRect(hdrRc.right - 42, hdrRc.top + 3, hdrRc.right - 24, hdrRc
+        .bottom - 3);
+    // Crisp vector maximize square
+    c.fillStyle(pal.fgMuted);
+    c.fillRect(ch.maxRc.midX - 4.0f, ch.maxRc.midY - 3.5f, 8.0f, 1.5f);
+    c.fillRect(ch.maxRc.midX - 4.0f, ch.maxRc.midY + 2.5f, 8.0f, 1.0f);
+    c.fillRect(ch.maxRc.midX - 4.0f, ch.maxRc.midY - 3.5f, 1.0f, 7.0f);
+    c.fillRect(ch.maxRc.midX + 3.0f, ch.maxRc.midY - 3.5f, 1.0f, 7.0f);
+    ch.headerRc = DRect(hdrRc.left, hdrRc.top, ch.maxRc.left - 2, hdrRc.bottom);
+    ch.resizeRc = DRect(rc.right - 14, rc.bottom - 14, rc.right, rc.bottom);
+    // Subtle diagonal resize grip lines in bottom-right corner
+    drawSegment(c, rc.right - 9.0f, rc.bottom - 3.0f, rc.right - 3.0f,
+        rc.bottom - 9.0f, 1.2f, pal.fgDim);
+    drawSegment(c, rc.right - 5.0f, rc.bottom - 3.0f, rc.right - 3.0f,
+        rc.bottom - 5.0f, 1.2f, pal.fgDim);
+  } else {
+    ch.headerRc = DRect(hdrRc.left, hdrRc.top, ch.closeRc.left - 2, hdrRc.bottom);
+  }
+  ch.bodyRc = DRect(rc.left + 1, rc.top + hdrH + 1, rc.right - 1, rc.bottom - 1);
+  return ch;
+}
+
+/// Draws an FL Studio 2026 sub-window frame (24px header bar + border) and returns the inner body rect.
+DRect drawWindowFrame(ref Canvas c, ref ImageRef!RGBA surf, ref DFontBank fonts,
+    DRect rc, const(char)[] title, bool active, RGBA accentDot,
+    ref const DPalette pal, out DRect closeRc) nothrow @nogc {
+  auto ch = drawWindowFrameChrome(c, surf, fonts, rc, title, active, accentDot, pal,
+      false);
+  closeRc = ch.closeRc;
+  return ch.bodyRc;
 }
 
 /// Draws an FL Studio playhead downward triangle at `(x, topY)`.

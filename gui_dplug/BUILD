@@ -11,6 +11,7 @@ d_library(
     name = "dplug_ui",
     srcs = [
         "dplug_daw_view.d",
+        "dplug_devices.d",
         "dplug_theme.d",
         "dplug_views.d",
     ],
@@ -67,6 +68,7 @@ d_test(
     name = "gui_dplug_test",
     srcs = [
         "dplug_daw_view.d",
+        "dplug_devices.d",
         "dplug_theme.d",
         "dplug_views.d",
     ],

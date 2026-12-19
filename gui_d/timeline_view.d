@@ -585,6 +585,8 @@ void drawTimelineCanvas(DrawBuf buf, Rect rc, const(TransportModel)* model,
         drawPlaylistClip(buf, arrRc, y0, y1, clip, pal, pixelsPerSec,
             scrollSec, smallFnt, isSel, model, trackFrozen);
       }
+      drawAudioClipCrossfadeOverlays(buf, arrRc, y0, y1,
+          model.tracks[tIdx].clips, pal, pixelsPerSec, scrollSec, smallFnt);
     }
   }
   if (!marqueeRect.empty) {
@@ -716,6 +718,97 @@ private void collectMidiWaveformPreviewBars(ref const(TimelineClipState) clip,
   }
 }
 
+private double evalUiFadeCurve(double t, int curveType) @safe pure nothrow {
+  import std.math : cos, pow, sin, PI;
+
+  if (t <= 0.0)
+    return 0.0;
+  if (t >= 1.0)
+    return 1.0;
+  switch (curveType) {
+  case 1:
+    return t;
+  case 2:
+    return 0.5 - 0.5 * cos(t * PI);
+  case 3:
+    return pow(10.0, -60.0 * (1.0 - t) / 20.0);
+  default:
+    return sin(t * (PI * 0.5));
+  }
+}
+
+/// Draws visual equal-power crossfade overlays (crossing curves + XF badge)
+/// wherever two non-muted AUDIO clips overlap on the same track.
+private void drawAudioClipCrossfadeOverlays(DrawBuf buf, Rect arrRc, int topY,
+    int botY, const(TimelineClipState)[] clips,
+    const ref FlPalette pal, double pixelsPerSec, double scrollSec, FontRef fnt) {
+  const int hdrH = dp(14);
+  const int bodyTop = topY + dp(2) + hdrH + dp(1);
+  const int bodyBot = botY - dp(3);
+  const int bodyH = bodyBot - bodyTop;
+  if (bodyH < dp(8))
+    return;
+
+  foreach (i, const ref a; clips) {
+    if (a.kind != PlaylistClipKind.AUDIO || a.muted || a.durationSec <= 0.0)
+      continue;
+    const double startA = a.startTimeSec;
+    const double endA = startA + a.durationSec;
+    foreach (j, const ref b; clips) {
+      if (i == j || b.kind != PlaylistClipKind.AUDIO || b.muted || b.durationSec <= 0.0)
+        continue;
+      const double startB = b.startTimeSec;
+      const double endB = startB + b.durationSec;
+      if (!(startA < startB && endA > startB && endA < endB))
+        continue;
+
+      int ox0 = secToPixelX(startB, pixelsPerSec, arrRc.left, scrollSec);
+      int ox1 = secToPixelX(endA, pixelsPerSec, arrRc.left, scrollSec);
+      if (ox1 <= arrRc.left || ox0 >= arrRc.right)
+        continue;
+      if (ox0 < arrRc.left)
+        ox0 = arrRc.left;
+      if (ox1 > arrRc.right)
+        ox1 = arrRc.right;
+      const int ow = ox1 - ox0;
+      if (ow < dp(3))
+        continue;
+
+      // Subtle translucent highlight across the crossfade zone
+      buf.fillRect(Rect(ox0, bodyTop, ox1, bodyBot), (pal.accentAmber & 0x00FFFFFF) | 0xD4000000);
+      buf.fillRect(Rect(ox0, bodyTop, ox0 + dp(1), bodyBot),
+          (pal.accentAmber & 0x00FFFFFF) | 0x40000000);
+      buf.fillRect(Rect(ox1 - dp(1), bodyTop, ox1, bodyBot),
+          (pal.accentCyan & 0x00FFFFFF) | 0x40000000);
+
+      // Draw crossing equal-power curves: A fades out (amber), B fades in (cyan)
+      enum int SEGS = 12;
+      foreach (s; 0 .. SEGS) {
+        const double u0 = cast(double)s / SEGS;
+        const double u1 = cast(double)(s + 1) / SEGS;
+        const float x0 = ox0 + cast(float)(u0 * ow);
+        const float x1 = ox0 + cast(float)(u1 * ow);
+        const float gOut0 = cast(float)evalUiFadeCurve(1.0 - u0, 0);
+        const float gOut1 = cast(float)evalUiFadeCurve(1.0 - u1, 0);
+        const float gIn0 = cast(float)evalUiFadeCurve(u0, 0);
+        const float gIn1 = cast(float)evalUiFadeCurve(u1, 0);
+        drawThickLine(buf, x0, bodyBot - gOut0 * bodyH, x1,
+            bodyBot - gOut1 * bodyH, dpf(1.6f), pal.accentAmber);
+        drawThickLine(buf, x0, bodyBot - gIn0 * bodyH, x1, bodyBot - gIn1 * bodyH,
+            dpf(1.6f), pal.accentCyan);
+      }
+
+      if (ow >= dp(20)) {
+        const int bx = (ox0 + ox1) / 2;
+        Rect xfPill = Rect(bx - dp(10), bodyTop + dp(1), bx + dp(10), bodyTop + dp(
+            12));
+        buf.fillRect(xfPill, (pal.bgLcd & 0x00FFFFFF) | 0x20000000);
+        drawCenteredText(buf, fnt, xfPill, "XF"d, pal.accentAmber);
+      }
+    }
+  }
+}
+
 private void drawPlaylistClip(DrawBuf buf, Rect arrRc, int topY, int botY,
     ref const(TimelineClipState) clip,
     const ref FlPalette pal, double pixelsPerSec, double scrollSec, FontRef fnt,
@@ -790,6 +883,16 @@ private void drawPlaylistClip(DrawBuf buf, Rect arrRc, int topY, int botY,
       buf.fillRect(bpmPill, bpmBg);
       dstring bpmLbl = hasBpm ? to!dstring(format("%.0f", clip.originalBpm)) : "BPM"d;
       drawCenteredText(buf, fnt, bpmPill, bpmLbl, hasBpm ? pal.fgText : pal.fgDim);
+      // Compact non-destructive Reverse pill left of BPM when clip is wide enough
+      if (cx1 - cx0 >= dp(132)) {
+        const int revW = dp(30);
+        Rect revPill = Rect(bpmPill.left - revW - dp(2), topY + dp(2),
+            bpmPill.left - dp(2), hdrBot - dp(1));
+        const uint revBg = clip.reversed ? pal.accentOrange : (pal.bgPanel & 0x00FFFFFF);
+        buf.fillRect(revPill, revBg);
+        drawCenteredText(buf, fnt, revPill, "REV"d, clip.reversed ?
+            contrastTextColor(revBg) : pal.fgDim);
+      }
     }
   }
 
@@ -820,6 +923,60 @@ private void drawPlaylistClip(DrawBuf buf, Rect arrRc, int topY, int botY,
         drawFilledCircle(buf, cast(float)mx, cast(float)(bodyTop + dp(4)),
             dpf(3.2f), mkCol, pal.bgLcd);
       }
+    }
+    // Draw non-destructive Fade-In & Fade-Out curves and corner drag handles
+    const int bodyH = bodyBot - bodyTop;
+    const int rawX0 = secToPixelX(clip.startTimeSec, pixelsPerSec, arrRc.left, scrollSec);
+    const int rawX1 = secToPixelX(clip.startTimeSec + clip.durationSec,
+        pixelsPerSec, arrRc.left, scrollSec);
+    const int fadeInPx = cast(int)(clip.fadeInSec * pixelsPerSec);
+    const int fadeOutPx = cast(int)(clip.fadeOutSec * pixelsPerSec);
+    const int fiX = rawX0 + fadeInPx;
+    const int foX = rawX1 - fadeOutPx;
+    enum int FADE_SEGS = 10;
+    if (fadeInPx >= dp(2)) {
+      foreach (s; 0 .. FADE_SEGS) {
+        const double u0 = cast(double)s / FADE_SEGS;
+        const double u1 = cast(double)(s + 1) / FADE_SEGS;
+        const float x0 = rawX0 + cast(float)(u0 * fadeInPx);
+        const float x1 = rawX0 + cast(float)(u1 * fadeInPx);
+        const float y0 = bodyBot - cast(float)(evalUiFadeCurve(u0, clip.fadeCurve) * bodyH);
+        const float y1 = bodyBot - cast(float)(evalUiFadeCurve(u1, clip.fadeCurve) * bodyH);
+        if (x1 >= cx0 && x0 <= cx1) {
+          // Subtle shaded attenuation above fade curve
+          buf.fillRect(Rect(cast(int)x0, bodyTop, cast(int)x1 + 1, cast(int)((y0 + y1) * 0.5f)),
+              (pal.bgLcd & 0x00FFFFFF) | 0x90000000);
+          drawThickLine(buf, x0, y0, x1, y1, dpf(1.6f), pal.fgText);
+        }
+      }
+    }
+    if (fadeOutPx >= dp(2)) {
+      foreach (s; 0 .. FADE_SEGS) {
+        const double u0 = cast(double)s / FADE_SEGS;
+        const double u1 = cast(double)(s + 1) / FADE_SEGS;
+        const float x0 = foX + cast(float)(u0 * fadeOutPx);
+        const float x1 = foX + cast(float)(u1 * fadeOutPx);
+        const float y0 = bodyBot - cast(float)(evalUiFadeCurve(1.0 - u0, clip
+            .fadeCurve) * bodyH);
+        const float y1 = bodyBot - cast(float)(evalUiFadeCurve(1.0 - u1, clip
+            .fadeCurve) * bodyH);
+        if (x1 >= cx0 && x0 <= cx1) {
+          buf.fillRect(Rect(cast(int)x0, bodyTop, cast(int)x1 + 1, cast(int)((y0 + y1) * 0.5f)),
+              (pal.bgLcd & 0x00FFFFFF) | 0x90000000);
+          drawThickLine(buf, x0, y0, x1, y1, dpf(1.6f), pal.fgText);
+        }
+      }
+    }
+    // Corner fade drag handles (always visible as subtle pips at top-left/top-right)
+    if (cx1 - cx0 >= dp(24)) {
+      const int hInX = (fiX < cx0 + dp(4)) ? (cx0 + dp(4)) : (fiX > cx1 - dp(4) ? cx1 - dp(
+          4) : fiX);
+      const int hOutX = (foX > cx1 - dp(4)) ? (cx1 - dp(4)) : (foX < cx0 + dp(4) ? cx0 + dp(
+          4) : foX);
+      drawFilledCircle(buf, cast(float)hInX, cast(float)(bodyTop + dp(4)),
+          dpf(3.0f), fadeInPx > 0 ? pal.fgText : pal.fgDim, pal.bgLcd);
+      drawFilledCircle(buf, cast(float)hOutX, cast(float)(bodyTop + dp(4)),
+          dpf(3.0f), fadeOutPx > 0 ? pal.fgText : pal.fgDim, pal.bgLcd);
     }
   } else if (clip.kind == PlaylistClipKind.AUTOMATION) {
     // Draw smooth anti-aliased automation envelope curve + circular SDF control nodes
@@ -941,7 +1098,9 @@ class TimelineCanvasWidget : Widget {
     SELECT_MARQUEE,
     AUTO_POINT,
     WARP_MARKER,
-    TEMPO_POINT
+    TEMPO_POINT,
+    FADE_IN,
+    FADE_OUT
   }
 
   private DragMode dragMode_ = DragMode.NONE;
@@ -998,6 +1157,8 @@ class TimelineCanvasWidget : Widget {
   void delegate(int trackIdx, int clipIdx, int warpMode, double originalBpm,
       float pitchSemitones, const(WarpMarkerState)[] markers) onSetClipWarp;
   void delegate(int trackIdx, int clipIdx, int warpMode, bool snapToOnsets) onAutoWarpClip;
+  void delegate(int trackIdx, int clipIdx, float fadeInSec, float fadeOutSec, int fadeCurve) onSetClipFade;
+  void delegate(int trackIdx, int clipIdx, float gainDb, bool reversed) onSetClipDsp;
   void delegate(const(TempoEventState)[] tempoEvents, const(TimeSigEventState)[] timeSigEvents) onTempoMapChanged;
 
   this(string id, TransportModel* model) {
@@ -1454,6 +1615,24 @@ class TimelineCanvasWidget : Widget {
                 effPxPerSec, arrRc.left, scrollSec);
             const int pillW = dp(34);
             const int bpmW = dp(34);
+            const int revW = dp(30);
+            // Click REV pill (left of BPM) to toggle non-destructive reverse playback
+            const bool hitRevPill = (clipX1 - clipX0 >= dp(132) &&
+                event.y >= laneTopY && event.y <= laneTopY + dp(16) &&
+                event.x >= clipX1 - pillW - dp(3) - bpmW - dp(2) - revW - dp(2) &&
+                event.x <= clipX1 - pillW - dp(3) - bpmW - dp(4));
+            if (hitRevPill) {
+              const bool nextRev = !clip.reversed;
+              if (!model_.engineConnected) {
+                clip.reversed = nextRev;
+              }
+              model_.hintText = nextRev ? "Clip Reverse ON" : "Clip Reverse OFF";
+              if (onSetClipDsp !is null) {
+                onSetClipDsp(trk.index, clip.clipIndex, clip.gainDb, nextRev);
+              }
+              invalidate();
+              return true;
+            }
             // Click BPM auto-warp pill (left of WRP) or Shift-click WRP to run tempo detection + auto-warp
             const bool hitBpmPill = (clipX1 - clipX0 >= dp(96) &&
                 event.y >= laneTopY && event.y <= laneTopY + dp(16) &&
@@ -1518,6 +1697,38 @@ class TimelineCanvasWidget : Widget {
                 dragOrigTrackIdx_ = trk.index;
                 dragOrigClipIdx_ = clip.clipIndex;
                 dragWarpMarkerIdx_ = hitMarker;
+                invalidate();
+                return true;
+              }
+            }
+            // Corner fade-in / fade-out drag handles along top of audio clip body
+            const int fadeBandTop = laneTopY + dp(14);
+            const int fadeBandBot = laneTopY + dp(28);
+            if (clipX1 - clipX0 >= dp(24) && event.y >= fadeBandTop && event.y <= fadeBandBot) {
+              const int fiPx = cast(int)(clip.fadeInSec * effPxPerSec);
+              const int foPx = cast(int)(clip.fadeOutSec * effPxPerSec);
+              const int hInX = (clipX0 + fiPx < clipX0 + dp(4)) ? (clipX0 + dp(4)) : (
+                  clipX0 + fiPx);
+              const int hOutX = (clipX1 - foPx > clipX1 - dp(4)) ? (clipX1 - dp(4)) : (
+                  clipX1 - foPx);
+              const int dIn = event.x > hInX ? (event.x - hInX) : (hInX - event.x);
+              const int dOut = event.x > hOutX ? (event.x - hOutX) : (hOutX - event
+                  .x);
+              if (dIn <= dp(9) && dIn <= dOut) {
+                dragMode_ = DragMode.FADE_IN;
+                dragTrackArrIdx_ = cast(int)tIdx;
+                dragClipArrIdx_ = hitArrIdx;
+                dragOrigTrackIdx_ = trk.index;
+                dragOrigClipIdx_ = clip.clipIndex;
+                invalidate();
+                return true;
+              }
+              if (dOut <= dp(9)) {
+                dragMode_ = DragMode.FADE_OUT;
+                dragTrackArrIdx_ = cast(int)tIdx;
+                dragClipArrIdx_ = hitArrIdx;
+                dragOrigTrackIdx_ = trk.index;
+                dragOrigClipIdx_ = clip.clipIndex;
                 invalidate();
                 return true;
               }
@@ -1845,6 +2056,26 @@ class TimelineCanvasWidget : Widget {
           clip.warpMarkers[dragWarpMarkerIdx_].beatPos = newBeat;
           model_.hintText = format("Warp Marker %d: %.2f beats", dragWarpMarkerIdx_,
               newBeat);
+        } else if (dragMode_ == DragMode.FADE_IN) {
+          double fi = curSec - clip.startTimeSec;
+          if (fi < 0.0)
+            fi = 0.0;
+          const double maxFi = clip.durationSec > clip.fadeOutSec ?
+            (clip.durationSec - clip.fadeOutSec) : (clip.durationSec * 0.5);
+          if (fi > maxFi)
+            fi = maxFi;
+          clip.fadeInSec = fi;
+          model_.hintText = format("Fade In: %.0f ms", fi * 1000.0);
+        } else if (dragMode_ == DragMode.FADE_OUT) {
+          double fo = (clip.startTimeSec + clip.durationSec) - curSec;
+          if (fo < 0.0)
+            fo = 0.0;
+          const double maxFo = clip.durationSec > clip.fadeInSec ?
+            (clip.durationSec - clip.fadeInSec) : (clip.durationSec * 0.5);
+          if (fo > maxFo)
+            fo = maxFo;
+          clip.fadeOutSec = fo;
+          model_.hintText = format("Fade Out: %.0f ms", fo * 1000.0);
         }
         invalidate();
       }
@@ -1919,6 +2150,13 @@ class TimelineCanvasWidget : Widget {
           if (onSetClipWarp !is null) {
             onSetClipWarp(destTrack.index, finClip.clipIndex, finClip.warpMode,
                 finClip.originalBpm, finClip.pitchSemitones, finClip.warpMarkers);
+          }
+        } else if (dragMode_ == DragMode.FADE_IN || dragMode_ == DragMode
+            .FADE_OUT) {
+          if (onSetClipFade !is null) {
+            onSetClipFade(destTrack.index, finClip.clipIndex,
+                cast(float)finClip.fadeInSec,
+                cast(float)finClip.fadeOutSec, finClip.fadeCurve);
           }
         }
       }
@@ -2273,6 +2511,35 @@ unittest {
         bodyY));
     assert(cbMarker1Beat > 5.5 && cbMarker1Beat < 6.5,
         "Expected dragged warp marker to move near beat 6.0");
+
+    // 3. Phase C: Fade-In handle drag & REV pill toggle
+    warpModel.tracks[t1].clips[0].warpMode = 0;
+    float cbFadeIn = -1.0f;
+    bool cbRev = false;
+    warpTl.onSetClipFade = (int trkIdx, int clipIdx, float fi, float fo, int curve) {
+      cbFadeIn = fi;
+    };
+    warpTl.onSetClipDsp = (int trkIdx, int clipIdx, float gainDb, bool rev) {
+      cbRev = rev;
+    };
+    const int clipX0 = secToPixelX(0.0, warpTl.pixelsPerSec, PICKER_W + HEADER_W);
+    const short fadeStartX = cast(short)(clipX0 + 4);
+    const short fadeEndX = cast(short)secToPixelX(1.0, warpTl.pixelsPerSec, PICKER_W + HEADER_W);
+    const short fadeY = cast(short)(lane0Top + 18);
+    warpTl.onMouseEvent(new MouseEvent(MouseAction.ButtonDown, MouseButton.Left,
+        MouseFlag.LButton, fadeStartX, fadeY));
+    warpTl.onMouseEvent(new MouseEvent(MouseAction.Move, MouseButton.None,
+        MouseFlag.LButton, fadeEndX, fadeY));
+    warpTl.onMouseEvent(new MouseEvent(MouseAction.ButtonUp, MouseButton.Left, 0, fadeEndX,
+        fadeY));
+    assert(cbFadeIn > 0.8f && cbFadeIn < 1.2f, "Expected fade-in handle drag to emit ~1.0s fade");
+
+    // Click REV pill (left of BPM pill)
+    const short revPillX = cast(short)(clipX1 - 34 - 3 - 34 - 2 - 15);
+    warpTl.onMouseEvent(new MouseEvent(MouseAction.ButtonDown, MouseButton.Left,
+        MouseFlag.LButton, revPillX, pillY));
+    assert(cbRev && warpModel.tracks[t1].clips[0].reversed,
+        "Expected REV pill click to toggle clip reverse");
   }
 
   // Phase 6: Frozen tracks sync from StateSync, render dimmed, and block clip edits

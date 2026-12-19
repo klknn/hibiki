@@ -1583,6 +1583,16 @@ extern (C) int UIAppMain(string[] args) {
     client.sendRequest(makeAutoWarpClipRequest(trackIdx, clipIdx, warpMode, snapToOnsets));
     refreshUi();
   };
+  playlistCanvas.onSetClipFade = (int trackIdx, int clipIdx, float fadeInSec,
+      float fadeOutSec, int fadeCurve) {
+    client.sendRequest(makeSetClipFadeRequest(trackIdx, clipIdx, fadeInSec, fadeOutSec,
+        fadeCurve));
+    refreshUi();
+  };
+  playlistCanvas.onSetClipDsp = (int trackIdx, int clipIdx, float gainDb, bool reversed) {
+    client.sendRequest(makeSetClipDspRequest(trackIdx, clipIdx, gainDb, reversed));
+    refreshUi();
+  };
   playlistCanvas.onSliceClip = (int trackIdx, int origClipIdx, double splitSec,
       int newRightClipIdx, double rightDurSec) {
     const size_t tArr = model.ensureTrackIndex(trackIdx);

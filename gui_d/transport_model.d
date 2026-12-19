@@ -159,11 +159,17 @@ struct TimelineClipState {
   float[] waveform;
   AutomationPoint[] autoPoints;
   // Phase 4: Non-destructive audio clip time-stretching / warp state
-  int warpMode = 0; // 0=OFF, 1=RESAMPLE, 2=BEATS_TRANSIENT, 3=TONAL_STRETCH
+  int warpMode = 0; // 0=OFF, 1=RESAMPLE, 2=BEATS_TRANSIENT, 3=TONAL_STRETCH, 4=COMPLEX
   double originalBpm = 0.0;
   float pitchSemitones = 0.0f;
   WarpMarkerState[] warpMarkers;
   ClipAutoLaneState[] clipAutoLanes;
+  // Phase C: Non-destructive clip fades, gain, and reverse
+  double fadeInSec = 0.0;
+  double fadeOutSec = 0.0;
+  int fadeCurve = 0; // 0=EQUAL_POWER, 1=LINEAR, 2=S_CURVE, 3=LOG_EXP
+  float gainDb = 0.0f;
+  bool reversed = false;
 }
 
 /// Plugin parameter metadata & current normalized value.
@@ -1411,6 +1417,11 @@ struct TransportModel {
     c.warpMode = cast(int)tc.warp_mode;
     c.originalBpm = tc.original_bpm;
     c.pitchSemitones = tc.pitch_semitones;
+    c.fadeInSec = tc.fade_in_sec;
+    c.fadeOutSec = tc.fade_out_sec;
+    c.fadeCurve = cast(int)tc.fade_curve;
+    c.gainDb = tc.gain_db;
+    c.reversed = tc.reversed;
     if (tc.warp_markers.length > 0) {
       c.warpMarkers.length = tc.warp_markers.length;
       foreach (wi, const ref wm; tc.warp_markers) {

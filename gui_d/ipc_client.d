@@ -955,6 +955,38 @@ Request makeAutoWarpClipRequest(int trackIdx, int clipIdx, int warpMode = 2,
   return req;
 }
 
+Request makeSetClipFadeRequest(int trackIdx, int clipIdx, float fadeInSec,
+    float fadeOutSec, int fadeCurve = 0) @safe {
+  import pb.core : PbFadeCurve = FadeCurveType;
+
+  Request req;
+  TrackCmd cmd;
+  cmd.action = TrackCmd.Action.ACTION_SET_CLIP_FADE;
+  EntityRef target;
+  target.track_index = trackIdx;
+  target.timeline_clip.set(cast(uint)clipIdx);
+  cmd.target = target;
+  cmd.value = fadeInSec;
+  cmd.fade_out_sec = fadeOutSec;
+  cmd.fade_curve = cast(PbFadeCurve)fadeCurve;
+  req.track.set(cmd);
+  return req;
+}
+
+Request makeSetClipDspRequest(int trackIdx, int clipIdx, float gainDb, bool reversed) @safe {
+  Request req;
+  TrackCmd cmd;
+  cmd.action = TrackCmd.Action.ACTION_SET_CLIP_DSP;
+  EntityRef target;
+  target.track_index = trackIdx;
+  target.timeline_clip.set(cast(uint)clipIdx);
+  cmd.target = target;
+  cmd.clip_gain_db = gainDb;
+  cmd.flag = reversed;
+  req.track.set(cmd);
+  return req;
+}
+
 Request makeCopyTimelineClipRequest(int srcTrackIdx, int clipIdx,
     float newStartSec, int targetTrackIdx, bool isAlias = false) @safe {
   Request req;

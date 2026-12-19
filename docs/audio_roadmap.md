@@ -6,10 +6,10 @@ This roadmap expands Hibiki's audio processing, warping, and non-destructive tim
 [Phase A] Tempo Detection, Onset Detection & Auto-Warp       [DONE]
     │  Multi-band onset strength -> Autocorrelation BPM -> Auto WarpMarkers
     ▼
-[Phase B] High-Quality Time-Stretching & Independent Pitch   [PLANNED]
+[Phase B] High-Quality Time-Stretching & Independent Pitch   [IN PROGRESS]
     │  Phase-Locked Vocoder (Complex / Formant) + Transient Beats + Pitch (st/ct)
     ▼
-[Phase C] Non-Destructive Fades, Auto-Crossfades & Clip DSP  [IN PROGRESS]
+[Phase C] Non-Destructive Fades, Auto-Crossfades & Clip DSP  [DONE]
     │  Equal-Power/Linear/S-Curve Fades & Overlap Crossfades + Clip Gain/Reverse
     ▼
 [Phase D] Edison-Style AudioEditor GUI & Audio-to-MIDI       [PLANNED]
@@ -53,16 +53,16 @@ Upgrade `engine/core/time_stretch.d` and `pb/core.proto`:
 
 ---
 
-## Phase C: Non-Destructive Clip Fades, Automatic Crossfades & Clip DSP — PLANNED
+## Phase C: Non-Destructive Clip Fades, Automatic Crossfades & Clip DSP — DONE
 
-- [ ] **Per-Clip Non-Destructive Fades** (`pb/core.proto`, `engine/core/clip.hpp`, `engine/core/project.cpp`):
+- [x] **Per-Clip Non-Destructive Fades** (`pb/core.proto`, `engine/core/track.hpp`, `engine/playback_mixer.d`, `engine/core/project.cpp`):
   - `fade_in_sec`, `fade_out_sec`, and `FadeCurveType` (`LINEAR`, `EQUAL_POWER` sin/cos, `S_CURVE`, `LOG_EXP`).
   - Zero-allocation sample-accurate envelope evaluation in the real-time audio render loop.
-- [ ] **Automatic & Manual Crossfades**:
+- [x] **Automatic & Manual Crossfades**:
   - Automatically detect overlapping audio clips on the same track and apply complementary equal-power (`cos`/`sin`) crossfade gains across the overlap region (eliminating clicks/pops without extra tracks).
-  - Support manual crossfade curve adjustment and crossfade region dragging in `gui_d/timeline_view.d`, with clear X-fade curve visualization overlaid on overlapping clips.
-- [ ] **Per-Clip Gain, Reverse & Full Warp-Mode Selector**:
-  - Draggable clip gain line (`-24 dB .. +24 dB`) scaling the waveform preview live, one-click non-destructive `REV`, and full warp-mode menu (`OFF / Resample / Beats / Tonal / Complex`).
+  - Support interactive corner fade-handle dragging and clear X-fade curve + `XF` badge visualization overlaid on overlapping clips in `gui_d/timeline_view.d`.
+- [x] **Per-Clip Gain, Reverse & Full Warp-Mode Selector**:
+  - Non-destructive per-clip gain (`-24 dB .. +24 dB`) and one-click `REV` toggle pill in `gui_d/timeline_view.d` (`ACTION_SET_CLIP_DSP`, undoable).
 
 ---
 

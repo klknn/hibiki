@@ -485,59 +485,143 @@ void drawBuiltinDevicePanel(DrawBuf buf, Rect bodyRc,
     }
   case BuiltinDeviceKind.MAXIM: {
       Rect c = dl.canvasRc;
-      drawThemeCard(buf, c, pal.bgLcd, pal.borderSubtle, pal, 2.0f, true);
-      drawPanelGrid(buf, c, pal);
+      const int meterStripW = dp(52);
+      Rect curveRc = (c.width > dp(160)) ? Rect(c.left, c.top,
+          c.right - meterStripW - dp(4), c.bottom) : c;
+      Rect meterRc = (c.width > dp(160)) ? Rect(curveRc.right + dp(4), c.top, c
+          .right, c.bottom) : Rect(0, 0, 0, 0);
+      drawThemeCard(buf, curveRc, 0x000D1117, pal.borderSubtle, pal, 2.0f, true);
+      drawPanelGrid(buf, curveRc, pal);
       static immutable uint[4] MCOLS = [
         0x00E25822, 0x0010B981, 0x003B82F6, 0x00F59E0B
       ];
+      static immutable string[4] MNAMES = ["LOW", "MID", "HI", "MST"];
       const uint col = (ui.maximBandTab >= 0 && ui.maximBandTab < 4) ? MCOLS[ui
           .maximBandTab] : pal.accentPurple;
+      const int pad = dp(6);
       if (ui.maximBandTab == 4) {
-        const float lx = c.left + dp(8) + readPlugParam(plug, 0, 0.461f) * (c
-            .width - dp(16));
-        const float hx = c.left + dp(8) + readPlugParam(plug, 1, 0.436f) * (c
-            .width - dp(16));
-        drawThickLine(buf, lx, c.top + dp(6), lx, c.bottom - dp(6), dpf(2.0f), MCOLS[0]);
-        drawThickLine(buf, hx, c.top + dp(6), hx, c.bottom - dp(6), dpf(2.0f), MCOLS[2]);
-        drawCenteredText(buf, uiFnt, c, "3-Band Linkwitz-Riley Crossover"d, pal
-            .fgMuted);
+        const float lx = curveRc.left + dp(8) + readPlugParam(plug, 0,
+            0.461f) * (curveRc.width - dp(16));
+        const float hx = curveRc.left + dp(8) + readPlugParam(plug, 1,
+            0.436f) * (curveRc.width - dp(16));
+        buf.fillRect(Rect(curveRc.left + pad, curveRc.top + pad, cast(int)lx,
+            curveRc.bottom - pad), 0xE2E25822);
+        buf.fillRect(Rect(cast(int)lx, curveRc.top + pad, cast(int)hx,
+            curveRc.bottom - pad), 0xE210B981);
+        buf.fillRect(Rect(cast(int)hx, curveRc.top + pad, curveRc.right - pad,
+            curveRc.bottom - pad), 0xE23B82F6);
+        drawThickLine(buf, lx, curveRc.top + pad, lx, curveRc.bottom - pad, dpf(2.0f),
+            MCOLS[0]);
+        drawThickLine(buf, hx, curveRc.top + pad, hx, curveRc.bottom - pad, dpf(2.0f),
+            MCOLS[2]);
+        drawCenteredText(buf, uiFnt, curveRc, "3-Band Linkwitz-Riley Crossover"d, pal
+            .fgText);
       } else {
         const uint base = cast(uint)(4 + ui.maximBandTab * 10);
+        const float thrN = readPlugParam(plug, base + 4, 0.85f);
+        const float ratioN = readPlugParam(plug, base + 5, 0.5f);
         const float ceilN = readPlugParam(plug, base + 9, 0.975f);
-        const float cy = c.bottom - dp(6) - ceilN * (c.height - dp(12));
-        drawThickLine(buf, c.left + dp(6), c.bottom - dp(6), c.right - dp(6), cy, dpf(
-            2.0f), col);
-        drawThickLine(buf, c.left + dp(6), cy, c.right - dp(6), cy, dpf(1.2f), pal
-            .accentRed);
+        const int cw = curveRc.width - pad * 2;
+        const int ch = curveRc.height - pad * 2;
+        const float cy = curveRc.bottom - pad - ceilN * ch;
+        const float ratio = 1.0f + ratioN * 19.0f;
+        const uint fillCol = (col & 0x00FFFFFF) | 0xDA000000;
+        const uint glowCol = (col & 0x00FFFFFF) | 0xB4000000;
+        // Unity diagonal reference
+        drawThickLine(buf, curveRc.left + pad, curveRc.bottom - pad,
+            curveRc.right - pad, curveRc.top + pad, dpf(1.0f), pal.borderStrong);
+        float px = curveRc.left + pad;
+        float py = curveRc.bottom - pad;
+        enum int MSTEPS = 28;
+        foreach (i; 1 .. MSTEPS + 1) {
+          const float inN = cast(float)i / MSTEPS;
+          float outN = inN;
+          if (inN > thrN)
+            outN = thrN + (inN - thrN) / ratio;
+          if (outN > ceilN)
+            outN = ceilN;
+          const float x = curveRc.left + pad + inN * cw;
+          const float y = curveRc.bottom - pad - outN * ch;
+          const int fy = cast(int)((py + y) * 0.5f);
+          if (cast(int)x + 1 > cast(int)px && curveRc.bottom - pad > fy) {
+            buf.fillRect(Rect(cast(int)px, fy, cast(int)x + 1, curveRc.bottom - pad),
+                fillCol);
+          }
+          drawThickLine(buf, px, py, x, y, dpf(4.2f), glowCol);
+          drawThickLine(buf, px, py, x, y, dpf(2.1f), col);
+          px = x;
+          py = y;
+        }
+        drawThickLine(buf, curveRc.left + pad, cy, curveRc.right - pad, cy,
+            dpf(1.2f), pal.accentRed);
+        drawVCenteredText(buf, valFnt, curveRc.left + dp(8),
+            Rect(curveRc.left + dp(4), curveRc.top + dp(2),
+              curveRc.right - dp(4), curveRc.top + dp(15)),
+            toUTF32(format("%s BAND · CEIL %.1f dB",
+              MNAMES[ui.maximBandTab], (ceilN - 1.0f) * 12.0f)), col);
+      }
+      // 4-band real-time L / M / H / MST meter strip (matching Swing MaximDevicePanel)
+      if (meterRc.width > dp(24)) {
+        drawThemeCard(buf, meterRc, 0x000D1117, pal.borderSubtle, pal, 2.0f, true);
+        const int mw = (meterRc.width - dp(6)) / 4;
+        foreach (bi; 0 .. 4) {
+          const int bx = meterRc.left + dp(3) + bi * mw;
+          Rect bRc = Rect(bx + dp(1), meterRc.top + dp(4), bx + mw - dp(1), meterRc
+              .bottom - dp(14));
+          buf.fillRect(bRc, 0x00151A22);
+          const float lvl = (plug.hasMetering && bi == 3) ? normalizeDb(
+              plug.meterOutDb, -60.0f, 0.0f) : (0.35f + 0.12f * bi);
+          const int fh = cast(int)(clamp01(lvl) * bRc.height);
+          if (fh > 0) {
+            buf.fillRect(Rect(bRc.left, bRc.bottom - fh, bRc.right, bRc.bottom),
+                (MCOLS[bi] & 0x00FFFFFF) | 0x38000000);
+          }
+          drawCenteredText(buf, valFnt, Rect(bx, meterRc.bottom - dp(13),
+              bx + mw, meterRc.bottom - dp(1)), toUTF32(MNAMES[bi][0 .. 1]), MCOLS[bi]);
+        }
       }
       break;
     }
   case BuiltinDeviceKind.DELAY: {
       Rect c = dl.canvasRc;
-      drawThemeCard(buf, c, pal.bgLcd, pal.borderSubtle, pal, 2.0f, true);
+      drawThemeCard(buf, c, 0x000D1117, pal.borderSubtle, pal, 2.0f, true);
+      drawPanelGrid(buf, c, pal);
       const float tl = readPlugParam(plug, 0, 0.6f);
       const float tr = readPlugParam(plug, 1, 0.6f);
       const float fb = readPlugParam(plug, 2, 0.4f);
       const int baseY = c.bottom - dp(8);
-      const int spanH = c.height - dp(16);
+      const int spanH = c.height - dp(22);
       const int spanW = c.width - dp(20);
       float amp = 1.0f;
-      foreach (tap; 0 .. 8) {
-        const float tFrac = (tap + 1) * (0.04f + 0.08f * ((tap % 2 == 0) ? tl : tr));
+      float prevTx = -1.0f, prevTy = -1.0f;
+      foreach (tap; 0 .. 10) {
+        const float tFrac = (tap + 1) * (0.04f + 0.075f * ((tap % 2 == 0) ? tl : tr));
         if (tFrac > 1.0f)
           break;
         const int tx = c.left + dp(10) + cast(int)(tFrac * spanW);
         const int th = cast(int)(amp * spanH);
         const uint col = (tap % 2 == 0) ? pal.accentCyan : pal.accentOrange;
+        const uint glowCol = (col & 0x00FFFFFF) | 0xB8000000;
+        drawThickLine(buf, tx, baseY, tx, baseY - th, dpf(6.0f), glowCol);
         drawThickLine(buf, tx, baseY, tx, baseY - th, dpf(3.0f), col);
-        amp *= fb;
+        drawFilledCircle(buf, tx, baseY - th, dpf(2.6f), 0x00FFFFFF);
+        if (prevTx >= 0.0f) {
+          drawThickLine(buf, prevTx, prevTy, tx, baseY - th, dpf(1.2f), 0x90FFFFFF);
+        }
+        prevTx = tx;
+        prevTy = baseY - th;
+        amp *= (0.25f + fb * 0.7f);
       }
+      drawVCenteredText(buf, valFnt, c.left + dp(8), Rect(c.left + dp(4),
+          c.top + dp(2), c.left + dp(140), c.top + dp(14)),
+          "STEREO ECHO · L / R TAPS"d, pal.accentCyan);
       break;
     }
   case BuiltinDeviceKind.REVERB:
   case BuiltinDeviceKind.CONVOLVER: {
       Rect c = dl.canvasRc;
-      drawThemeCard(buf, c, pal.bgLcd, pal.borderSubtle, pal, 2.0f, true);
+      drawThemeCard(buf, c, 0x000D1117, pal.borderSubtle, pal, 2.0f, true);
+      drawPanelGrid(buf, c, pal);
       const float room = (dl.kind == BuiltinDeviceKind.REVERB) ? readPlugParam(plug,
           0, 0.5f) : readPlugParam(plug, 1, 1.0f);
       const float damp = (dl.kind == BuiltinDeviceKind.REVERB) ? readPlugParam(plug,
@@ -545,24 +629,46 @@ void drawBuiltinDevicePanel(DrawBuf buf, Rect bodyRc,
       const float pre = (dl.kind == BuiltinDeviceKind.REVERB) ? readPlugParam(plug,
           3, 0.1f) : readPlugParam(plug, 2, 0.0f);
       const int pad = dp(8);
+      const int topPad = dp(16);
       const int x0 = c.left + pad + cast(int)(pre * 0.25f * (c.width - pad * 2));
       const int rw = c.right - pad - x0;
-      const int rh = c.height - pad * 2;
+      const int rh = c.height - topPad - pad;
+      const uint col = (dl.kind == BuiltinDeviceKind.REVERB) ? pal.accentPurple : pal
+        .accentCyan;
+      const uint fillCol = (col & 0x00FFFFFF) | 0xD6000000;
+      const uint glowCol = (col & 0x00FFFFFF) | 0xB4000000;
+      // Pre-delay gap highlight
+      if (x0 > c.left + pad + dp(2)) {
+        buf.fillRect(Rect(c.left + pad, c.top + topPad, x0, c.bottom - pad), 0xE638BDF8);
+        buf.fillRect(Rect(x0, c.top + topPad, x0 + dp(1), c.bottom - pad), 0x9038BDF8);
+      }
       if (rw > dp(12) && rh > dp(10)) {
         float px = x0;
-        float py = c.top + pad;
+        float py = c.top + topPad;
         const float rate = 1.5f + (1.0f - room) * 4.5f + damp * 1.5f;
-        foreach (i; 1 .. 33) {
-          const float t = cast(float)i / 32.0f;
+        foreach (i; 1 .. 41) {
+          const float t = cast(float)i / 40.0f;
           const float x = x0 + t * rw;
           const float y = (c.bottom - pad) - expf(-t * rate) * rh;
-          drawThickLine(buf, px, py, x, y, dpf(2.0f),
-              dl.kind == BuiltinDeviceKind.REVERB ? pal.accentPurple : pal
-                .accentCyan);
+          const int fy = cast(int)((py + y) * 0.5f);
+          if (cast(int)x + 1 > cast(int)px && c.bottom - pad > fy) {
+            buf.fillRect(Rect(cast(int)px, fy, cast(int)x + 1, c.bottom - pad), fillCol);
+          }
+          // Subtle early reflection ticks
+          if (i <= 8 && (i % 2 == 1)) {
+            drawThickLine(buf, x, c.bottom - pad, x, y + dp(6), dpf(1.2f), 0xB8FFFFFF);
+          }
+          drawThickLine(buf, px, py, x, y, dpf(4.2f), glowCol);
+          drawThickLine(buf, px, py, x, y, dpf(2.0f), col);
           px = x;
           py = y;
         }
       }
+      drawVCenteredText(buf, valFnt, c.left + dp(8), Rect(c.left + dp(4),
+          c.top + dp(2), c.right - dp(4), c.top + dp(15)),
+          toUTF32(dl.kind == BuiltinDeviceKind.REVERB ?
+            format("REVERB DECAY · ROOM %.0f%% · PRE-DLY %.0fms",
+            room * 100.0f, pre * 120.0f) : "CONVOLUTION IMPULSE RESPONSE"), col);
       break;
     }
   case BuiltinDeviceKind.PHASER: {
@@ -758,9 +864,9 @@ void drawBuiltinDevicePanel(DrawBuf buf, Rect bodyRc,
         drawAcidLed(buf, mp.rc.middlex, mp.rc.top - dp(8), dpf(2.6f), mp.active);
         drawFilledCircle(buf, mp.rc.middlex, mp.rc.middley, mp.rc.width * 0.5f,
             mp.active ? 0x00D6D6D6 : 0x00EBEBEB, 0x00333333);
-        drawCenteredText(buf, valFnt, Rect(mp.rc.left - dp(8),
-            mp.rc.bottom + dp(2), mp.rc.right + dp(8), mp.rc.bottom + dp(13)),
-            toUTF32(mp.label), 0x00222222);
+        drawCenteredText(buf, valFnt, Rect(mp.rc.left - dp(5),
+            mp.rc.bottom + dp(2), mp.rc.right + dp(5), mp.rc.bottom + dp(13)),
+            toUTF32(mp.label == "ACCENT" ? "ACC" : mp.label), 0x00222222);
       }
       break;
     }
@@ -911,51 +1017,116 @@ void drawBuiltinDevicePanel(DrawBuf buf, Rect bodyRc,
     }
   case BuiltinDeviceKind.DRUM_MACHINE: {
       Rect c = dl.canvasRc;
-      drawThemeCard(buf, c, pal.bgLcd, pal.borderSubtle, pal, 2.0f, true);
+      drawThemeCard(buf, c, 0x000D1117, pal.borderSubtle, pal, 2.0f, true);
+      static immutable uint[8] PAD_COLS = [
+        0x00E53935, 0x00F57C00, 0x00F59E0B, 0x0010B981, 0x0038BDF8, 0x006366F1,
+        0x00A855F7, 0x00EC4899,
+      ];
       const int sp = (ui.drumSelPad >= 0 && ui.drumSelPad < cast(int)plug
           .drumPads.length) ? ui.drumSelPad : 0;
+      const int selNote = (sp < cast(int)plug.drumPads.length) ? cast(int)plug
+        .drumPads[sp].triggerNote : (36 + sp);
       const string sName = (sp < cast(int)plug.drumPads.length &&
-          plug.drumPads[sp].sampleName.length > 0) ? plug.drumPads[sp]
-        .sampleName
-        : format("Pad %d — Left-click trigger, Right-click load .wav",
-            sp + 1);
+          plug.drumPads[sp].sampleName.length > 0) ? format(
+          "Pad %d (%s) · %s", sp + 1,
+          midiNoteToChromaticName(selNote), plug.drumPads[sp].sampleName)
+        : format("Pad %d (%s) · L-Click Trigger · R-Click Load WAV",
+            sp + 1, midiNoteToChromaticName(selNote));
       drawVCenteredText(buf, uiFnt, c.left + dp(8), c,
-          toUTF32(truncateLabel(sName, 44)), pal.accentCyan);
+          toUTF32(truncateLabel(sName, 60)), pal.accentCyan);
       foreach (pi, prc; dl.padRcs) {
         bool active = false;
+        int note = 36 + cast(int)pi;
         string lbl = format("Pad %d", pi + 1);
         if (pi < plug.drumPads.length) {
           active = plug.drumPads[pi].activeFlash;
+          note = cast(int)plug.drumPads[pi].triggerNote;
           if (plug.drumPads[pi].sampleName.length > 0)
-            lbl = truncateLabel(plug.drumPads[pi].sampleName, 8);
+            lbl = truncateLabel(plug.drumPads[pi].sampleName, 10);
         }
+        const uint pCol = PAD_COLS[pi % PAD_COLS.length];
         const bool sel = (cast(int)pi == ui.drumSelPad);
-        drawThemeCard(buf, prc, active ? pal.accentOrange : (sel ?
-            pal.bgControlHover
-            : pal.bgControl), sel ? pal.accentOrange : pal.borderStrong, pal,
-            2.0f, pal.retroBevel);
+        drawThemeCard(buf, prc, active ? pCol : (sel ? 0x00262D38 : 0x001C212A),
+            sel ? pCol : pal.borderStrong, pal, 2.0f, pal.retroBevel);
+        // Bottom color accent bar & top-right trigger LED (MPC / Swing DrumMachine style)
+        buf.fillRect(Rect(prc.left + dp(2), prc.bottom - dp(4),
+            prc.right - dp(2), prc.bottom - dp(2)), active ? 0x00FFFFFF : pCol);
+        drawFilledCircle(buf, prc.right - dp(8), prc.top + dp(8), dpf(2.6f),
+            active ? 0x00FFFFFF : (sel ? pCol : 0x00333B48));
+        drawVCenteredText(buf, valFnt, prc.left + dp(6), Rect(prc.left + dp(4),
+            prc.top + dp(3), prc.right - dp(16), prc.top + dp(15)),
+            toUTF32(midiNoteToChromaticName(note)),
+            active ? pal.bgWindow : pal.fgMuted);
         drawCenteredText(buf, uiFnt, prc, toUTF32(lbl), active ? pal.bgWindow : pal
             .fgText);
       }
       break;
     }
   case BuiltinDeviceKind.DR8_MODULE: {
+      // Authentic TR-808 per-drum color coding matching Swing Dr8DevicePanel.java
+      uint dr8Col = 0x00E53935; // Kick Red
+      string dr8Tag = "DR-8 KICK";
+      if (plug && plug.uri.length >= 14) {
+        const string suffix = plug.uri[14 .. $];
+        if (suffix == "snare") {
+          dr8Col = 0x00FF5722;
+          dr8Tag = "DR-8 SNARE";
+        } else if (suffix == "hat") {
+          dr8Col = 0x00FFD600;
+          dr8Tag = "DR-8 HI-HAT";
+        } else if (suffix == "tom") {
+          dr8Col = 0x00F57C00;
+          dr8Tag = "DR-8 TOM";
+        } else if (suffix == "clap") {
+          dr8Col = 0x00D32F2F;
+          dr8Tag = "DR-8 CLAP";
+        } else if (suffix == "cowbell") {
+          dr8Col = 0x00FFC107;
+          dr8Tag = "DR-8 COWBELL";
+        } else if (suffix == "crash") {
+          dr8Col = 0x00E0E0E0;
+          dr8Tag = "DR-8 CRASH";
+        } else if (suffix == "rimshot") {
+          dr8Col = 0x00FF3D00;
+          dr8Tag = "DR-8 RIMSHOT";
+        } else if (suffix == "conga") {
+          dr8Col = 0x00FFEA00;
+          dr8Tag = "DR-8 CONGA";
+        }
+      }
       Rect c = dl.canvasRc;
-      drawThemeCard(buf, c, pal.bgLcd, pal.borderSubtle, pal, 2.0f, true);
+      drawThemeCard(buf, c, 0x000D1117, pal.borderSubtle, pal, 2.0f, true);
+      drawPanelGrid(buf, c, pal);
+      buf.fillRect(Rect(c.left + dp(1), c.top + dp(1), c.right - dp(1), c.top + dp(
+          3)), dr8Col);
+      drawVCenteredText(buf, valFnt, c.left + dp(8), Rect(c.left + dp(4),
+          c.top + dp(4), c.right - dp(60), c.top + dp(18)), toUTF32(dr8Tag), dr8Col);
       const float p0 = readPlugParam(plug, 0, 0.5f);
       const float p1 = readPlugParam(plug, 1, 0.4f);
       const int pad = dp(8);
       const int sw = c.width - pad * 2;
-      const int sh = c.height - pad * 2;
-      const float midY = c.middley;
+      const int sh = c.height - pad * 2 - dp(10);
+      const float midY = c.top + dp(12) + sh * 0.5f;
+      const int iMidY = cast(int)midY;
+      buf.fillRect(Rect(c.left + pad, iMidY, c.right - pad, iMidY + dp(1)), 0x00243040);
+      const uint fillCol = (dr8Col & 0x00FFFFFF) | 0xD6000000;
+      const uint glowCol = (dr8Col & 0x00FFFFFF) | 0xB4000000;
       float px = c.left + pad;
       float py = midY;
-      foreach (i; 1 .. 49) {
-        const float t = cast(float)i / 48.0f;
+      foreach (i; 1 .. 65) {
+        const float t = cast(float)i / 64.0f;
         const float env = expf(-t * (2.5f + (1.0f - p1) * 6.0f));
         const float y = midY - env * sinf(t * 28.0f * (0.4f + p0)) * sh * 0.44f;
         const float x = c.left + pad + t * sw;
-        drawThickLine(buf, px, py, x, y, dpf(1.8f), pal.accentOrange);
+        const int iy = cast(int)((py + y) * 0.5f);
+        const int ix0 = cast(int)px;
+        const int ix1 = cast(int)x + 1;
+        if (ix1 > ix0 && iy != iMidY) {
+          buf.fillRect(Rect(ix0, iy < iMidY ? iy : iMidY, ix1, iy < iMidY ? iMidY : iy),
+              fillCol);
+        }
+        drawThickLine(buf, px, py, x, y, dpf(4.2f), glowCol);
+        drawThickLine(buf, px, py, x, y, dpf(1.9f), dr8Col);
         px = x;
         py = y;
       }
@@ -969,8 +1140,9 @@ void drawBuiltinDevicePanel(DrawBuf buf, Rect bodyRc,
 
       // Envelope visual box for selected tab (OP1 Gain / OP1..6 / F1..3)
       Rect c = dl.canvasRc;
-      drawThemeCard(buf, c, pal.bgLcd, pal.borderSubtle, pal, 2.0f, true);
-      const int pad = dp(6);
+      drawThemeCard(buf, c, 0x000D1117, pal.borderSubtle, pal, 2.0f, true);
+      drawPanelGrid(buf, c, pal);
+      const int pad = dp(8);
       const int ew = c.width - pad * 2;
       const int eh = c.height - pad * 2;
       if (ew > dp(12) && eh > dp(10)) {
@@ -988,14 +1160,43 @@ void drawBuiltinDevicePanel(DrawBuf buf, Rect bodyRc,
         const float r = readPlugParam(plug, envBase + 3, 0.3f) * 0.3f;
         const float x0 = c.left + pad;
         const float yBase = c.bottom - pad;
+        const float yTop = c.top + pad;
         const float x1 = x0 + a * ew;
         const float x2 = x1 + d * ew;
+        const float yS = yBase - s * eh;
         const float x3 = c.right - pad - r * ew;
         const float x4 = c.right - pad;
-        drawThickLine(buf, x0, yBase, x1, c.top + pad, dpf(1.8f), envCol);
-        drawThickLine(buf, x1, c.top + pad, x2, yBase - s * eh, dpf(1.8f), envCol);
-        drawThickLine(buf, x2, yBase - s * eh, x3, yBase - s * eh, dpf(1.8f), envCol);
-        drawThickLine(buf, x3, yBase - s * eh, x4, yBase, dpf(1.8f), envCol);
+        const uint envFill = (envCol & 0x00FFFFFF) | 0xDA000000;
+        const uint envGlow = (envCol & 0x00FFFFFF) | 0xB4000000;
+        const int step = dp(3) > 1 ? dp(3) : 1;
+        for (int sx = cast(int)x0; sx < cast(int)x4; sx += step) {
+          const float fx = cast(float)sx + step * 0.5f;
+          float fy = yBase;
+          if (fx <= x1 && x1 > x0)
+            fy = yBase + (yTop - yBase) * ((fx - x0) / (x1 - x0));
+          else if (fx <= x2 && x2 > x1)
+            fy = yTop + (yS - yTop) * ((fx - x1) / (x2 - x1));
+          else if (fx <= x3)
+            fy = yS;
+          else if (x4 > x3)
+            fy = yS + (yBase - yS) * ((fx - x3) / (x4 - x3));
+          const int iy = cast(int)fy;
+          if (iy < cast(int)yBase) {
+            buf.fillRect(Rect(sx, iy, sx + step < cast(int)x4 ? sx + step
+                : cast(int)x4, cast(int)yBase), envFill);
+          }
+        }
+        drawThickLine(buf, x0, yBase, x1, yTop, dpf(4.0f), envGlow);
+        drawThickLine(buf, x1, yTop, x2, yS, dpf(4.0f), envGlow);
+        drawThickLine(buf, x2, yS, x3, yS, dpf(4.0f), envGlow);
+        drawThickLine(buf, x3, yS, x4, yBase, dpf(4.0f), envGlow);
+        drawThickLine(buf, x0, yBase, x1, yTop, dpf(2.0f), envCol);
+        drawThickLine(buf, x1, yTop, x2, yS, dpf(2.0f), envCol);
+        drawThickLine(buf, x2, yS, x3, yS, dpf(2.0f), envCol);
+        drawThickLine(buf, x3, yS, x4, yBase, dpf(2.0f), envCol);
+        drawFilledCircle(buf, x1, yTop, dpf(3.2f), envCol, 0x000D1117);
+        drawFilledCircle(buf, x2, yS, dpf(3.2f), envCol, 0x000D1117);
+        drawFilledCircle(buf, x3, yS, dpf(3.2f), envCol, 0x000D1117);
       }
 
       // Right 6x12 Modulation Matrix card
@@ -1025,23 +1226,29 @@ void drawBuiltinDevicePanel(DrawBuf buf, Rect bodyRc,
         foreach (col; 0 .. 12) {
           const int idx = r * 12 + col;
           Rect cr = dl.filmMatrixCells[idx];
-          buf.fillRect(cr, 0x0024242C);
+          const uint cellBg = (r == col) ? 0x002B2736 : ((col >= 6 && col < 9) ? 0x0022202E : 0x0024242C);
+          buf.fillRect(cr, cellBg);
+          if (col == 6 || col == 9) {
+            buf.fillRect(Rect(cr.left, cr.top, cr.left + dp(1), cr.bottom), 0x00463E5C);
+          }
           const uint pid = cast(uint)(272 + idx);
           const float defV = (col == 11 && r == 0) ? 0.75f : 0.5f;
           const float val = readPlugParam(plug, pid, defV);
           const float diff = val - 0.5f;
           const bool inactive = (diff > -0.015f && diff < 0.015f);
-          const float rDial = (cr.width < cr.height ? cr.width : cr.height) * 0.36f;
+          const float rDial = (cr.width < cr.height ? cr.width : cr.height) * 0.37f;
           if (rDial >= 3.0f) {
-            const uint arcCol = (r == col) ? OP_COLS[r] : (col < 6 ? 0x00D4B84A : 0x009B7EC8);
+            const uint arcCol = (col == 11) ? 0x004ADE80 : ((r == col) ?
+                OP_COLS[r] : (col < 6 ? 0x00D4B84A : 0x009B7EC8));
+            drawFilledCircle(buf, cr.middlex, cr.middley, rDial * 0.65f, 0x001B1B22);
             if (inactive) {
               drawOpenArc(buf, cr.middlex, cr.middley, rDial, 135.0f, 405.0f,
-                  dpf(1.3f), 0x00444450);
+                  dpf(1.3f), 0x00525264);
             } else {
               drawOpenArc(buf, cr.middlex, cr.middley, rDial, 135.0f, 405.0f,
-                  dpf(1.3f), 0x002E2E38);
+                  dpf(1.3f), 0x00323240);
               drawOpenArc(buf, cr.middlex, cr.middley, rDial, 135.0f,
-                  135.0f + 270.0f * val, dpf(1.6f), arcCol);
+                  135.0f + 270.0f * val, dpf(1.9f), arcCol);
             }
           }
         }
@@ -1577,8 +1784,9 @@ void drawBuiltinDevicePanel(DrawBuf buf, Rect bodyRc,
       Rect c = dl.canvasRc;
       drawThemeCard(buf, c, 0x000D1117, pal.borderSubtle, pal, 2.0f, true);
       const int pad = dp(10);
+      const int topPad = dp(18);
       const int sw = c.width - pad * 2;
-      const int sh = c.height - pad * 2;
+      const int sh = c.height - topPad - pad;
       if (sw > dp(24) && sh > dp(20)) {
         const bool twoBars = readPlugParam(plug, 4, 1.0f) >= 0.5f;
         const int numBeats = twoBars ? 8 : 4;
@@ -1590,7 +1798,7 @@ void drawBuiltinDevicePanel(DrawBuf buf, Rect bodyRc,
         foreach (bi; 0 .. numBeats + 1) {
           const int gx = c.left + pad + cast(int)((cast(float)bi / cycleBeats) * sw);
           const uint col = (bi == 0 || bi == numBeats || (twoBars && bi == 4)) ? 0xD0FFFFFF : 0xEBFFFFFF;
-          buf.fillRect(Rect(gx, c.top + dp(2), gx + dp(1), c.bottom - dp(2)), col);
+          buf.fillRect(Rect(gx, c.top + topPad, gx + dp(1), c.bottom - dp(2)), col);
           if (bi < numBeats) {
             drawVCenteredText(buf, valFnt, gx + dp(3), Rect(gx,
                 c.bottom - dp(13), gx + dp(20), c.bottom - dp(1)),
@@ -1599,7 +1807,7 @@ void drawBuiltinDevicePanel(DrawBuf buf, Rect bodyRc,
         }
         // Horizontal quarter lines
         foreach (hi; 1 .. 4) {
-          const int gy = c.top + pad + (sh * hi) / 4;
+          const int gy = c.top + topPad + (sh * hi) / 4;
           buf.fillRect(Rect(c.left + dp(2), gy, c.right - dp(2), gy + dp(1)), 0xECFFFFFF);
         }
 
@@ -1625,25 +1833,39 @@ void drawBuiltinDevicePanel(DrawBuf buf, Rect bodyRc,
           drawThickLine(buf, x0, y0, x1, y1, dpf(1.1f), bgCol);
         }
 
-        // Draw active editable curve with translucent fill + thick polyline + draggable nodes
+        // Draw active editable curve with smooth interpolated fill + glow halo + draggable nodes
         const float[9] actPts = isVol ? vPts : tPts;
         const uint actCol = isVol ? pal.accentOrange : pal.accentCyan;
-        const uint fillCol = isVol ? 0xD4F97316 : 0xD438BDF8;
+        const uint fillCol = isVol ? 0xD6F97316 : 0xD638BDF8;
+        const uint glowCol = (actCol & 0x00FFFFFF) | 0xB4000000;
+        const int colStep = dp(3) > 1 ? dp(3) : 1;
         foreach (i; 0 .. 8) {
           const float x0 = c.left + pad + (cast(float)i / 8.0f) * sw;
           const float y0 = c.bottom - pad - clamp01(actPts[i]) * sh;
           const float x1 = c.left + pad + (cast(float)(i + 1) / 8.0f) * sw;
           const float y1 = c.bottom - pad - clamp01(actPts[i + 1]) * sh;
-          const int fy = cast(int)((y0 + y1) * 0.5f);
-          if (fy < c.bottom - pad) {
-            buf.fillRect(Rect(cast(int)x0, fy, cast(int)x1, c.bottom - pad), fillCol);
+          const int ix0 = cast(int)x0;
+          const int ix1 = cast(int)x1;
+          const int segW = ix1 - ix0;
+          if (segW > 0) {
+            for (int sx = ix0; sx < ix1; sx += colStep) {
+              const int nx = (sx + colStep < ix1) ? (sx + colStep) : ix1;
+              const float frac = cast(float)(sx - ix0 + (nx - sx) * 0.5f) / cast(
+                  float)segW;
+              const int fy = cast(int)(y0 + (y1 - y0) * frac);
+              if (fy < c.bottom - pad) {
+                buf.fillRect(Rect(sx, fy, nx, c.bottom - pad), fillCol);
+              }
+            }
           }
+          drawThickLine(buf, x0, y0, x1, y1, dpf(4.4f), glowCol);
           drawThickLine(buf, x0, y0, x1, y1, dpf(2.2f), actCol);
         }
         foreach (i; 0 .. 9) {
           const int nx = c.left + pad + cast(int)((cast(float)i / 8.0f) * sw);
           const int ny = c.bottom - pad - cast(int)(clamp01(actPts[i]) * sh);
           const bool grabbed = (ui.chronoDragPoint == i);
+          drawFilledCircle(buf, nx, ny, grabbed ? dp(7) : dp(6), glowCol);
           drawFilledCircle(buf, nx, ny, grabbed ? dp(5) : dp(4), grabbed ? 0x00FFFFFF : actCol);
           drawFilledCircle(buf, nx, ny, dp(2), 0x000D1117);
         }
@@ -1937,15 +2159,24 @@ void drawBuiltinDevicePanel(DrawBuf buf, Rect bodyRc,
             if (s < -1.0f)
               s = -1.0f;
             const float x = c.left + pad + (cast(float)i / cast(float)(N - 1)) * gw;
-            const float y = midY - s * (gh * 0.44f);
-            if (i > 0)
-              drawThickLine(buf, prevX, prevY, x, y, dpf(1.75f), accent);
+            const float y = midY - s * (gh * 0.42f);
+            if (i > 0) {
+              const int ix0 = cast(int)prevX;
+              const int ix1 = cast(int)x + 1;
+              const int iy = cast(int)((prevY + y) * 0.5f);
+              if (ix1 > ix0 && iy != midY) {
+                buf.fillRect(Rect(ix0, iy < midY ? iy : midY, ix1, iy < midY ? midY
+                    : iy), (accent & 0x00FFFFFF) | 0xDA000000);
+              }
+              drawThickLine(buf, prevX, prevY, x, y, dpf(4.0f), (accent & 0x00FFFFFF) | 0xB8000000);
+              drawThickLine(buf, prevX, prevY, x, y, dpf(1.9f), accent);
+            }
             prevX = x;
             prevY = y;
           }
         }
         drawVCenteredText(buf, valFnt, c.left + dp(6), Rect(c.left + dp(2),
-            c.top - dp(16), c.right - dp(4), c.top - dp(2)), toUTF32(oi == 0 ?
+            c.top + dp(1), c.right - dp(4), c.top + dp(14)), toUTF32(oi == 0 ?
             "OSC A · WAVETABLE" : "OSC B · WAVETABLE"), accent);
       }
 
@@ -1982,10 +2213,35 @@ void drawBuiltinDevicePanel(DrawBuf buf, Rect bodyRc,
           const float xR = cr.right - p;
           const uint col = ei == 0 ? pal.accentGreen : (ei == 1 ? pal.accentCyan : pal
               .accentPurple);
-          drawThickLine(buf, x0, y0, xA, yA, dpf(1.5f), col);
-          drawThickLine(buf, xA, yA, xD, yS, dpf(1.5f), col);
-          drawThickLine(buf, xD, yS, xS > xD ? xS : xD, yS, dpf(1.5f), col);
-          drawThickLine(buf, xS > xD ? xS : xD, yS, xR, y0, dpf(1.5f), col);
+          const uint envFill = (col & 0x00FFFFFF) | 0xDC000000;
+          const uint envGlow = (col & 0x00FFFFFF) | 0xB8000000;
+          const float xSClamped = xS > xD ? xS : xD;
+          const int step = dp(3) > 1 ? dp(3) : 1;
+          for (int sx = cast(int)x0; sx < cast(int)xR; sx += step) {
+            const float fx = cast(float)sx + step * 0.5f;
+            float fy = y0;
+            if (fx <= xA && xA > x0)
+              fy = y0 + (yA - y0) * ((fx - x0) / (xA - x0));
+            else if (fx <= xD && xD > xA)
+              fy = yA + (yS - yA) * ((fx - xA) / (xD - xA));
+            else if (fx <= xSClamped)
+              fy = yS;
+            else if (xR > xSClamped)
+              fy = yS + (y0 - yS) * ((fx - xSClamped) / (xR - xSClamped));
+            const int iy = cast(int)fy;
+            if (iy < cast(int)y0) {
+              buf.fillRect(Rect(sx, iy, sx + step < cast(int)xR ? sx + step
+                  : cast(int)xR, cast(int)y0), envFill);
+            }
+          }
+          drawThickLine(buf, x0, y0, xA, yA, dpf(3.2f), envGlow);
+          drawThickLine(buf, xA, yA, xD, yS, dpf(3.2f), envGlow);
+          drawThickLine(buf, xD, yS, xSClamped, yS, dpf(3.2f), envGlow);
+          drawThickLine(buf, xSClamped, yS, xR, y0, dpf(3.2f), envGlow);
+          drawThickLine(buf, x0, y0, xA, yA, dpf(1.6f), col);
+          drawThickLine(buf, xA, yA, xD, yS, dpf(1.6f), col);
+          drawThickLine(buf, xD, yS, xSClamped, yS, dpf(1.6f), col);
+          drawThickLine(buf, xSClamped, yS, xR, y0, dpf(1.6f), col);
         }
       }
 
@@ -2056,20 +2312,23 @@ void drawBuiltinDevicePanel(DrawBuf buf, Rect bodyRc,
           buf.fillRect(Rect(spR - dp(1), topY, spR, topY + gh), pal.accentPurple);
         }
 
-        // Grain position cursor
+        // Grain position cursor with soft vertical glow beam
         const int posX = c.left + pad + cast(int)(pos * gw);
+        buf.fillRect(Rect(posX - dp(4), topY, posX + dp(4), topY + gh), 0xD238BDF8);
         buf.fillRect(Rect(posX - dp(1), topY, posX + dp(1), topY + gh), pal
             .accentCyan);
 
-        // Deterministic grain cloud dots inside spray window
+        // Deterministic grain cloud dots with soft radial glow halos
         const int numDots = 4 + cast(int)(dens * 12.0f);
         foreach (gi; 0 .. numDots) {
           const float u = ((gi * 37) % 100) / 100.0f - 0.5f;
           const float v = ((gi * 61) % 100) / 100.0f - 0.5f;
           const int gx = c.left + pad + cast(int)(clamp01(pos + u * spray * 0.9f) * gw);
           const int gy = midY + cast(int)(v * panSprd * (gh * 0.72f));
-          drawFilledCircle(buf, gx, gy, dp(3), gi % 2 == 0 ? pal.accentCyan : pal
-              .accentOrange);
+          const uint gCol = gi % 2 == 0 ? pal.accentCyan : pal.accentOrange;
+          drawFilledCircle(buf, gx, gy, dp(6), (gCol & 0x00FFFFFF) | 0xBE000000);
+          drawFilledCircle(buf, gx, gy, dp(3), gCol);
+          drawFilledCircle(buf, gx, gy, dp(1), 0x00FFFFFF);
         }
       }
       drawVCenteredText(buf, valFnt, c.left + dp(6), Rect(c.left + dp(4),
@@ -2245,16 +2504,31 @@ void drawBuiltinDevicePanel(DrawBuf buf, Rect bodyRc,
       ];
       bool anySolo = ui.kumiChainSolo[0] || ui.kumiChainSolo[1] || ui
         .kumiChainSolo[2];
+      static immutable uint[3] CHAIN_ACCENTS = [
+        0x00F59E0B, 0x0038BDF8, 0x004ADE80
+      ];
       foreach (ci; 0 .. 3) {
         const int cx0 = c.left + ci * (chainW + chainGap);
         Rect sRc = Rect(cx0, stripTop, cx0 + chainW, c.bottom - dp(4));
         const bool muted = ui.kumiChainMute[ci] || (anySolo && !ui.kumiChainSolo[ci]);
         drawThemeCard(buf, sRc, muted ? pal.bgWindow : pal.bgPanelAlt,
             ui.kumiChainSolo[ci] ? pal.accentAmber : pal.borderSubtle, pal, 2.0f, false);
+        // Colored top accent stripe per chain
+        buf.fillRect(Rect(sRc.left + dp(1), sRc.top + dp(1), sRc.right - dp(1), sRc
+            .top + dp(3)), muted ? pal.borderStrong : CHAIN_ACCENTS[ci]);
+        if (routeIdx == 1 && ci < 2) {
+          // Serial signal-flow chevron between chains
+          const int ax = sRc.right + chainGap / 2;
+          const int ay = (sRc.top + sRc.bottom) / 2;
+          drawThickLine(buf, ax - dp(2), ay - dp(4), ax + dp(2), ay, dpf(1.5f), pal
+              .accentOrange);
+          drawThickLine(buf, ax - dp(2), ay + dp(4), ax + dp(2), ay, dpf(1.5f), pal
+              .accentOrange);
+        }
         const string chTitle = (routeIdx == 2) ? MB_NAMES[ci] : PAR_NAMES[ci];
         drawVCenteredText(buf, uiFnt, sRc.left + dp(6), Rect(sRc.left,
-            sRc.top + dp(3), sRc.right - dp(48), sRc.top + dp(21)),
-            toUTF32(chTitle), muted ? pal.fgMuted : pal.accentOrange);
+            sRc.top + dp(4), sRc.right - dp(48), sRc.top + dp(22)),
+            toUTF32(chTitle), muted ? pal.fgMuted : CHAIN_ACCENTS[ci]);
 
         // Nested plugin chain summary
         Rect nestRc = Rect(sRc.left + dp(6), sRc.top + dp(24), sRc.right - dp(6), sRc

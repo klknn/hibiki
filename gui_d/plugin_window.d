@@ -45,6 +45,7 @@ struct PluginWrapperMetrics {
   Rect prevRc;
   Rect presRc;
   Rect nextRc;
+  Rect abRc;
   Rect scRc;
   Rect midiRc;
   Rect guiRc;
@@ -86,6 +87,10 @@ PluginWrapperMetrics computePluginWrapperMetrics(Rect rc,
           m.hdrRc.left + dp(288), m.hdrRc.bottom - dp(5));
       m.nextRc = Rect(m.hdrRc.left + dp(288), m.hdrRc.top + dp(5),
           m.hdrRc.left + dp(310), m.hdrRc.bottom - dp(5));
+      if (m.nextRc.right + dp(34) < m.guiRc.left) {
+        m.abRc = Rect(m.nextRc.right + dp(6), m.hdrRc.top + dp(5),
+            m.nextRc.right + dp(34), m.hdrRc.bottom - dp(5));
+      }
     } else {
       const int nextR = m.guiRc.left - dp(6);
       const int btnW = dp(18);
@@ -100,13 +105,17 @@ PluginWrapperMetrics computePluginWrapperMetrics(Rect rc,
   } else if (rc.width >= dp(410)) {
     m.prevRc = Rect(m.hdrRc.left + dp(148), m.hdrRc.top + dp(5),
         m.hdrRc.left + dp(166), m.hdrRc.bottom - dp(5));
-    const int presRight = m.scRc.left - dp(22);
+    const int presRight = m.scRc.left - dp(56);
     const int safePresRight = (presRight > m.prevRc.right + dp(40)) ? presRight : m
       .prevRc.right + dp(80);
     m.presRc = Rect(m.prevRc.right, m.hdrRc.top + dp(5), safePresRight, m.hdrRc
         .bottom - dp(5));
     m.nextRc = Rect(m.presRc.right, m.hdrRc.top + dp(5), m.presRc.right + dp(18),
         m.hdrRc.bottom - dp(5));
+    if (m.nextRc.right + dp(32) < m.scRc.left) {
+      m.abRc = Rect(m.nextRc.right + dp(4), m.hdrRc.top + dp(5),
+          m.nextRc.right + dp(30), m.hdrRc.bottom - dp(5));
+    }
   } else {
     const int nextR = m.scRc.left - dp(4);
     const int btnW = dp(16);
@@ -686,7 +695,7 @@ void drawPluginWrapperCanvas(DrawBuf buf, Rect rc, const(TransportModel)* model,
     FontRef fnt = FontRef.init, DrawBuf remoteFrameBuf = null,
     const(BuiltinDeviceUiState)* builtinUi = null,
     bool showRawParams = false, const(MidiEffectSlotState)[] midiEffects = null,
-    int selectedMidiFxSlot = -1, bool showMidiFxStrip = false) {
+    int selectedMidiFxSlot = -1, bool showMidiFxStrip = false, bool abSlotB = false) {
   const pal = model ? model.palette() : getFlPalette();
   auto aaGuard = ScopedRetroAntialias(pal.retroBevel);
   buf.fillRect(rc, pal.bgWindow);
@@ -753,6 +762,11 @@ void drawPluginWrapperCanvas(DrawBuf buf, Rect rc, const(TransportModel)* model,
 
   // Unified flush VST3 EDITOR / PARAMS + Bypass strip
   const bool customBuiltin = hasCustomBuiltinDeviceUi(plug);
+  if (m.abRc.width > 0 && m.abRc.height > 0) {
+    const uint abBg = abSlotB ? pal.accentAmber : pal.accentCyan;
+    drawThemeCard(buf, m.abRc, abBg, COLOR_TRANSPARENT, pal, 1.5f, false);
+    drawCenteredText(buf, uiFnt, m.abRc, abSlotB ? "B"d : "A"d, pal.bgWindow);
+  }
   const bool edOpen = plug && plug.remoteEditorOpen;
   const bool toggleLit = customBuiltin ? showRawParams : edOpen;
   dstring guiBtnLbl = customBuiltin ? "PARAMS"d : "EDITOR"d;
@@ -1008,6 +1022,9 @@ class PluginWrapperWidget : Widget {
   private float dragMidiFxStartVal_ = 0.0f;
   private BuiltinDeviceUiState builtinUi_;
   private bool showRawParams_ = false;
+  private bool abSlotB_ = false;
+  private float[uint] abSavedA_;
+  private float[uint] abSavedB_;
   private ColorDrawBuf remoteBuf_;
   private const(PluginSlotState)* lastSyncedPlug_ = null;
   private uint lastSyncedRevision_ = 0;
@@ -1040,6 +1057,9 @@ class PluginWrapperWidget : Widget {
     if (targetKind != WrapperTargetKind.CHANNEL_GENERATOR || targetIndex != channelIdx) {
       builtinUi_ = BuiltinDeviceUiState.init;
       showRawParams_ = false;
+      abSlotB_ = false;
+      abSavedA_.clear();
+      abSavedB_.clear();
       dragParamIdx_ = -1;
       selectedMidiFxSlot_ = -1;
       dragMidiFxParamId_ = -1;
@@ -1054,6 +1074,9 @@ class PluginWrapperWidget : Widget {
         targetFxSlot != slotIdx) {
       builtinUi_ = BuiltinDeviceUiState.init;
       showRawParams_ = false;
+      abSlotB_ = false;
+      abSavedA_.clear();
+      abSavedB_.clear();
       dragParamIdx_ = -1;
       selectedMidiFxSlot_ = -1;
       dragMidiFxParamId_ = -1;
@@ -1134,8 +1157,8 @@ class PluginWrapperWidget : Widget {
     if (selectedMidiFxSlot_ >= cast(int)midiFx.length)
       selectedMidiFxSlot_ = cast(int)midiFx.length - 1;
     drawPluginWrapperCanvas(buf, _pos, model_, plug, safeWidgetFont(this),
-        remoteBuf_,
-        &builtinUi_, showRawParams_, midiFx, selectedMidiFxSlot_, showStrip);
+        remoteBuf_, &builtinUi_,
+        showRawParams_, midiFx, selectedMidiFxSlot_, showStrip, abSlotB_);
   }
 
   private void forwardEditorMouse(const(PluginSlotState)* plug, int inputType,
@@ -1194,6 +1217,58 @@ class PluginWrapperWidget : Widget {
     }
     if (model_)
       model_.hintText = format("%s Preset: %s", plug.name, plug.presets[idx]);
+    invalidate();
+  }
+
+  private void toggleAbCompare(PluginSlotState* plug, int trk, bool copyOnly) {
+    if (!plug)
+      return;
+    // Capture current params into active slot
+    float[uint] curSnap;
+    foreach (const ref pm; plug.params) {
+      curSnap[pm.id] = pm.currentValue;
+    }
+    if (copyOnly) {
+      if (abSlotB_) {
+        abSavedA_ = curSnap;
+        if (model_)
+          model_.hintText = format("%s: Copied B → A", plug.name);
+      } else {
+        abSavedB_ = curSnap;
+        if (model_)
+          model_.hintText = format("%s: Copied A → B", plug.name);
+      }
+      invalidate();
+      return;
+    }
+    if (abSlotB_) {
+      abSavedB_ = curSnap;
+      abSlotB_ = false;
+      if (abSavedA_.length == 0)
+        abSavedA_ = curSnap;
+      foreach (ref pm; plug.params) {
+        if (auto v = pm.id in abSavedA_) {
+          pm.currentValue = *v;
+          if (onSetParam !is null)
+            onSetParam(trk, plug.pluginIndex, pm.id, *v);
+        }
+      }
+    } else {
+      abSavedA_ = curSnap;
+      abSlotB_ = true;
+      if (abSavedB_.length == 0)
+        abSavedB_ = curSnap;
+      foreach (ref pm; plug.params) {
+        if (auto v = pm.id in abSavedB_) {
+          pm.currentValue = *v;
+          if (onSetParam !is null)
+            onSetParam(trk, plug.pluginIndex, pm.id, *v);
+        }
+      }
+    }
+    if (model_)
+      model_.hintText = format("%s: Active Compare Slot %s (R-Click to copy)",
+          plug.name, abSlotB_ ? "B" : "A");
     invalidate();
   }
 
@@ -1257,6 +1332,10 @@ class PluginWrapperWidget : Widget {
         }
         if (m.nextRc.isPointInside(event.x, event.y) && plug.presets.length > 0) {
           applySelectedPreset(plug, trk, plug.presetIndex + 1);
+          return true;
+        }
+        if (m.abRc.width > 0 && m.abRc.isPointInside(event.x, event.y)) {
+          toggleAbCompare(plug, trk, event.button == MouseButton.Right);
           return true;
         }
         if (m.presRc.isPointInside(event.x, event.y) && plug.presets.length > 0) {

@@ -95,7 +95,11 @@ bazel test //... -c opt
 - [x] Upgraded shared device UI visuals (first visual pass):
   - `gui_d/theme.d` (`drawRotaryKnob`): machined metallic dual-ring cap, recessed shadow well, radial tick dots, glowing accent arc halo, luminous pointer tip across all 40+ built-in devices.
   - `gui_d/devices/render.d` & `gui_d/devices/layout.d`: translucent curve fills & glowing halos for EQ and Compressor/Limiter, threshold crosshair, widened EQ inspector (`Freq / Gain / Q` no longer collide), replaced missing HOTT Unicode glyph with drawn cyan LED badge, fixed Sylph `SUB · KICK · MOD` header clipping.
-  - Visual comparison snapshots generated via `//gui_d:device_snapshots`.
+- [x] Upgraded flagship & Swing-era classic device UIs (second visual pass, referencing `src/main/java/hibiki/ui/panels/devices/*.java`):
+  - **PluginWrapper A/B Compare** (`gui_d/plugin_window.d`): unified `A`/`B` state compare button in the plugin header (L-click toggles A/B parameter snapshots; R-click copies active slot to alternate slot) across all 40+ built-in devices and VST3 plugins.
+  - **Prism WT / Nebula / ChronoCut / Kumi**: fixed Prism WT `OSC A/B` title overlap with bank pills, added shaded glowing wavetable & ADSR curves, Nebula grain glow halos & playhead beam, ChronoCut smooth column-interpolated fill & clean header padding, Kumi per-chain colored accent stripes & serial signal-flow arrows.
+  - **Swing Classics (`Maxim`, `FilM`, `Drum Machine`, `Delay`, `Reverb`, `DR-8`, `Acid Bass`)**: Maxim knee/ratio/ceiling transfer curve + 4-band L/M/H/M meter strip, FilM shaded ADSR + crisp 6×12 FM/RM matrix dividers/caps, Drum Machine MPC color-coded pads + MIDI note badges + trigger LEDs, Delay stereo L/R glow taps + decay envelope, Reverb pre-delay gap + early-reflection ticks + shaded decay tail, DR-8 authentic TR-808 per-drum color scheme & module badge, Acid Bass `SLIDE`/`ACC` label spacing fix.
+  - Expanded `//gui_d:device_snapshots` with a dedicated `swing_classics_sheet.png` contact sheet.
 
 ---
 

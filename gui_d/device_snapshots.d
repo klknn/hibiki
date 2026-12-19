@@ -119,6 +119,15 @@ int main(string[] args) {
     DevEntry("chronocut", "ChronoCut", "builtin://chronocut"),
     DevEntry("kumi", "Kumi", "builtin://kumi"),
     DevEntry("dr8_kick", "DR-8 Kick", "builtin://dr8_kick"),
+    // Swing-era classic devices
+    DevEntry("acid_bass", "Acid Bass", "builtin://acid_bass"),
+    DevEntry("film", "FilM", "builtin://film"),
+    DevEntry("maxim", "Maxim", "builtin://maxim"),
+    DevEntry("drum_machine", "Drum Machine", "builtin://drum_machine"),
+    DevEntry("delay", "Delay", "builtin://delay"),
+    DevEntry("reverb", "Reverb", "builtin://reverb"),
+    DevEntry("phaser", "Phaser", "builtin://phaser"),
+    DevEntry("3xosc", "3xOsc", "builtin://3xosc"),
   ];
 
   // Render individual PNGs
@@ -163,5 +172,26 @@ int main(string[] args) {
   const string sheetPath = buildPath(outDir, "contact_sheet.png");
   saveColorDrawBufPng(sheet, sheetW, sheetH, sheetPath);
   writefln("Saved %s (%dx%d)", sheetPath, sheetW, sheetH);
+
+  // Also render a 2x3 Swing-era classics contact sheet (Acid Bass, FilM, Maxim, Drum Machine, Delay, Reverb)
+  auto swingSheet = new ColorDrawBuf(sheetW, sheetH);
+  swingSheet.fill(0x111418);
+  const DevEntry[6] swingDevs = [
+    targets[10], targets[11], targets[12], targets[13], targets[14], targets[15],
+  ];
+  foreach (i, t; swingDevs) {
+    const int col = cast(int)(i % 2);
+    const int row = cast(int)(i / 2);
+    const int x0 = pad + col * (cellW + pad);
+    const int y0 = pad + row * (cellH + pad);
+    auto slot = makeRichSlot(t.name, t.uri);
+    BuiltinDeviceUiState ui;
+    swingSheet.resetClipping();
+    drawBuiltinDevicePanel(swingSheet, Rect(x0, y0, x0 + cellW, y0 + cellH),
+        &model, &slot, ui, FontRef.init);
+  }
+  const string swingPath = buildPath(outDir, "swing_classics_sheet.png");
+  saveColorDrawBufPng(swingSheet, sheetW, sheetH, swingPath);
+  writefln("Saved %s (%dx%d)", swingPath, sheetW, sheetH);
   return 0;
 }

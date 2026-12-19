@@ -636,6 +636,78 @@ unittest {
         "Expected ACTION_EXPORT_STEMS to export WAV stems and emit BounceFinished");
   }
 
+  // 8g. Phase 4: Save Project -> Restart fresh hbk-play -> Load Project Round-Trip Parity
+  {
+    const string savePath = buildPath(tempDir(), "hibiki_e2e_roundtrip.hbk");
+    if (exists(savePath))
+      remove(savePath);
+    scope (exit) {
+      if (exists(savePath))
+        remove(savePath);
+    }
+
+    const double savedBpm = model.bpm;
+    const size_t savedChannelCount = model.channels.length;
+    const size_t savedPatternCount = model.patterns.length;
+    client.sendRequest(makeProjectSaveRequest(savePath));
+    assert(waitUntil(() => exists(savePath) && getSize(savePath) > 16, 5000),
+        "Expected ACTION_SAVE to persist non-empty .hbk project file");
+
+    // Shut down original engine and launch a brand-new hbk-play instance
+    client.stop();
+
+    auto qMutex2 = new Mutex();
+    Notification[] rxQueue2;
+    auto client2 = new EngineProcessClient((Notification notif) {
+      synchronized (qMutex2) {
+        rxQueue2 ~= notif;
+      }
+    });
+    assert(client2.start(engineBin), "Failed to spawn second hbk-play for load round-trip");
+    scope (exit)
+      client2.stop();
+
+    TransportModel model2;
+    model2.initDefaultTemplate();
+    bool hasSnap2 = false;
+    PbProject snap2;
+
+    void drain2(int waitMs = 15) {
+      if (waitMs > 0)
+        Thread.sleep(waitMs.msecs);
+      Notification[] batch;
+      synchronized (qMutex2) {
+        batch = rxQueue2.dup;
+        rxQueue2.length = 0;
+      }
+      foreach (n; batch) {
+        if (n.state_sync.hasValue && n.state_sync.value.is_full_snapshot &&
+            n.state_sync.value.full_snapshot.hasValue) {
+          hasSnap2 = true;
+          snap2 = n.state_sync.value.full_snapshot.value;
+        } else if (n.full_sync.hasValue) {
+          hasSnap2 = true;
+          snap2 = n.full_sync.value;
+        }
+        model2.applyNotification(n);
+      }
+    }
+
+    client2.sendRequest(makeProjectLoadRequest(savePath));
+    bool loadedOk = false;
+    foreach (_; 0 .. 250) {
+      drain2(20);
+      if (hasSnap2 && model2.channels.length == savedChannelCount &&
+          model2.patterns.length == savedPatternCount &&
+          model2.bpm > savedBpm - 0.1 && model2.bpm < savedBpm + 0.1) {
+        loadedOk = true;
+        break;
+      }
+    }
+    assert(loadedOk, "Expected fresh hbk-play to restore saved project state via StateSync");
+    assertModelMatchesSnapshot(model2, snap2);
+  }
+
   // 9. Verify EngineProcessClient.onError surfaces process spawn failure
   string capturedErr;
   auto errClient = new EngineProcessClient((Notification n) {}, (string err) {

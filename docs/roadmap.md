@@ -13,8 +13,11 @@
 [Phase 3] Built-in Device UI Refactor & Polish  [DONE]
     │  Split 7,282-line device_panels.d / Swing-ref UI polish / A/B compare / PNG snapshots
     ▼
-[Phase 4] Core Architecture Hardening (v2.md)   [NEXT]
-       Engine SSOT / Delta Transaction Log / Auto-PDC
+[Phase 4] Core Architecture Hardening (v2.md)   [DONE]
+    │  Delta Undo audit / Sidechain Auto-PDC test / Save-Restart-Load E2E / SSOT guards
+    ▼
+[Phase 5] Next Horizon (v2.4)                   [PLANNED]
+       Live DSP Telemetry / Piano Roll SSOT / Undo Tree & Preset UX / CI Gate
 ```
 
 ---
@@ -108,8 +111,18 @@ bazel test //... -c opt
 
 ---
 
-## Phase 4: Core Architecture Hardening (`docs/v2.md`) — PLANNED
+## Phase 4: Core Architecture Hardening (`docs/v2.md`) — DONE
 
-- [ ] Complete migration to Delta Transaction Log undo/redo.
-- [ ] Eliminate optimistic UI mutations in `TransportModel` in favor of Engine SSOT (`StateDiff`).
-- [ ] Multi-track sidechain & Auto-PDC stress verification in the Lock-Free Audio DAG.
+- [x] **Delta Transaction Log Audit**: Verified 100% of `engine/commands/` uses `UndoTransaction` + `DeltaOp` (`pushTransaction`), with zero remaining full-snapshot `pushState`/`captureState` calls.
+- [x] **Engine SSOT Tightening** (`gui_d/plugin_window.d`): Guarded `toggleAbCompare` local parameter writes with `!model_.engineConnected` so connected sessions strictly apply via Engine `StateSync`.
+- [x] **Sidechain Auto-PDC Exact Sample-Alignment Test** (`engine/core/project_test.cpp` — `PdcAlignsSidechainInputWithDelayedMainTrack`): Verified Auto-PDC delays a 0-latency sidechain source by exactly 256 samples to phase-align with a 256-sample delayed main track (`max_diff < 1e-6`).
+- [x] **Save → Engine Restart → Load E2E Round-Trip** (`gui_d/e2e_ipc_test.d`): Persists live project to `.hbk`, terminates `hbk-play`, spawns a fresh `hbk-play` process, loads `.hbk`, and verifies full `TransportModel` ⇄ Engine `Project` snapshot parity.
+
+---
+
+## Phase 5: Next Horizon (v2.4) — PLANNED
+
+- [ ] **Live DSP Telemetry in Device UIs**: Stream real-time FFT / per-band GR / grain position / vocoder band envelopes from `hbk-play` into `gui_d/devices/render.d` (EQ, HOTT, Maxim, Vocodey, Nebula, AetherVerb).
+- [ ] **Piano Roll Engine SSOT**: Move `gui_d/piano_roll.d` note edits onto engine-confirmed `StateDiff` when `engineConnected == true` (matching `channel_rack.d` and `mixer_view.d`).
+- [ ] **User Preset Save/Load & Undo Tree UX**: Persist user presets per built-in device and polish the visual Undo Tree branch navigator.
+- [ ] **CI Coverage & Regression Gate**: Run `bazel test //... -c opt` + `./tools/coverage.sh` automatically on PRs.

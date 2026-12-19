@@ -1241,6 +1241,7 @@ class PluginWrapperWidget : Widget {
       invalidate();
       return;
     }
+    const bool applyLocal = (!model_ || !model_.engineConnected);
     if (abSlotB_) {
       abSavedB_ = curSnap;
       abSlotB_ = false;
@@ -1248,7 +1249,8 @@ class PluginWrapperWidget : Widget {
         abSavedA_ = curSnap;
       foreach (ref pm; plug.params) {
         if (auto v = pm.id in abSavedA_) {
-          pm.currentValue = *v;
+          if (applyLocal)
+            pm.currentValue = *v;
           if (onSetParam !is null)
             onSetParam(trk, plug.pluginIndex, pm.id, *v);
         }
@@ -1260,7 +1262,8 @@ class PluginWrapperWidget : Widget {
         abSavedB_ = curSnap;
       foreach (ref pm; plug.params) {
         if (auto v = pm.id in abSavedB_) {
-          pm.currentValue = *v;
+          if (applyLocal)
+            pm.currentValue = *v;
           if (onSetParam !is null)
             onSetParam(trk, plug.pluginIndex, pm.id, *v);
         }

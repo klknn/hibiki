@@ -2894,6 +2894,127 @@ TEST_F(ProjectTest, PdcPhaseCancellationNullTestAcrossParallelBuses) {
          "phase-inverted) so their sum cancels to < 1e-6 residual";
 }
 
+// Phase 4 Auto-PDC Sidechain Alignment Test:
+// Track 1 (0 latency) emits an impulse and feeds Sidechain of Track 2's
+// second FX plugin. Track 2 emits an identical impulse through a 256-sample
+// latency plugin before the sidechain-receiving plugin. Auto-PDC must delay
+// the sidechain feed by exactly 256 samples so main[i] == sidechain[i].
+TEST_F(ProjectTest, PdcAlignsSidechainInputWithDelayedMainTrack) {
+  class ImpulseInst : public hibiki::MockPlugin {
+   public:
+    bool fired = false;
+    bool isInstrument() const override { return true; }
+    void process(float** /*inputs*/, float** outputs, int num_samples,
+                 const hibiki::HostProcessContext& /*ctx*/,
+                 const std::vector<hibiki::MidiNoteEvent>& /*events*/,
+                 float** /*sidechain*/) override {
+      for (int i = 0; i < num_samples; ++i) {
+        float v = (!fired && i == 0) ? 1.0f : 0.0f;
+        outputs[0][i] = v;
+        outputs[1][i] = v;
+      }
+      fired = true;
+    }
+  };
+
+  class Delay256Fx : public hibiki::MockPlugin {
+   public:
+    enum { kLat = 256 };
+    std::vector<float> buf_l = std::vector<float>(kLat, 0.0f);
+    std::vector<float> buf_r = std::vector<float>(kLat, 0.0f);
+    int pos = 0;
+    bool isInstrument() const override { return false; }
+    int getLatencySamples() const override { return kLat; }
+    void process(float** inputs, float** outputs, int num_samples,
+                 const hibiki::HostProcessContext& /*ctx*/,
+                 const std::vector<hibiki::MidiNoteEvent>& /*events*/,
+                 float** /*sidechain*/) override {
+      for (int i = 0; i < num_samples; ++i) {
+        float ol = buf_l[pos], or_ = buf_r[pos];
+        buf_l[pos] = inputs[0][i];
+        buf_r[pos] = inputs[1][i];
+        pos = (pos + 1) % kLat;
+        outputs[0][i] = ol;
+        outputs[1][i] = or_;
+      }
+    }
+  };
+
+  class SidechainAlignmentProbe : public hibiki::MockPlugin {
+   public:
+    float max_diff = 0.0f;
+    float max_sc = 0.0f;
+    float max_main = 0.0f;
+    bool isInstrument() const override { return false; }
+    void process(float** inputs, float** outputs, int num_samples,
+                 const hibiki::HostProcessContext& /*ctx*/,
+                 const std::vector<hibiki::MidiNoteEvent>& /*events*/,
+                 float** sidechain) override {
+      for (int i = 0; i < num_samples; ++i) {
+        float ml = inputs[0][i];
+        float sl = (sidechain && sidechain[0]) ? sidechain[0][i] : 0.0f;
+        max_main = std::max(max_main, std::abs(ml));
+        max_sc = std::max(max_sc, std::abs(sl));
+        max_diff = std::max(max_diff, std::abs(ml - sl));
+        outputs[0][i] = ml;
+        outputs[1][i] = inputs[1][i];
+      }
+    }
+  };
+
+  hibiki::ProjectState state;
+  state.bpm = 120.0;
+  state.sample_rate = 44100.0;
+
+  // Track 1: Sidechain source (0 latency)
+  auto* sc_src = hibiki::GetOrCreateTrack(state, 1);
+  sc_src->output_track_index = -1;
+  sc_src->volume = 1.0f;
+  sc_src->pan = 0.0f;
+  sc_src->plugins.push_back(std::make_unique<ImpulseInst>());
+  sc_src->plugin_ids.push_back(state.allocEntityId());
+
+  // Track 2: Main track -> 256-sample delay -> SidechainAlignmentProbe (sc from
+  // Track 1)
+  auto* main_trk = hibiki::GetOrCreateTrack(state, 2);
+  main_trk->output_track_index = -1;
+  main_trk->volume = 1.0f;
+  main_trk->pan = 0.0f;
+  main_trk->plugins.push_back(std::make_unique<ImpulseInst>());
+  main_trk->plugin_ids.push_back(state.allocEntityId());
+  main_trk->plugins.push_back(std::make_unique<Delay256Fx>());
+  main_trk->plugin_ids.push_back(state.allocEntityId());
+  auto probe = std::make_unique<SidechainAlignmentProbe>();
+  auto* probe_ptr = probe.get();
+  main_trk->plugins.push_back(std::move(probe));
+  main_trk->plugin_ids.push_back(state.allocEntityId());
+  main_trk->plugin_sidechain[2] =
+      hibiki::Track::SidechainRoute{1};  // plugin idx 2 sidechains from Track 1
+
+  const int bs = 512;
+  hibiki::RenderProjectWorkspace ws;
+  ws.reserve(bs);
+  hibiki::HostProcessContext ctx{};
+  ctx.sampleRate = 44100.0;
+  ctx.tempo = state.bpm;
+  hibiki::RenderBlockOptions opts;
+  opts.cur_bpm = state.bpm;
+  opts.sample_rate = 44100.0f;
+  opts.cur_playing = true;
+
+  for (int blk = 0; blk < 3; ++blk) {
+    opts.cur_playhead_sec = blk * (bs / 44100.0);
+    hibiki::RenderProjectAudioBlock(state, ctx, ws, bs, opts);
+  }
+
+  EXPECT_EQ(state.total_pdc_latency_samples.load(), 256);
+  EXPECT_GT(probe_ptr->max_main, 0.9f) << "Main impulse must reach probe";
+  EXPECT_GT(probe_ptr->max_sc, 0.9f) << "Sidechain impulse must reach probe";
+  EXPECT_LT(probe_ptr->max_diff, 1e-6f)
+      << "Auto-PDC must delay sidechain input by 256 samples to align exactly "
+         "with the delayed main signal";
+}
+
 // TDD Regression Test: LFO modulation must oscillate around the user's base
 // parameter value without cumulatively drifting/integrating to 1.0 or 0.0.
 TEST_F(ProjectTest, ModulatorDoesNotCumulativelyDriftBaseParam) {

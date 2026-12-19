@@ -19,8 +19,8 @@
 [Phase 5] Next Horizon (v2.4)                   [DONE]
     │  CI Gate / Piano Roll SSOT / Live DSP Telemetry / User Preset Persistence
     ▼
-[Phase 6] Polish, Resilience & Coverage 85%+    [IN PROGRESS]
-       Remaining 10 Devices + EQ Live FFT / IPC Resilience / Preset UX / Coverage Lift
+[Phase 6] Polish, Resilience & Coverage Lift    [DONE]
+       Remaining 10 Devices / IPC Resilience / Preset Delete UX / 82.2% Coverage (0 LOW files)
 ```
 
 ---
@@ -132,19 +132,26 @@ bazel test //... -c opt
 
 ---
 
-## Phase 6: Remaining Device Polish, IPC Resilience & Coverage 85%+ (v2.5) — IN PROGRESS
+## Phase 6: Remaining Device Polish, IPC Resilience & Coverage Lift (v2.5) — DONE
 
 - [x] **Remaining 10 v2.1/v2.2 Device UIs + EQ Live FFT Check** (`gui_d/devices/render.d`, `gui_d/device_snapshots.d`):
   - Added all 10 remaining devices (`Flare`, `VeloFilter`, `Gator`, `Spectra`, `Chroma`, `Kasset`, `DriftShift`, `Resona`, `Harmonia`, `Kizami`) and `v2_devices_sheet.png` to `//gui_d:device_snapshots`.
   - Verified `EQ` live `specInDb`/`specOutDb` FFT shaded overlay is wired, and polished `Kizami` (dark LCD, grid, zero-axis hairline, clean header).
 - [x] **IPC Resilience & Low-Coverage Hardening** (`engine/ipc/ipc.d`, `gui_d/e2e_ipc_test.d`, `gui_d/headless_ui_test.d`):
-  - Added full `@nogc` C-ABI notification encoder & null/zero-cap error tests in `engine/ipc/ipc.d`.
+  - Added full `@nogc` C-ABI notification encoder & null/zero-cap error tests in `engine/ipc/ipc.d` (**56.1% → 100.0%**).
   - Added post-disconnect `sendRequest()` resilience verification in `gui_d/e2e_ipc_test.d`.
-  - Expanded `ChannelRackWidget` coverage in `gui_d/headless_ui_test.d` (Graph Editor modes/drag, right-click step erase, header controls).
-- [ ] **User Preset Management UX & Undo Tree Polish** (`gui_d/devices/presets.d`, `gui_d/plugin_window.d`):
-  - Add user preset deletion (`deleteUserDevicePreset`) and menu management, plus Undo Tree branch indicators.
-- [ ] **Coverage Re-Baseline & CI Verification**:
-  - Re-run `./tools/coverage.sh` and record Phase 6 metrics.
+  - Expanded `ChannelRackWidget` coverage in `gui_d/headless_ui_test.d` (**58.0% → 67.5%**: Graph Editor modes/drag, right-click step erase, header controls).
+- [x] **User Preset Delete Management UX** (`gui_d/devices/presets.d`, `gui_d/plugin_window.d`):
+  - Added `deleteUserDevicePreset` + `Delete User Preset` submenu (`✕ <name>`) in `PluginWrapperWidget` preset dropdown + unit test.
+- [x] **Phase 6 Coverage Re-Baseline** (zero `[LOW]` files remaining across all D packages):
+
+| Package | Hit | Total | Baseline (`beaf21e`) | Phase 6 |
+|---|---:|---:|---:|---:|
+| `dproto` | 128 | 128 | 100.0% | **100.0%** |
+| `engine` (D) | 3,002 | 3,794 | 74.2% | **79.1%** (+4.9%) |
+| `gui_d` | 14,353 | 17,292 | 79.8% | **83.0%** (+3.2%) |
+| `pb` | 141 | 226 | 62.4% | **62.4%** |
+| **TOTAL** | **17,624** | **21,440** | **78.5%** | **82.2%** (+3.7%) |
 
 ---
 

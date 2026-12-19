@@ -1,90 +1,96 @@
-# Hibiki DAW — Roadmap
+# Hibiki DAW Development Roadmap (v2.3 — Stability, Testing & Built-in Device UI)
 
-> Living document tracking short-term and long-term action items.
-> Last updated: 2026-03-12
+**Primary GUI**: `gui_d/` (`dlangui` + LDC2, 1280×820 workspace @ 450+ FPS).  
+(`gui_dplug/` remains in-repo as a reference/experimental prototype; rendering & UX ideas such as metallic knobs, SVG vector icons, and draw caches are backported into `gui_d/`.)
 
----
-
-## Frontend UI (Java Swing)
-
-### Short-term
-- [ ] Mixer view — per-track volume faders, pan knobs, mute/solo buttons
-- [ ] Waveform rendering for audio clips in Timeline and Session views
-- [ ] Clip resize handles (drag left/right edges to trim)
-- [ ] Undo/redo visual feedback (toast or status bar message)
-- [ ] Velocity editing in Piano Roll (bar overlay per note)
-- [ ] Snap-to-grid toggle and grid resolution selector (1/4, 1/8, 1/16, …)
-- [ ] Zoom-to-fit button for Timeline view
-- [ ] Multi-select clips and notes (Shift/Ctrl+click, rubber-band selection)
-
-### Long-term
-- [ ] Automations lanes — draw and edit parameter automation curves
-- [ ] Arrangement markers and loop regions
-- [ ] Plugin chain view (drag-to-reorder, bypass toggle)
-- [ ] Theme engine — user-selectable color palettes, dark/light modes
-- [ ] Accessibility — keyboard-only navigation, screen reader hints
-- [ ] Localization / i18n support
+```
+[Phase 1] Coverage & Test Infrastructure        [DONE]
+    │  LDC2 --cov -> Bazel LCOV / tools/coverage.sh
+    ▼
+[Phase 2] Integration Tests & Stability         [IN PROGRESS]
+    │  IPC E2E / gui_d headless UI / MIDI & DSP edge cases / crash fixes
+    ▼
+[Phase 3] Built-in Device UI Refactor & Polish  [PLANNED]
+    │  Split 7,282-line device_panels.d / shared UI refresh / PNG visual snapshots
+    ▼
+[Phase 4] Core Architecture Hardening (v2.md)   [PLANNED]
+       Engine SSOT / Delta Transaction Log / Auto-PDC
+```
 
 ---
 
-## Backend Engine (C++)
+## Commands
 
-### Short-term
-- [ ] Backend clip deletion — persist delete via IPC (currently GUI-only)
-- [ ] Audio clip recording (capture from ALSA/system input to WAV)
-- [ ] Real-time audio metering — send peak/RMS levels via IPC for mixer UI
-- [ ] MIDI input capture — live record from connected MIDI controller
-- [ ] Tempo automation (BPM changes within a project)
-- [ ] Click track / metronome output
+```bash
+# Run all tests (opt mode)
+bazel test //... -c opt
 
-### Long-term
-- [ ] Multi-output bus routing (submixes, sends, returns)
-- [ ] Audio effects plugin chain processing (currently instrument-only VST3)
-- [ ] Offline bounce/export with realtime-bypass for faster rendering
-- [ ] Time-stretching and pitch-shifting for audio clips
-- [ ] Audio-to-MIDI conversion
-- [ ] MIDI CC / pitch-bend event support in clips and Piano Roll
-- [ ] Sample-accurate latency compensation across plugin chains
+# Run unified coverage report (gui_d, engine, pb, dproto)
+./tools/coverage.sh
+
+# Run coverage on a specific package
+./tools/coverage.sh //gui_d:all
+
+# Format all C++, Java, D, BUILD, and proto files
+./tools/format.sh
+```
 
 ---
 
-## Multi-Platform
+## Phase 1: Coverage & Test Infrastructure — DONE
 
-### Short-term (Linux first)
-- [x] Linux (ALSA + X11) — primary supported platform
-- [ ] Windows (Win32 audio + MSVC) — builds exist, needs CI/testing parity
-- [ ] macOS (CoreAudio) — driver stub exists (`coreaudio_out.cpp`), needs end-to-end testing
-- [ ] Automated cross-platform CI (GitHub Actions matrix: Linux, Windows, macOS)
+- [x] Native Bazel `bazel coverage` integration for D (`tools/d_rules/defs.bzl`):
+  - Instruments workspace D targets with LDC2 `--cov` when `coverage_enabled` is active.
+  - Wraps `d_test` binaries to collect `.lst` files (including child `d_binary` subprocesses like `engine/hbk-play`) and emit LCOV into `$COVERAGE_OUTPUT_FILE`.
+  - Links C++ gcov runtime (`-Xcc=--coverage`) when D executables link instrumented C++ libraries.
+- [x] Added `tools/coverage.sh` for package-level and per-file sorted coverage summaries (plus optional `--html` via `genhtml`).
+- [x] Verified baseline (`beaf21e`, 95/95 tests passing):
 
-### Long-term
-- [ ] ChromeOS — investigate Crostini (Linux container) compatibility; may work out-of-the-box with ALSA/PulseAudio bridge
-- [ ] Android — evaluate feasibility: Oboe for audio output, Java GUI can reuse Swing-to-Android bridge or rewrite as Jetpack Compose UI
-- [ ] Web/WASM — explore compiling the C++ engine to WebAssembly with Web Audio API output
-- [ ] Headless / CLI mode for server-side rendering or batch processing (`hbk-play` already exists as a starting point)
+| Package | Hit | Total | Baseline Coverage |
+|---|---:|---:|---:|
+| `dproto` | 128 | 128 | 100.0% |
+| `engine` (D) | 3,275 | 4,414 | 74.2% |
+| `gui_d` | 13,041 | 16,346 | 79.8% |
+| `pb` | 141 | 226 | 62.4% |
+| **TOTAL** | **16,585** | **21,114** | **78.5%** |
+
+### Identified Baseline Weak Spots
+- `engine/core/midi.d`: 0.0% (0/101)
+- `gui_d/workspace.d`: 53.3% (284/533)
+- `gui_d/piano_roll.d`: 57.8% (379/656)
+- `gui_d/channel_rack.d`: 58.0% (298/514)
+- `gui_d/toolbar.d`: 64.5% (260/403)
+- `gui_d/plugin_window.d`: 68.6% (818/1192)
 
 ---
 
-## Plugin Sandbox Workers
+## Phase 2: Integration Tests & Stability Hardening — IN PROGRESS
 
-> **Status: Implemented** — core sandbox and remote worker infrastructure is complete.
+- [ ] **MIDI parser unit tests** (`engine/core/core_d_test.d`): cover `engine/core/midi.d` SMF parsing, running status, VLQ, meta/sysex skipping, and malformed/truncated inputs.
+- [ ] **Headless `gui_d` UI integration test** (`//gui_d:gui_headless_ui_test`):
+  - Reusable headless `dlangui` FreeType init (`_gamma256` + `FreeTypeFontManager` + exit pin) and `ColorDrawBuf` harness.
+  - Full workspace layout presets (`DEFAULT_FL`, `TILE_ALL`, `PRODUCTION`, `MIXING`, `FOCUS_PLAYLIST`), floating window Z-order/drag/resize/snap.
+  - Synthetic mouse/keyboard event flows for `Toolbar`, `ChannelRack`, `PianoRoll`, `Timeline`, `Mixer`, `Browser`, `PluginWindow`, and `Modals`.
+  - Render + interaction smoke test across all 41 `BuiltinDeviceKind` panels.
+- [ ] **IPC E2E test expansion** (`gui_d/e2e_ipc_test.d`):
+  - Save/Load project round-trip parity, malformed/disconnect resilience, multi-track routing & mixer sends.
+- [ ] **DSP edge-case & stability hardening**:
+  - NaN/Inf input, zero-frame buffers, extreme parameter sweeps, and sample-rate switches (44.1k–192kHz) across built-in synths and FX.
 
-### Motivation
-VST3 plugins run in-process and a misbehaving plugin can crash the entire DAW.
-Sandboxing each plugin in a separate worker process improves stability, security, and enables per-plugin resource limits.
+---
 
-### Completed
-- [x] IPC mechanism for real-time audio streaming (Unix socket + shared memory)
-- [x] Single-plugin-per-process architecture (`hbk-plugin-worker`)
-- [x] Crash isolation — worker death doesn't crash the DAW
-- [x] `IPlugin` interface (`Vst3Plugin` + `PluginProxy`)
-- [x] Cross-platform channel abstraction (`WorkerChannel`)
-- [x] Remote TCP daemon (`hbk-worker-daemon`) for cross-OS hosting
-- [x] Multi-server round-robin distribution
-- [x] UI integration (Settings → Plugins, Browser per-host tree)
+## Phase 3: Built-in Device UI Refactor & Visual Upgrade — PLANNED
 
-### Remaining (long-term)
-- [ ] Automatic crash recovery — respawn worker + restore cached state
-- [ ] Resource limits — CPU time and memory caps per plugin worker
-- [ ] GPU/UI isolation — plugin editor windows hosted in sandbox with XEmbed
-- [ ] Security policy — restrict file-system/network access for untrusted plugins
-- [ ] Plugin scanning in sandbox — avoid crashes during plugin enumeration
+- [ ] Split monolithic `gui_d/device_panels.d` (7,282 lines) into modular `gui_d/devices/`:
+  - `common.d` (knobs, faders, toggles, preset header bar, live waveform/FFT/ADSR/GR canvases, SVG path icons)
+  - `synths.d`, `drums_samplers.d`, `dynamics_eq.d`, `spatial_fx.d`, `registry.d`
+- [ ] Backport visual refinements from `gui_dplug/` (metallic knobs with modulation rings, crisp zero-dependency SVG icons, unified preset/A-B/wet-dry header bar).
+- [ ] Add headless device snapshot generator (`//gui_d:device_snapshots`) to render PNGs of all built-in device UIs for visual review & regression checking.
+
+---
+
+## Phase 4: Core Architecture Hardening (`docs/v2.md`) — PLANNED
+
+- [ ] Complete migration to Delta Transaction Log undo/redo.
+- [ ] Eliminate optimistic UI mutations in `TransportModel` in favor of Engine SSOT (`StateDiff`).
+- [ ] Multi-track sidechain & Auto-PDC stress verification in the Lock-Free Audio DAG.

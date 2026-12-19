@@ -23,6 +23,7 @@ cc_library(
     visibility = ["//visibility:public"],
     deps = [
         "//engine/audio:sound",
+        "//engine/core:audio_analysis",
         "//engine/core:audio_editor",
         "//engine/core:audio_file",
         "//engine/core:clip",

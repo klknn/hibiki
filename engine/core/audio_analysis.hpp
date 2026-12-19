@@ -5,20 +5,20 @@
 namespace hibiki {
 
 struct OnsetEventPod {
-  size_t sample_pos = 0;
-  double time_sec = 0.0;
-  double strength = 0.0;
+  size_t sample_pos;
+  double time_sec;
+  double strength;
 };
 
 struct TempoDetectResultPod {
-  double bpm = 120.0;
-  double confidence = 0.0;
-  double first_beat_sec = 0.0;
+  double bpm;
+  double confidence;
+  double first_beat_sec;
 };
 
 struct AnalysisWarpMarkerPod {
-  double sample_pos = 0.0;
-  double beat_pos = 0.0;
+  double sample_pos;
+  double beat_pos;
 };
 
 extern "C" {

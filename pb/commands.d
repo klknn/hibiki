@@ -69,6 +69,7 @@ struct TrackCmd {
     ACTION_FREEZE_TRACK = 29,
     ACTION_UNFREEZE_TRACK = 30,
     ACTION_BOUNCE_TRACK_IN_PLACE = 31,
+    ACTION_AUTO_WARP_CLIP = 32,
   }
 
   @ProtoField(1) Action action = Action.ACTION_UNSPECIFIED;

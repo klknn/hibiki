@@ -937,6 +937,24 @@ Request makeSetClipWarpRequest(int trackIdx, int clipIdx, int warpMode,
   return req;
 }
 
+Request makeAutoWarpClipRequest(int trackIdx, int clipIdx, int warpMode = 2,
+    bool snapToOnsets = true, float beatsPerMarker = 4.0f) @safe {
+  import pb.core : PbWarpMode = WarpMode;
+
+  Request req;
+  TrackCmd cmd;
+  cmd.action = TrackCmd.Action.ACTION_AUTO_WARP_CLIP;
+  EntityRef target;
+  target.track_index = trackIdx;
+  target.timeline_clip.set(cast(uint)clipIdx);
+  cmd.target = target;
+  cmd.warp_mode = cast(PbWarpMode)warpMode;
+  cmd.flag = snapToOnsets;
+  cmd.value = beatsPerMarker;
+  req.track.set(cmd);
+  return req;
+}
+
 Request makeCopyTimelineClipRequest(int srcTrackIdx, int clipIdx,
     float newStartSec, int targetTrackIdx, bool isAlias = false) @safe {
   Request req;

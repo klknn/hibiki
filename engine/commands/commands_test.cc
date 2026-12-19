@@ -2958,4 +2958,60 @@ TEST_F(CommandsTest, MidiFxAddSetParamBypassRemoveAndUndoRedo) {
   EXPECT_TRUE(state.tracks[0]->midi_effects.empty());
 }
 
+TEST_F(CommandsTest, AutoWarpClipDetectsTempoAndPopulatesMarkers) {
+  state.sample_rate = 44100.0;
+  state.bpm = 120.0;
+
+  auto* track = hibiki::GetOrCreateTrack(state, 1);
+  track->track_id = state.allocEntityId();
+  auto tc = std::make_unique<hibiki::TimelineClip>();
+  tc->clip_id = state.allocEntityId();
+  tc->clip = std::make_unique<hibiki::Clip>();
+  tc->clip->type = hibiki::Clip::Type::AUDIO;
+  tc->clip->name = "Drums128.wav";
+  tc->clip->num_channels = 2;
+  tc->start_time_sec = 0.0;
+  tc->duration_sec = 8.0;
+
+  // Synthesize an exact 128 BPM stereo drum pattern (8 seconds).
+  const size_t frames = 44100 * 8;
+  tc->clip->audio_data.assign(frames * 2, 0.0f);
+  const double beat_sec = 60.0 / 128.0;
+  for (int b = 0;; ++b) {
+    size_t start_f = static_cast<size_t>(std::round(b * beat_sec * 44100.0));
+    if (start_f >= frames) break;
+    size_t hit_len = static_cast<size_t>(0.08 * 44100.0);
+    for (size_t s = 0; s < hit_len && start_f + s < frames; ++s) {
+      double dt = static_cast<double>(s) / 44100.0;
+      double env = std::exp(-dt * 40.0);
+      double freq = 50.0 + 90.0 * std::exp(-dt * 45.0);
+      float sig =
+          static_cast<float>(0.85 * env * std::sin(6.2831853 * freq * dt));
+      tc->clip->audio_data[(start_f + s) * 2] += sig;
+      tc->clip->audio_data[(start_f + s) * 2 + 1] += sig;
+    }
+  }
+  track->timeline_clips.push_back(std::move(tc));
+
+  hibiki::pb::commands::TrackCmd cmd;
+  cmd.set_action(hibiki::pb::commands::TrackCmd::ACTION_AUTO_WARP_CLIP);
+  cmd.mutable_target()->set_track_index(1);
+  cmd.mutable_target()->set_timeline_clip(0);
+  cmd.set_warp_mode(hibiki::pb::core::WARP_MODE_BEATS_TRANSIENT);
+  cmd.set_flag(true);
+  cmd.set_value(4.0f);
+  hibiki::handleTrackCmd(cmd, state, history);
+
+  ASSERT_EQ(track->timeline_clips.size(), 1u);
+  EXPECT_EQ(track->timeline_clips[0]->warp_mode,
+            hibiki::WarpModeCode::BEATS_TRANSIENT);
+  EXPECT_NEAR(track->timeline_clips[0]->original_bpm, 128.0, 1.0);
+  EXPECT_GE(track->timeline_clips[0]->warp_markers.size(), 3u);
+
+  // Undo restores unwarped state.
+  ASSERT_TRUE(hibiki::undoProjectTransaction(state, history));
+  EXPECT_EQ(track->timeline_clips[0]->warp_mode, hibiki::WarpModeCode::OFF);
+  EXPECT_TRUE(track->timeline_clips[0]->warp_markers.empty());
+}
+
 }  // namespace hibiki

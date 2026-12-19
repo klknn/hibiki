@@ -1,4 +1,5 @@
 #include <algorithm>
+#include <cmath>
 #include <filesystem>
 #include <mutex>
 #include <string>
@@ -8,6 +9,7 @@
 #include "absl/log/check.h"
 #include "absl/log/log.h"
 #include "engine/commands/commands.hpp"
+#include "engine/core/audio_analysis.hpp"
 #include "engine/core/audio_file.hpp"
 #include "engine/core/clip.hpp"
 #include "engine/core/freeze.hpp"
@@ -1342,6 +1344,8 @@ void handleTrackCmd(const pb::commands::TrackCmd& cmd, ProjectState& state,
         break;
       }
       auto& tc = track->timeline_clips[cidx];
+      if (tc->clip_id == 0) tc->clip_id = state.allocEntityId();
+      pb::core::TimelineClip old_tc_proto = BuildTimelineClipProto(cidx, *tc);
       tc->warp_mode =
           static_cast<WarpModeCode>(static_cast<int>(cmd.warp_mode()));
       tc->original_bpm = cmd.original_bpm();
@@ -1354,8 +1358,91 @@ void handleTrackCmd(const pb::commands::TrackCmd& cmd, ProjectState& state,
       if (tc->time_stretcher) {
         tc->time_stretcher->reset();
       }
+      {
+        pb::history::UndoTransaction tx;
+        tx.set_label("Set Clip Warp");
+        tx.set_timestamp_ms(currentTimestampMs());
+        tx.set_coalesce_key("clip_warp:" + std::to_string(tc->clip_id));
+        auto* cop = tx.add_ops()->mutable_clip_entity();
+        cop->set_track_index(static_cast<uint32_t>(tidx));
+        cop->set_track_id(track->track_id);
+        cop->set_session_slot(-1);
+        cop->set_lane_index(-1);
+        cop->set_clip_index(static_cast<uint32_t>(cidx));
+        cop->set_clip_id(tc->clip_id);
+        *cop->mutable_old_timeline_clip() = std::move(old_tc_proto);
+        *cop->mutable_new_timeline_clip() = BuildTimelineClipProto(cidx, *tc);
+        history.pushTransaction(std::move(tx));
+      }
       commitClipDiff(state, tidx, cidx);
       sendAck("SET_CLIP_WARP", true);
+      break;
+    }
+    case pb::commands::TrackCmd::ACTION_AUTO_WARP_CLIP: {
+      std::lock_guard<std::mutex> lock(state.tracks_mutex);
+      auto it = state.tracks.find(tidx);
+      if (it == state.tracks.end() || !it->second) {
+        sendAck("AUTO_WARP_CLIP", false);
+        break;
+      }
+      auto* track = it->second.get();
+      int cidx = static_cast<int>(cmd.target().timeline_clip());
+      if (cidx < 0 || cidx >= static_cast<int>(track->timeline_clips.size()) ||
+          !track->timeline_clips[cidx] || !track->timeline_clips[cidx]->clip ||
+          track->timeline_clips[cidx]->clip->audio_data.empty()) {
+        sendAck("AUTO_WARP_CLIP", false);
+        break;
+      }
+      auto& tc = track->timeline_clips[cidx];
+      if (tc->clip_id == 0) tc->clip_id = state.allocEntityId();
+      pb::core::TimelineClip old_tc_proto = BuildTimelineClipProto(cidx, *tc);
+      const int num_ch = std::max(1, tc->clip->num_channels);
+      const size_t frames =
+          tc->clip->audio_data.size() / static_cast<size_t>(num_ch);
+      const double sr_val = state.sample_rate.load();
+      const double sr = sr_val > 100.0 ? sr_val : 44100.0;
+      const TempoDetectResultPod det = d_detect_audio_tempo_bpm(
+          tc->clip->audio_data.data(), frames, num_ch, sr, 60.0, 185.0);
+      const double rounded_bpm = std::round(det.bpm * 10.0) / 10.0;
+      const double step_beats = (cmd.value() >= 0.25f) ? cmd.value() : 4.0;
+      std::vector<AnalysisWarpMarkerPod> detected_markers(128);
+      const size_t n_markers = d_build_auto_warp_markers(
+          tc->clip->audio_data.data(), frames, num_ch, sr, rounded_bpm,
+          det.first_beat_sec, step_beats, cmd.flag(), detected_markers.data(),
+          detected_markers.size());
+
+      tc->original_bpm = rounded_bpm;
+      const auto requested_mode =
+          static_cast<WarpModeCode>(static_cast<int>(cmd.warp_mode()));
+      tc->warp_mode = (requested_mode != WarpModeCode::OFF)
+                          ? requested_mode
+                          : WarpModeCode::BEATS_TRANSIENT;
+      tc->warp_markers.clear();
+      tc->warp_markers.reserve(n_markers);
+      for (size_t i = 0; i < n_markers; ++i) {
+        tc->warp_markers.push_back(
+            {detected_markers[i].sample_pos, detected_markers[i].beat_pos});
+      }
+      if (tc->time_stretcher) {
+        tc->time_stretcher->reset();
+      }
+      {
+        pb::history::UndoTransaction tx;
+        tx.set_label("Auto-Warp Clip");
+        tx.set_timestamp_ms(currentTimestampMs());
+        auto* cop = tx.add_ops()->mutable_clip_entity();
+        cop->set_track_index(static_cast<uint32_t>(tidx));
+        cop->set_track_id(track->track_id);
+        cop->set_session_slot(-1);
+        cop->set_lane_index(-1);
+        cop->set_clip_index(static_cast<uint32_t>(cidx));
+        cop->set_clip_id(tc->clip_id);
+        *cop->mutable_old_timeline_clip() = std::move(old_tc_proto);
+        *cop->mutable_new_timeline_clip() = BuildTimelineClipProto(cidx, *tc);
+        history.pushTransaction(std::move(tx));
+      }
+      commitClipDiff(state, tidx, cidx);
+      sendAck("AUTO_WARP_CLIP", true);
       break;
     }
     case pb::commands::TrackCmd::ACTION_FREEZE_TRACK: {

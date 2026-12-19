@@ -779,6 +779,18 @@ private void drawPlaylistClip(DrawBuf buf, Rect arrRc, int topY, int botY,
     buf.fillRect(warpPill, pillBg);
     drawCenteredText(buf, fnt, warpPill, "WRP"d, warped ? contrastTextColor(pillBg) : pal
         .fgDim);
+    // Compact Auto-Warp / BPM detect pill next to WRP when clip is wide enough
+    if (cx1 - cx0 >= dp(96)) {
+      const int bpmW = dp(34);
+      Rect bpmPill = Rect(warpPill.left - bpmW - dp(2), topY + dp(2),
+          warpPill.left - dp(2), hdrBot - dp(1));
+      const bool hasBpm = clip.originalBpm > 1.0;
+      const uint bpmBg = hasBpm ? ((pal.accentCyan & 0x00FFFFFF) | 0xA0000000)
+        : (pal.bgPanel & 0x00FFFFFF);
+      buf.fillRect(bpmPill, bpmBg);
+      dstring bpmLbl = hasBpm ? to!dstring(format("%.0f", clip.originalBpm)) : "BPM"d;
+      drawCenteredText(buf, fnt, bpmPill, bpmLbl, hasBpm ? pal.fgText : pal.fgDim);
+    }
   }
 
   const int bodyTop = hdrBot + dp(2);
@@ -985,6 +997,7 @@ class TimelineCanvasWidget : Widget {
   void delegate(int trackIdx, int clipIdx, const(AutomationPoint)[] pts) onAutomationPointsChanged;
   void delegate(int trackIdx, int clipIdx, int warpMode, double originalBpm,
       float pitchSemitones, const(WarpMarkerState)[] markers) onSetClipWarp;
+  void delegate(int trackIdx, int clipIdx, int warpMode, bool snapToOnsets) onAutoWarpClip;
   void delegate(const(TempoEventState)[] tempoEvents, const(TimeSigEventState)[] timeSigEvents) onTempoMapChanged;
 
   this(string id, TransportModel* model) {
@@ -1440,9 +1453,24 @@ class TimelineCanvasWidget : Widget {
             const int clipX1 = secToPixelX(clip.startTimeSec + clip.durationSec,
                 effPxPerSec, arrRc.left, scrollSec);
             const int pillW = dp(34);
-            if (clipX1 - clipX0 >= dp(58) && event.y >= laneTopY &&
-                event.y <= laneTopY + dp(16) && event.x >= clipX1 - pillW - dp(3) &&
-                event.x <= clipX1 - dp(3)) {
+            const int bpmW = dp(34);
+            // Click BPM auto-warp pill (left of WRP) or Shift-click WRP to run tempo detection + auto-warp
+            const bool hitBpmPill = (clipX1 - clipX0 >= dp(96) &&
+                event.y >= laneTopY && event.y <= laneTopY + dp(16) &&
+                event.x >= clipX1 - pillW - dp(3) - bpmW - dp(2) && event.x <= clipX1 - pillW - dp(
+                  5));
+            const bool hitWrpPill = (clipX1 - clipX0 >= dp(58) &&
+                event.y >= laneTopY && event.y <= laneTopY + dp(16) &&
+                event.x >= clipX1 - pillW - dp(3) && event.x <= clipX1 - dp(3));
+            if (hitBpmPill || (hitWrpPill && (event.flags & MouseFlag.Shift) != 0)) {
+              model_.hintText = "Auto-Warp: detecting clip BPM & transients...";
+              if (onAutoWarpClip !is null) {
+                onAutoWarpClip(trk.index, clip.clipIndex, 2, true);
+              }
+              invalidate();
+              return true;
+            }
+            if (hitWrpPill) {
               const int nextMode = (clip.warpMode == 0) ? 2 : 0; // OFF <-> BEATS_TRANSIENT
               const double nextOrigBpm = (clip.originalBpm > 1.0) ? clip
                 .originalBpm : (model_.bpm > 1.0 ? model_.bpm : 120.0);
@@ -2201,18 +2229,28 @@ unittest {
 
     int cbMode = -1;
     double cbMarker1Beat = -1.0;
+    int autoWarpCalled = 0;
     warpTl.onSetClipWarp = (int trkIdx, int clipIdx, int mode, double origBpm,
         float pitchSemi, const(WarpMarkerState)[] mks) {
       cbMode = mode;
       if (mks.length >= 2)
         cbMarker1Beat = mks[1].beatPos;
     };
+    warpTl.onAutoWarpClip = (int trkIdx, int clipIdx, int mode, bool snap) {
+      if (trkIdx == 1 && clipIdx == 0 && mode == 2 && snap)
+        autoWarpCalled++;
+    };
 
     const int lane0Top = TOOLBAR_H + RULER_H + 2;
     const int clipX1 = secToPixelX(4.0, warpTl.pixelsPerSec, PICKER_W + HEADER_W);
+    // 0. Click BPM auto-warp pill just left of WRP badge
+    const short bpmPillX = cast(short)(clipX1 - 34 - 3 - 16);
+    const short pillY = cast(short)(lane0Top + 7);
+    warpTl.onMouseEvent(new MouseEvent(MouseAction.ButtonDown, MouseButton.Left,
+        MouseFlag.LButton, bpmPillX, pillY));
+    assert(autoWarpCalled == 1, "Expected BPM pill click to invoke onAutoWarpClip");
     // 1. Click WARP badge on right side of audio clip header
     const short pillX = cast(short)(clipX1 - 16);
-    const short pillY = cast(short)(lane0Top + 7);
     warpTl.onMouseEvent(new MouseEvent(MouseAction.ButtonDown, MouseButton.Left,
         MouseFlag.LButton, pillX, pillY));
     assert(warpModel.tracks[t1].clips[0].warpMode == 2,

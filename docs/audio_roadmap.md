@@ -3,13 +3,13 @@
 This roadmap expands Hibiki's audio processing, warping, and non-destructive timeline editing capabilities on top of the existing `@nogc` D time-stretching foundation (`engine/core/time_stretch.d`), `@pocketfft`, `AudioEditor`, and `gui_d` (`TimelineCanvasWidget`).
 
 ```
-[Phase A] Tempo Detection, Onset Detection & Auto-Warp       [IN PROGRESS]
+[Phase A] Tempo Detection, Onset Detection & Auto-Warp       [DONE]
     │  Multi-band onset strength -> Autocorrelation BPM -> Auto WarpMarkers
     ▼
 [Phase B] High-Quality Time-Stretching & Independent Pitch   [PLANNED]
     │  Phase-Locked Vocoder (Complex / Formant) + Transient Beats + Pitch (st/ct)
     ▼
-[Phase C] Non-Destructive Fades, Auto-Crossfades & Clip DSP  [PLANNED]
+[Phase C] Non-Destructive Fades, Auto-Crossfades & Clip DSP  [IN PROGRESS]
     │  Equal-Power/Linear/S-Curve Fades & Overlap Crossfades + Clip Gain/Reverse
     ▼
 [Phase D] Edison-Style AudioEditor GUI & Audio-to-MIDI       [PLANNED]
@@ -21,7 +21,7 @@ This roadmap expands Hibiki's audio processing, warping, and non-destructive tim
 
 ---
 
-## Phase A: Tempo Detection, Onset Detection & Auto-Warp — IN PROGRESS
+## Phase A: Tempo Detection, Onset Detection & Auto-Warp — DONE
 
 Zero-dependency `@nogc` D analysis module (`engine/core/audio_analysis.d`) shared by Timeline auto-warp, `BEATS_TRANSIENT` stretching, and `Kizami` slicing:
 
@@ -32,7 +32,7 @@ Zero-dependency `@nogc` D analysis module (`engine/core/audio_analysis.d`) share
   - Autocorrelation of the onset strength function (OSF) weighted with a musical tempo prior (60–180 BPM), parabolic peak interpolation, half/double-time disambiguation, and normalized confidence score (`[0.0 .. 1.0]`).
 - [x] **Downbeat Alignment & Auto-Warp Markers** (`buildAutoWarpMarkers`):
   - Estimates first-beat phase offset and generates evenly or beat-tracked `WarpMarker[]` anchors snapping audio clips to the project grid.
-- [ ] **Engine & GUI Integration**:
+- [x] **Engine & GUI Integration**:
   - Add `Detect BPM` / `Auto-Warp to Project` / `Match Project Tempo` actions to audio clips in `gui_d/timeline_view.d` and `engine/commands/`.
   - Render subtle transient markers on warped audio clip waveforms.
 

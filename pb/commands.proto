@@ -78,6 +78,8 @@ message TrackCmd {
     ACTION_UNFREEZE_TRACK = 30;  // Reversible track unfreeze (Phase 6)
     ACTION_BOUNCE_TRACK_IN_PLACE =
         31;  // Undoable track bounce in place (Phase 6)
+    ACTION_AUTO_WARP_CLIP =
+        32;  // Detect audio clip BPM & populate auto-warp markers
   }
   Action action = 1;
   hibiki.pb.core.EntityRef target = 2;

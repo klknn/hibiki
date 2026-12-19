@@ -1579,6 +1579,10 @@ extern (C) int UIAppMain(string[] args) {
         originalBpm, pitchSemitones, markers));
     refreshUi();
   };
+  playlistCanvas.onAutoWarpClip = (int trackIdx, int clipIdx, int warpMode, bool snapToOnsets) {
+    client.sendRequest(makeAutoWarpClipRequest(trackIdx, clipIdx, warpMode, snapToOnsets));
+    refreshUi();
+  };
   playlistCanvas.onSliceClip = (int trackIdx, int origClipIdx, double splitSec,
       int newRightClipIdx, double rightDurSec) {
     const size_t tArr = model.ensureTrackIndex(trackIdx);

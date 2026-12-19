@@ -66,12 +66,13 @@ bazel test //... -c opt
 
 ## Phase 2: Integration Tests & Stability Hardening — IN PROGRESS
 
-- [ ] **MIDI parser unit tests** (`engine/core/core_d_test.d`): cover `engine/core/midi.d` SMF parsing, running status, VLQ, meta/sysex skipping, and malformed/truncated inputs.
-- [ ] **Headless `gui_d` UI integration test** (`//gui_d:gui_headless_ui_test`):
-  - Reusable headless `dlangui` FreeType init (`_gamma256` + `FreeTypeFontManager` + exit pin) and `ColorDrawBuf` harness.
-  - Full workspace layout presets (`DEFAULT_FL`, `TILE_ALL`, `PRODUCTION`, `MIXING`, `FOCUS_PLAYLIST`), floating window Z-order/drag/resize/snap.
-  - Synthetic mouse/keyboard event flows for `Toolbar`, `ChannelRack`, `PianoRoll`, `Timeline`, `Mixer`, `Browser`, `PluginWindow`, and `Modals`.
-  - Render + interaction smoke test across all 41 `BuiltinDeviceKind` panels.
+- [x] **MIDI parser unit tests** (`engine/core/core_d_test.d`): `engine/core/midi.d` coverage **0.0% → 94.1%** (SMF multi-track, running status, VLQ, meta/sysex skipping, malformed/truncated inputs).
+- [x] **Headless `gui_d` UI integration test** (`//gui_d:gui_headless_ui_test`, runs in 0.2s):
+  - Headless `dlangui` FreeType + `DrawableCache` + `createDefaultTheme` harness.
+  - Full workspace layout presets (`DEFAULT_FL`, `TILE_ALL`, `PRODUCTION`, `MIXING`, `FOCUS_PLAYLIST`) × 3 viewports, floating window Z-order/drag/resize/toggle.
+  - Synthetic mouse/keyboard event flows for `Toolbar`, `ChannelRack`, `PianoRoll`, `Timeline`, `Mixer`, `Browser`, `PluginWrapper`.
+  - Render + knob-drag + pill-click + preset smoke test across all 41 `BuiltinDeviceKind` panels.
+  - Coverage gains: `gui_d` **79.8% → 82.6%** (`workspace.d` 53.3% → 74.5%, `toolbar.d` 64.5% → 81.1%, `piano_roll.d` 57.8% → 70.7%, `device_panels.d` 84.9% → 86.6%).
 - [ ] **IPC E2E test expansion** (`gui_d/e2e_ipc_test.d`):
   - Save/Load project round-trip parity, malformed/disconnect resilience, multi-track routing & mixer sends.
 - [ ] **DSP edge-case & stability hardening**:

@@ -288,3 +288,78 @@ import pb.history : DeltaOp, SetPluginParamDelta, UndoTransaction;
   assert(proj2.tracks[0].automationLanes[0].clips.length == 1);
   assert(proj2.tracks[0].automationLanes[0].clips[0].startTimeSec == 6.0);
 }
+
+@nogc nothrow unittest {
+  // 8. MIDI SMF parser (engine/core/midi.d) coverage & edge cases
+  MidiEvent evOn = MidiEvent(0.0, 0x90, 0, 60, 100);
+  MidiEvent evOnZero = MidiEvent(1.0, 0x92, 2, 60, 0);
+  MidiEvent evOff = MidiEvent(1.0, 0x80, 0, 60, 64);
+  MidiEvent evCc = MidiEvent(0.5, 0xB0, 0, 1, 127);
+  assert(isNoteOn(evOn) && !isNoteOff(evOn));
+  assert(!isNoteOn(evOnZero) && isNoteOff(evOnZero));
+  assert(!isNoteOn(evOff) && isNoteOff(evOff));
+  assert(!isNoteOn(evCc) && !isNoteOff(evCc));
+
+  // Null / short / invalid header / zero TPQ / truncated extra header
+  assert(d_parse_midi_bytes(null, 0, null, 0) == 0);
+  immutable ubyte[4] shortBuf = ['M', 'T', 'h', 'd'];
+  assert(d_parse_midi_bytes(shortBuf.ptr, shortBuf.length, null, 0) == 0);
+  immutable ubyte[14] badMagic = [
+    'B', 'A', 'D', '!', 0, 0, 0, 6, 0, 1, 0, 1, 0x01, 0xE0
+  ];
+  assert(d_parse_midi_bytes(badMagic.ptr, badMagic.length, null, 0) == 0);
+  immutable ubyte[14] zeroTpq = [
+    'M', 'T', 'h', 'd', 0, 0, 0, 6, 0, 1, 0, 1, 0, 0
+  ];
+  assert(d_parse_midi_bytes(zeroTpq.ptr, zeroTpq.length, null, 0) == 0);
+  immutable ubyte[14] badExtraHdr = [
+    'M', 'T', 'h', 'd', 0, 0, 0, 12, 0, 1, 0, 1, 0x01, 0xE0
+  ];
+  assert(d_parse_midi_bytes(badExtraHdr.ptr, badExtraHdr.length, null, 0) == 0);
+
+  // Valid 3-chunk SMF (2 MTrk + 1 unknown chunk skipped, extra 2 header bytes):
+  // TPQ = 480 (0x01E0).
+  // Track 1: delta 480 (VLQ 0x83, 0x60) NoteOn ch1 C4(60) v100;
+  //          delta 0 running-status NoteOn ch1 E4(64) v90;
+  //          delta 0 CC(0xB1) 7 127; ProgramChange(0xC1) 5;
+  //          delta 0 Meta(0xFF) 0x51 len=3 (tempo); SysEx(0xF0) len=2;
+  //          delta 240 (VLQ 0x81, 0x70) NoteOff ch1 C4(60) v0.
+  // Unknown chunk "JUNK" len=2 skipped.
+  // Track 2: delta 0 NoteOn ch0 A3(57) v110 (beat 0.0 -> must sort before Track 1!).
+  static immutable ubyte[] smf = [
+    // MThd (headerSize = 8 -> 2 extra bytes)
+    'M', 'T', 'h', 'd', 0, 0, 0, 8, 0, 1, // format 1
+    0, 3, // 3 chunks
+    0x01, 0xE0, // 480 TPQ
+    0x00, 0x00, // extra header padding
+    // Track 1: 32 bytes
+    'M', 'T', 'r', 'k', 0, 0, 0, 32, 0x83, 0x60, 0x91, 60, 100, // beat 1.0: NoteOn ch1 60 100
+    0x00, 64, 90, // beat 1.0: running status NoteOn ch1 64 90
+    0x00, 0xB1, 7, 127, // CC
+    0x00, 0xC1, 5, // Program Change
+    0x00, 0xFF, 0x51, 3, 0x07, 0xA1, 0x20, // Meta tempo
+    0x00, 0xF0, 2, 0x7E, 0xF7, // SysEx
+    0x81, 0x70, 0x81, 60, 0, // beat 1.5: NoteOff ch1 60 0
+    // Unknown chunk
+    'J', 'U', 'N', 'K', 0, 0, 0, 2, 0xAA, 0xBB,
+    // Track 2: 4 bytes
+    'M', 'T', 'r', 'k', 0, 0, 0, 4, 0x00, 0x90, 57, 110, // beat 0.0: NoteOn ch0 57 110
+  ];
+
+  // Count-only pass
+  int total = d_parse_midi_bytes(smf.ptr, smf.length, null, 0);
+  assert(total == 4);
+
+  MidiEvent[8] evs;
+  int parsed = d_parse_midi_bytes(smf.ptr, smf.length, evs.ptr, 8);
+  assert(parsed == 4);
+  // Sorted by beats ascending: beat 0.0 (note 57), 1.0 (60), 1.0 (64), 1.5 (60 off)
+  assert(fabs(evs[0].beats - 0.0) < 1e-6 && evs[0].note == 57 && evs[0].channel == 0);
+  assert(fabs(evs[1].beats - 1.0) < 1e-6 && evs[1].note == 60 && evs[1].channel == 1);
+  assert(fabs(evs[2].beats - 1.0) < 1e-6 && evs[2].note == 64 && evs[2].velocity == 90);
+  assert(fabs(evs[3].beats - 1.5) < 1e-6 && isNoteOff(evs[3]));
+
+  // Truncated track doesn't crash
+  int partial = d_parse_midi_bytes(smf.ptr, 26, evs.ptr, 8);
+  assert(partial >= 0);
+}

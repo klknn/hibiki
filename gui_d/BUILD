@@ -103,6 +103,17 @@ d_binary(
 )
 
 d_test(
+    name = "gui_headless_ui_test",
+    size = "medium",
+    srcs = ["headless_ui_test.d"],
+    deps = [
+        ":gui_model",
+        ":gui_widgets",
+        "@dlangui",
+    ],
+)
+
+d_test(
     name = "gui_e2e_test",
     size = "medium",
     srcs = ["e2e_ipc_test.d"],

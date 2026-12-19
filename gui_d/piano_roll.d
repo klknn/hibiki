@@ -475,7 +475,7 @@ class PianoRollCanvasWidget : Widget {
   }
 
   private void syncActiveNotesToChannel() {
-    if (!model_)
+    if (!model_ || model_.engineConnected)
       return;
     const int ch = model_.activeMidi.channelIndex;
     if (ch >= 0 && ch < cast(int)model_.channels.length) {
@@ -682,11 +682,14 @@ class PianoRollCanvasWidget : Widget {
       if (hitIdx >= 0) {
         if (event.button == MouseButton.Right || model_.pianoRollTool == EditorTool
             .DELETE) {
-          model_.activeMidi.events = model_.activeMidi.events[0 .. hitIdx] ~
+          MidiEvent[] nextEvents = model_.activeMidi.events[0 .. hitIdx] ~
             model_.activeMidi.events[hitIdx + 1 .. $];
-          syncActiveNotesToChannel();
+          if (!model_.engineConnected) {
+            model_.activeMidi.events = nextEvents;
+            syncActiveNotesToChannel();
+          }
           if (onNotesChanged !is null)
-            onNotesChanged(model_.activeMidi.events);
+            onNotesChanged(nextEvents);
           invalidate();
           return true;
         }
@@ -695,14 +698,18 @@ class PianoRollCanvasWidget : Widget {
           const long dur = (ev.duration_ticks > 0) ? ev.duration_ticks : stepTicks;
           const long splitTick = ((clickTick + stepTicks / 2) / stepTicks) * stepTicks;
           if (splitTick > ev.tick && splitTick < ev.tick + dur) {
+            MidiEvent[] nextEvents = model_.activeMidi.events.dup;
             MidiEvent rightEv = ev;
             rightEv.tick = splitTick;
             rightEv.duration_ticks = (ev.tick + dur) - splitTick;
-            model_.activeMidi.events[hitIdx].duration_ticks = splitTick - ev.tick;
-            model_.activeMidi.events ~= rightEv;
-            syncActiveNotesToChannel();
+            nextEvents[hitIdx].duration_ticks = splitTick - ev.tick;
+            nextEvents ~= rightEv;
+            if (!model_.engineConnected) {
+              model_.activeMidi.events = nextEvents;
+              syncActiveNotesToChannel();
+            }
             if (onNotesChanged !is null)
-              onNotesChanged(model_.activeMidi.events);
+              onNotesChanged(nextEvents);
             invalidate();
           }
           return true;
@@ -888,11 +895,13 @@ class PianoRollCanvasWidget : Widget {
         if (!sel)
           kept ~= ev;
       }
-      model_.activeMidi.events = kept;
+      if (!model_.engineConnected) {
+        model_.activeMidi.events = kept;
+        syncActiveNotesToChannel();
+      }
       selectedNotes_.length = 0;
-      syncActiveNotesToChannel();
       if (onNotesChanged !is null)
-        onNotesChanged(model_.activeMidi.events);
+        onNotesChanged(kept);
       invalidate();
       return true;
     }
@@ -1011,4 +1020,13 @@ unittest {
   pr.onNotesChanged = (const(MidiEvent)[] evs) { cbNotes = cast(int)evs.length; };
   pr.onKeyEvent(new KeyEvent(KeyAction.KeyDown, KeyCode.DEL, 0));
   assert(model.activeMidi.events.length == 0 && cbNotes == 0, "Expected DEL key in Piano Roll SELECT mode to remove selected note and fire onNotesChanged");
+
+  // Engine SSOT guard: when engineConnected is true, DEL must emit updated notes without local mutation
+  model.engineConnected = true;
+  model.activeMidi.events = [ev];
+  pr.selectedNotes_ = [0];
+  cbNotes = -1;
+  pr.onKeyEvent(new KeyEvent(KeyAction.KeyDown, KeyCode.DEL, 0));
+  assert(cbNotes == 0, "Expected DEL key in SSOT mode to emit empty updated note list");
+  assert(model.activeMidi.events.length == 1, "Expected DEL key in SSOT mode not to mutate activeMidi.events optimistically");
 }

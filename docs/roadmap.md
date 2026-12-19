@@ -123,6 +123,6 @@ bazel test //... -c opt
 ## Phase 5: Next Horizon (v2.4) — IN PROGRESS
 
 - [x] **CI Coverage & Regression Gate** (`.github/workflows/ci.yml`): Updated GitHub Actions CI for `gui_d` + `engine` + `pb` + `dproto` on macOS & Linux (`bazel build/test -c opt`, `./tools/coverage.sh` summary to `$GITHUB_STEP_SUMMARY`, Codecov upload, plus legacy Java matrix).
-- [ ] **Piano Roll Engine SSOT**: Move `gui_d/piano_roll.d` note edits onto engine-confirmed `StateDiff` when `engineConnected == true` (matching `channel_rack.d` and `mixer_view.d`).
+- [x] **Piano Roll Engine SSOT** (`gui_d/piano_roll.d`): Guarded `syncActiveNotesToChannel()` and discrete note edits (`DELETE`, `SLICE`, `KeyCode.DEL/BACK`) with `!model_.engineConnected` so connected sessions strictly apply via Engine `StateSync` (covered by unit test).
 - [ ] **Live DSP Telemetry in Device UIs**: Stream real-time FFT / per-band GR / vocoder band envelopes from `hbk-play` into `gui_d/devices/render.d` (EQ, HOTT, Maxim, Vocodey, Nebula, AetherVerb).
 - [ ] **User Preset Save/Load & Undo Tree UX**: Persist user presets per built-in device and polish the visual Undo Tree branch navigator.

@@ -870,7 +870,16 @@ private void drawPlaylistClip(DrawBuf buf, Rect arrRc, int topY, int botY,
     const bool warped = clip.warpMode != 0;
     const uint pillBg = warped ? pal.accentAmber : (pal.bgPanel & 0x00FFFFFF);
     buf.fillRect(warpPill, pillBg);
-    drawCenteredText(buf, fnt, warpPill, "WRP"d, warped ? contrastTextColor(pillBg) : pal
+    dstring warpLbl = "WRP"d;
+    if (clip.warpMode == 1)
+      warpLbl = "RSP"d;
+    else if (clip.warpMode == 2)
+      warpLbl = "BTS"d;
+    else if (clip.warpMode == 3)
+      warpLbl = "TNL"d;
+    else if (clip.warpMode == 4)
+      warpLbl = "CPX"d;
+    drawCenteredText(buf, fnt, warpPill, warpLbl, warped ? contrastTextColor(pillBg) : pal
         .fgDim);
     // Compact Auto-Warp / BPM detect pill next to WRP when clip is wide enough
     if (cx1 - cx0 >= dp(96)) {
@@ -1650,7 +1659,15 @@ class TimelineCanvasWidget : Widget {
               return true;
             }
             if (hitWrpPill) {
-              const int nextMode = (clip.warpMode == 0) ? 2 : 0; // OFF <-> BEATS_TRANSIENT
+              int nextMode;
+              if ((event.flags & MouseFlag.Alt) != 0) {
+                // Alt-click cycles all warp algorithms: OFF -> BTS -> TNL -> CPX -> RSP -> OFF
+                static immutable int[5] CYCLE = [2, 0, 3, 4, 1];
+                nextMode = (clip.warpMode >= 0 && clip.warpMode < 5) ? CYCLE[clip
+                    .warpMode] : 2;
+              } else {
+                nextMode = (clip.warpMode == 0) ? 2 : 0; // OFF <-> BEATS_TRANSIENT
+              }
               const double nextOrigBpm = (clip.originalBpm > 1.0) ? clip
                 .originalBpm : (model_.bpm > 1.0 ? model_.bpm : 120.0);
               WarpMarkerState[] nextMarkers = clip.warpMarkers.dup;

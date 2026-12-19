@@ -12,6 +12,7 @@ enum WarpMode : int {
   RESAMPLE = 1,
   BEATS_TRANSIENT = 2,
   TONAL_STRETCH = 3,
+  COMPLEX = 4,
 }
 
 /// Piecewise anchor mapping a source audio sample position to a musical beat position.
@@ -97,6 +98,28 @@ private void readSrcInterp(const(float)* src, int srcFrames, int numChannels,
   readSrcFrame(src, srcFrames, numChannels, isLoop, i0 + 1, l1, r1);
   outL = l0 + (l1 - l0) * frac;
   outR = r0 + (r1 - r0) * frac;
+}
+
+/// Helper: Catmull-Rom 4-point cubic Hermite interpolation for clean resampling & pitch shifting.
+private double cubicHermite(double y0, double y1, double y2, double y3, double t) @nogc nothrow pure {
+  double c0 = y1;
+  double c1 = 0.5 * (y2 - y0);
+  double c2 = y0 - 2.5 * y1 + 2.0 * y2 - 0.5 * y3;
+  double c3 = 0.5 * (y3 - y0) + 1.5 * (y1 - y2);
+  return ((c3 * t + c2) * t + c1) * t + c0;
+}
+
+private void readSrcCubic(const(float)* src, int srcFrames, int numChannels,
+    bool isLoop, double pos, out double outL, out double outR) @nogc nothrow {
+  int i1 = cast(int)floor(pos);
+  double t = pos - cast(double)i1;
+  double l0, r0, l1, r1, l2, r2, l3, r3;
+  readSrcFrame(src, srcFrames, numChannels, isLoop, i1 - 1, l0, r0);
+  readSrcFrame(src, srcFrames, numChannels, isLoop, i1, l1, r1);
+  readSrcFrame(src, srcFrames, numChannels, isLoop, i1 + 1, l2, r2);
+  readSrcFrame(src, srcFrames, numChannels, isLoop, i1 + 2, l3, r3);
+  outL = cubicHermite(l0, l1, l2, l3, t);
+  outR = cubicHermite(r0, r1, r2, r3, t);
 }
 
 /// Wrap angle into `[-PI, PI]`.
@@ -286,6 +309,194 @@ struct TimeStretcher {
     }
   }
 
+  /// Phase-Locked Phase Vocoder core (`WarpMode.COMPLEX`):
+  /// Uses a 2048-point FFT (512-sample hop, 4x Hann OLA), Laroche-Dolson Identity
+  /// Phase Locking around spectral peaks, and spectral-flux transient phase resets
+  /// to preserve vertical phase coherence in polyphonic mixes and punchy transients.
+  private void renderComplexPhaseLockedCore(const(float)* srcInterleaved,
+      int srcFrames, int numChannels, bool isLoop,
+      double startBeat, double beatsPerOutSample,
+      double sampleRate, double originalBpm, const(WarpMarker)* markers,
+      size_t markerCount, double* outL, double* outR, int outFrames) {
+    enum size_t N = 2048;
+    enum size_t H = 512;
+    enum size_t BINS = N / 2 + 1;
+
+    for (int i = 0; i < outFrames; ++i) {
+      outL[i] = 0.0;
+      outR[i] = 0.0;
+    }
+
+    double* mem = cast(double*)calloc(N * 5 + BINS * 12, double.sizeof);
+    if (mem is null)
+      return;
+    scope (exit)
+      free(mem);
+
+    double* win = mem;
+    double* reL = win + N;
+    double* imL = reL + N;
+    double* reR = imL + N;
+    double* imR = reR + N;
+    double* magL = imR + N;
+    double* phiL = magL + BINS;
+    double* prevPhiL = phiL + BINS;
+    double* synPhiL = prevPhiL + BINS;
+    double* prevMagL = synPhiL + BINS;
+    double* rotL = prevMagL + BINS;
+    double* magR = rotL + BINS;
+    double* phiR = magR + BINS;
+    double* prevPhiR = phiR + BINS;
+    double* synPhiR = prevPhiR + BINS;
+    double* prevMagR = synPhiR + BINS;
+    double* rotR = prevMagR + BINS;
+
+    for (size_t n = 0; n < N; ++n) {
+      win[n] = 0.5 * (1.0 - cos(TWO_PI * cast(double)n / cast(double)N));
+    }
+    const double colaNorm = 1.5; // 4x overlap Hann^2 sum = 1.5
+
+    int synthPos = -cast(int)(N - H);
+    double prevSrcPos = mapBeatToSourceSample(
+        startBeat + cast(double)synthPos * beatsPerOutSample,
+        originalBpm, sampleRate, markers, markerCount);
+    bool havePrev = false;
+
+    while (synthPos < outFrames) {
+      double curBeat = startBeat + cast(double)synthPos * beatsPerOutSample;
+      double curSrcPos = mapBeatToSourceSample(curBeat, originalBpm,
+          sampleRate, markers, markerCount);
+      double ha = havePrev ? (curSrcPos - prevSrcPos) : cast(double)H;
+      if (ha < 1.0)
+        ha = 1.0;
+
+      for (size_t n = 0; n < N; ++n) {
+        double sL = 0.0, sR = 0.0;
+        readSrcCubic(srcInterleaved, srcFrames, numChannels, isLoop,
+            curSrcPos + cast(double)n, sL, sR);
+        reL[n] = sL * win[n];
+        imL[n] = 0.0;
+        reR[n] = sR * win[n];
+        imR[n] = 0.0;
+      }
+
+      fftRadix2(reL, imL, N, false);
+      fftRadix2(reR, imR, N, false);
+
+      double fluxSum = 0.0;
+      double magSum = 1e-9;
+      for (size_t k = 0; k < BINS; ++k) {
+        double mL = sqrt(reL[k] * reL[k] + imL[k] * imL[k]);
+        double mR = sqrt(reR[k] * reR[k] + imR[k] * imR[k]);
+        magL[k] = mL;
+        phiL[k] = atan2(imL[k], reL[k]);
+        magR[k] = mR;
+        phiR[k] = atan2(imR[k], reR[k]);
+        if (havePrev) {
+          double dL = mL - prevMagL[k];
+          double dR = mR - prevMagR[k];
+          if (dL > 0.0)
+            fluxSum += dL;
+          if (dR > 0.0)
+            fluxSum += dR;
+          magSum += mL + mR;
+        }
+      }
+
+      const bool isTransient = havePrev && ((fluxSum / magSum) > 0.42);
+
+      if (!havePrev || isTransient) {
+        // Initialize or reset phases on sharp transients for crisp attacks.
+        for (size_t k = 0; k < BINS; ++k) {
+          synPhiL[k] = phiL[k];
+          synPhiR[k] = phiR[k];
+        }
+      } else {
+        // Identity Phase Locking per channel:
+        // 1) Identify spectral peaks and advance only peak phases via instantaneous frequency.
+        // 2) Lock surrounding region-of-influence bins to their nearest peak's phase rotation.
+        static void lockChannel(const(double)* mag, const(double)* phi,
+            const(double)* prevPhi, double* synPhi, double* rot, double haVal) @nogc nothrow {
+          size_t[BINS] peaks;
+          size_t nPeaks = 0;
+          for (size_t k = 1; k + 1 < BINS; ++k) {
+            bool isPeak = (mag[k] >= mag[k - 1] && mag[k] >= mag[k + 1]);
+            if (isPeak && k >= 2 && mag[k] < mag[k - 2])
+              isPeak = false;
+            if (isPeak && k + 2 < BINS && mag[k] < mag[k + 2])
+              isPeak = false;
+            if (isPeak && mag[k] > 1e-9) {
+              peaks[nPeaks++] = k;
+            }
+          }
+          if (nPeaks == 0) {
+            for (size_t k = 0; k < BINS; ++k) {
+              double expected = TWO_PI * cast(double)k * haVal / cast(double)N;
+              double dPhi = wrapPhase(phi[k] - prevPhi[k] - expected);
+              double omega = (TWO_PI * cast(double)k / cast(double)N) + dPhi / haVal;
+              synPhi[k] = wrapPhase(synPhi[k] + omega * cast(double)H);
+            }
+            return;
+          }
+          for (size_t pi = 0; pi < nPeaks; ++pi) {
+            size_t p = peaks[pi];
+            double expected = TWO_PI * cast(double)p * haVal / cast(double)N;
+            double dPhi = wrapPhase(phi[p] - prevPhi[p] - expected);
+            double omega = (TWO_PI * cast(double)p / cast(double)N) + dPhi / haVal;
+            double newSyn = wrapPhase(synPhi[p] + omega * cast(double)H);
+            rot[pi] = wrapPhase(newSyn - phi[p]);
+          }
+          size_t curP = 0;
+          for (size_t k = 0; k < BINS; ++k) {
+            while (curP + 1 < nPeaks && (k > peaks[curP] &&
+                (k - peaks[curP]) > (peaks[curP + 1] > k ? (peaks[curP + 1] - k) : (
+                k - peaks[curP + 1])))) {
+              curP++;
+            }
+            synPhi[k] = wrapPhase(phi[k] + rot[curP]);
+          }
+        }
+
+        lockChannel(magL, phiL, prevPhiL, synPhiL, rotL, ha);
+        lockChannel(magR, phiR, prevPhiR, synPhiR, rotR, ha);
+      }
+
+      for (size_t k = 0; k < BINS; ++k) {
+        prevPhiL[k] = phiL[k];
+        prevPhiR[k] = phiR[k];
+        prevMagL[k] = magL[k];
+        prevMagR[k] = magR[k];
+
+        reL[k] = magL[k] * cos(synPhiL[k]);
+        imL[k] = magL[k] * sin(synPhiL[k]);
+        reR[k] = magR[k] * cos(synPhiR[k]);
+        imR[k] = magR[k] * sin(synPhiR[k]);
+        if (k > 0 && k < N / 2) {
+          reL[N - k] = reL[k];
+          imL[N - k] = -imL[k];
+          reR[N - k] = reR[k];
+          imR[N - k] = -imR[k];
+        }
+      }
+
+      fftRadix2(reL, imL, N, true);
+      fftRadix2(reR, imR, N, true);
+
+      for (size_t n = 0; n < N; ++n) {
+        int dst = synthPos + cast(int)n;
+        if (dst >= 0 && dst < outFrames) {
+          double w = win[n] / colaNorm;
+          outL[dst] += reL[n] * w;
+          outR[dst] += reR[n] * w;
+        }
+      }
+
+      prevSrcPos = curSrcPos;
+      havePrev = true;
+      synthPos += cast(int)H;
+    }
+  }
+
   /// Transient-preserving WSOLA overlap-add core (`BEATS_TRANSIENT`).
   private void renderWsolaCore(const(float)* srcInterleaved, int srcFrames,
       int numChannels, bool isLoop,
@@ -412,17 +623,21 @@ struct TimeStretcher {
         double b = startBeat + cast(double)i * beatsPerOutSample * pitchRatio;
         double srcPos = mapBeatToSourceSample(b, safeOrigBpm, sampleRate, markers,
             markerCount);
-        readSrcInterp(srcInterleaved, srcFrames, numChannels, isLoop, srcPos, outL[i],
+        readSrcCubic(srcInterleaved, srcFrames, numChannels, isLoop, srcPos, outL[i],
             outR[i]);
       }
       return;
     }
 
-    // For BEATS_TRANSIENT and TONAL_STRETCH:
+    // For BEATS_TRANSIENT, TONAL_STRETCH, and COMPLEX:
     if (fabs(pitchRatio - 1.0) < 1e-4) {
       if (mode == WarpMode.BEATS_TRANSIENT) {
         renderWsolaCore(srcInterleaved, srcFrames, numChannels, isLoop,
             startBeat, beatsPerOutSample,
+            sampleRate, safeOrigBpm, markers, markerCount, outL, outR, outFrames);
+      } else if (mode == WarpMode.COMPLEX) {
+        renderComplexPhaseLockedCore(srcInterleaved, srcFrames, numChannels,
+            isLoop, startBeat, beatsPerOutSample,
             sampleRate, safeOrigBpm, markers, markerCount, outL, outR, outFrames);
       } else {
         renderPhaseVocoderCore(srcInterleaved, srcFrames, numChannels, isLoop,
@@ -433,8 +648,8 @@ struct TimeStretcher {
     }
 
     // Independent pitch shift: stretch to `stretchedFrames = outFrames * pitchRatio`,
-    // then resample back to `outFrames` at step `pitchRatio`.
-    int stretchedFrames = cast(int)floor(cast(double)outFrames * pitchRatio) + 4;
+    // then resample back to `outFrames` at step `pitchRatio` with cubic Hermite interpolation.
+    int stretchedFrames = cast(int)floor(cast(double)outFrames * pitchRatio) + 6;
     if (stretchedFrames < 8)
       stretchedFrames = 8;
     double* tmpL = cast(double*)malloc(cast(size_t)stretchedFrames * double
@@ -454,25 +669,35 @@ struct TimeStretcher {
       renderWsolaCore(srcInterleaved, srcFrames, numChannels, isLoop,
           startBeat, stretchedBeatsPerSample, sampleRate,
           safeOrigBpm, markers, markerCount, tmpL, tmpR, stretchedFrames);
+    } else if (mode == WarpMode.COMPLEX) {
+      renderComplexPhaseLockedCore(srcInterleaved, srcFrames, numChannels,
+          isLoop, startBeat, stretchedBeatsPerSample,
+          sampleRate,
+          safeOrigBpm, markers, markerCount, tmpL, tmpR, stretchedFrames);
     } else {
       renderPhaseVocoderCore(srcInterleaved, srcFrames, numChannels, isLoop,
           startBeat, stretchedBeatsPerSample, sampleRate,
           safeOrigBpm, markers, markerCount, tmpL, tmpR, stretchedFrames);
     }
 
+    static int clampIdx(int k, int maxN) @nogc nothrow pure {
+      if (k < 0)
+        return 0;
+      if (k >= maxN)
+        return maxN - 1;
+      return k;
+    }
+
     for (int i = 0; i < outFrames; ++i) {
       double pos = cast(double)i * pitchRatio;
-      int idx0 = cast(int)floor(pos);
-      double frac = pos - cast(double)idx0;
-      if (idx0 < 0)
-        idx0 = 0;
-      int idx1 = idx0 + 1;
-      if (idx0 >= stretchedFrames)
-        idx0 = stretchedFrames - 1;
-      if (idx1 >= stretchedFrames)
-        idx1 = stretchedFrames - 1;
-      outL[i] = tmpL[idx0] + (tmpL[idx1] - tmpL[idx0]) * frac;
-      outR[i] = tmpR[idx0] + (tmpR[idx1] - tmpR[idx0]) * frac;
+      int i1 = cast(int)floor(pos);
+      double frac = pos - cast(double)i1;
+      int k0 = clampIdx(i1 - 1, stretchedFrames);
+      int k1 = clampIdx(i1, stretchedFrames);
+      int k2 = clampIdx(i1 + 1, stretchedFrames);
+      int k3 = clampIdx(i1 + 2, stretchedFrames);
+      outL[i] = cubicHermite(tmpL[k0], tmpL[k1], tmpL[k2], tmpL[k3], frac);
+      outR[i] = cubicHermite(tmpR[k0], tmpR[k1], tmpR[k2], tmpR[k3], frac);
     }
 
     free(tmpL);
@@ -534,15 +759,38 @@ version (unittest) {
 
     foreach (mode; [
       WarpMode.OFF, WarpMode.RESAMPLE, WarpMode.BEATS_TRANSIENT,
-      WarpMode.TONAL_STRETCH
+      WarpMode.TONAL_STRETCH, WarpMode.COMPLEX
     ]) {
       ts.reset();
       ts.renderBlock(src.ptr, N, 2, true, 0.0, 140.0, 44100.0, mode, 120.0,
           0.0f, null, 0, outL.ptr, outR.ptr, 1024);
       double energy = 0.0;
-      for (int i = 0; i < 1024; ++i)
+      for (int i = 0; i < 1024; ++i) {
+        assert(outL[i] == outL[i] && fabs(outL[i]) < 4.0);
         energy += outL[i] * outL[i];
+      }
       assert(energy > 50.0);
+    }
+
+    // 1b. Verify COMPLEX phase-locked vocoder with independent pitch shift (+7st and -5st)
+    // on a polyphonic A-major chord (440 + 554.37 + 659.25 Hz).
+    for (int i = 0; i < N; ++i) {
+      double t = cast(double)i / 44100.0;
+      float v = cast(float)(0.33 * (
+          sin(TWO_PI * 440.0 * t) + sin(TWO_PI * 554.37 * t) + sin(TWO_PI * 659.25 * t)));
+      src[i * 2] = v;
+      src[i * 2 + 1] = v;
+    }
+    foreach (semi; [7.0f, -5.0f]) {
+      ts.reset();
+      ts.renderBlock(src.ptr, N, 2, true, 0.0, 96.0, 44100.0, WarpMode.COMPLEX,
+          120.0, semi, null, 0, outL.ptr, outR.ptr, 1024);
+      double energy = 0.0;
+      for (int i = 0; i < 1024; ++i) {
+        assert(outL[i] == outL[i] && fabs(outL[i]) < 4.0);
+        energy += outL[i] * outL[i];
+      }
+      assert(energy > 20.0);
     }
 
     // 2. Verify piecewise WarpMarker mapping

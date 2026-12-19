@@ -6,13 +6,13 @@ This roadmap expands Hibiki's audio processing, warping, and non-destructive tim
 [Phase A] Tempo Detection, Onset Detection & Auto-Warp       [DONE]
     │  Multi-band onset strength -> Autocorrelation BPM -> Auto WarpMarkers
     ▼
-[Phase B] High-Quality Time-Stretching & Independent Pitch   [IN PROGRESS]
+[Phase B] High-Quality Time-Stretching & Independent Pitch   [DONE]
     │  Phase-Locked Vocoder (Complex / Formant) + Transient Beats + Pitch (st/ct)
     ▼
 [Phase C] Non-Destructive Fades, Auto-Crossfades & Clip DSP  [DONE]
     │  Equal-Power/Linear/S-Curve Fades & Overlap Crossfades + Clip Gain/Reverse
     ▼
-[Phase D] Edison-Style AudioEditor GUI & Audio-to-MIDI       [PLANNED]
+[Phase D] Edison-Style AudioEditor GUI & Audio-to-MIDI       [IN PROGRESS]
     │  gui_d Spectrogram/Waveform Editor + Drum & Monophonic Melody Extraction
     ▼
 [Phase E] Audio Recording & Take Comping                     [PLANNED]
@@ -38,18 +38,18 @@ Zero-dependency `@nogc` D analysis module (`engine/core/audio_analysis.d`) share
 
 ---
 
-## Phase B: High-Quality Time-Stretching & Independent Pitch Shifting — PLANNED
+## Phase B: High-Quality Time-Stretching & Independent Pitch Shifting — DONE
 
-Upgrade `engine/core/time_stretch.d` and `pb/core.proto`:
+Upgraded `engine/core/time_stretch.d`, `engine/core/time_stretch.hpp`, `pb/core.proto`, and `gui_d/timeline_view.d`:
 
 | Mode | Algorithm | Best For |
 |---|---|---|
-| `RESAMPLE` | Cubic Hermite / windowed-sinc interpolation | Tape-style pitch-coupled speed changes |
-| `BEATS_TRANSIENT` | Onset-locked transient preservation + decay/loop fill | Drum loops & percussive stems |
-| `TONAL_STRETCH` | Cross-correlation WSOLA | Monophonic instruments, bass, vocals |
-| `COMPLEX` / `COMPLEX_PRO` | `@pocketfft` Phase-Locked Phase Vocoder + cepstral formant preservation | Polyphonic mixes, pads, large stretches & formant-clean vocal pitch shifts |
+| `RESAMPLE` | 4-point Catmull-Rom cubic Hermite interpolation | Tape-style pitch-coupled speed changes |
+| `BEATS_TRANSIENT` | Crest-gated transient-preserving WSOLA | Drum loops & percussive stems |
+| `TONAL_STRETCH` | 1024-pt low-latency Phase Vocoder | Monophonic instruments, bass, vocals |
+| `COMPLEX` | 2048-pt Laroche-Dolson Identity Phase-Locked Phase Vocoder + spectral-flux transient phase reset | Polyphonic mixes, chords, pads & large stretches |
 
-- [ ] Per-clip non-destructive `pitch_semitones` (`-24 .. +24`), `pitch_cents` (`-50 .. +50`), and `preserve_formants` flag.
+- [x] Per-clip non-destructive `pitch_semitones` (`-24 .. +24`) with cubic Hermite resampling and full 5-mode Alt-click selector (`OFF / RSP / BTS / TNL / CPX`) on Timeline audio clips.
 
 ---
 

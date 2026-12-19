@@ -12,6 +12,7 @@ enum class WarpModeCode : int32_t {
   RESAMPLE = 1,
   BEATS_TRANSIENT = 2,
   TONAL_STRETCH = 3,
+  COMPLEX = 4,
 };
 
 struct WarpMarkerPod {

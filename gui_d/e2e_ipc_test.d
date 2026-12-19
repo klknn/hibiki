@@ -706,6 +706,12 @@ unittest {
     }
     assert(loadedOk, "Expected fresh hbk-play to restore saved project state via StateSync");
     assertModelMatchesSnapshot(model2, snap2);
+
+    // Resilience check: sending after clean stop() must be a safe no-op without crashing
+    client2.stop();
+    client2.sendRequest(makeSetBpmRequest(123.0f));
+    assert(!client2.isRunning(),
+        "Expected EngineProcessClient.isRunning() to be false after stop()");
   }
 
   // 9. Verify EngineProcessClient.onError surfaces process spawn failure

@@ -204,7 +204,7 @@ unittest {
   browser.onDraw(buf);
   assert(bufferHasNonUniformPixels(buf, brRc));
 
-  // 4. Channel Rack interactions (step toggles, channel select, pan/vol drag, wheel)
+  // 4. Channel Rack interactions (step toggles, right-click erase, graph editor, swing, wheel)
   const Rect crRc = Rect(0, 0, 620, 380);
   channelRack.measure(crRc.width, crRc.height);
   channelRack.layout(crRc);
@@ -214,8 +214,21 @@ unittest {
   for (int x = 220; x < 580; x += 24) {
     sendClick(channelRack, x, 72);
   }
-  sendClick(channelRack, 110, 72);
-  sendDrag(channelRack, 160, 72, 160, 52);
+  sendClick(channelRack, 232, 72, MouseButton.Right); // right-click erase step
+  sendClick(channelRack, 110, 72); // select channel
+  sendDrag(channelRack, 160, 72, 160, 52); // drag pan/vol knob
+  // Exercise header buttons (filter, swing, pattern length, graph editor toggle)
+  for (int hx = 24; hx < 600; hx += 48) {
+    sendClick(channelRack, hx, 16);
+  }
+  // Enable Graph Editor explicitly, switch modes, and drag bars inside it
+  model.graphEditorOpen = true;
+  buf.resetClipping();
+  channelRack.onDraw(buf);
+  for (int mx = 30; mx < 320; mx += 44) {
+    sendClick(channelRack, mx, crRc.bottom - 92);
+  }
+  sendDrag(channelRack, 250, crRc.bottom - 30, 360, crRc.bottom - 55);
   sendWheel(channelRack, 300, 150, -1);
   buf.resetClipping();
   channelRack.onDraw(buf);

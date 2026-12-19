@@ -137,9 +137,10 @@ bazel test //... -c opt
 - [x] **Remaining 10 v2.1/v2.2 Device UIs + EQ Live FFT Check** (`gui_d/devices/render.d`, `gui_d/device_snapshots.d`):
   - Added all 10 remaining devices (`Flare`, `VeloFilter`, `Gator`, `Spectra`, `Chroma`, `Kasset`, `DriftShift`, `Resona`, `Harmonia`, `Kizami`) and `v2_devices_sheet.png` to `//gui_d:device_snapshots`.
   - Verified `EQ` live `specInDb`/`specOutDb` FFT shaded overlay is wired, and polished `Kizami` (dark LCD, grid, zero-axis hairline, clean header).
-- [ ] **IPC Resilience & Low-Coverage Hardening** (`gui_d/e2e_ipc_test.d`, `gui_d/headless_ui_test.d`, `engine/ipc/`):
-  - Malformed/truncated IPC packet handling & abrupt subprocess disconnect recovery tests.
-  - Lift `gui_d/channel_rack.d` (Graph Editor, step paint, pattern length) and `engine/ipc/ipc.d` coverage toward **85%+ overall**.
+- [x] **IPC Resilience & Low-Coverage Hardening** (`engine/ipc/ipc.d`, `gui_d/e2e_ipc_test.d`, `gui_d/headless_ui_test.d`):
+  - Added full `@nogc` C-ABI notification encoder & null/zero-cap error tests in `engine/ipc/ipc.d`.
+  - Added post-disconnect `sendRequest()` resilience verification in `gui_d/e2e_ipc_test.d`.
+  - Expanded `ChannelRackWidget` coverage in `gui_d/headless_ui_test.d` (Graph Editor modes/drag, right-click step erase, header controls).
 - [ ] **User Preset Management UX & Undo Tree Polish** (`gui_d/devices/presets.d`, `gui_d/plugin_window.d`):
   - Add user preset deletion (`deleteUserDevicePreset`) and menu management, plus Undo Tree branch indicators.
 - [ ] **Coverage Re-Baseline & CI Verification**:

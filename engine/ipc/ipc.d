@@ -200,4 +200,60 @@ unittest {
   assert(n3.param_value_change.hasValue);
   assert(n3.param_value_change.value.track_index == 2);
   assert(n3.param_value_change.value.param_id == 7);
+
+  // Cover all remaining @nogc C-ABI encoders & error paths
+  assert(d_encode_clear_project(null, 0) == -1);
+  assert(d_encode_ack(cmd.ptr, cmd.length, true, buf.ptr, 0) == -1);
+
+  const(char)[] logTxt = "engine ready";
+  len = d_encode_log(logTxt.ptr, logTxt.length, buf.ptr, buf.length);
+  assert(len > 0);
+  Notification nLog;
+  assert(decodeProto(buf[0 .. len], nLog) && nLog.log.hasValue &&
+      nLog.log.value.message == "engine ready");
+
+  const(char)[] clipName = "Kick";
+  const(char)[] clipPath = "/tmp/kick.wav";
+  len = d_encode_clip_info(1, 0, clipName.ptr, clipName.length, clipPath.ptr,
+      clipPath.length, buf.ptr, buf.length);
+  assert(len > 0);
+  Notification nClip;
+  assert(decodeProto(buf[0 .. len], nClip) && nClip.clip_info.hasValue &&
+      nClip.clip_info.value.name == "Kick");
+
+  len = d_encode_playhead_info(4.5f, 128.0f, true, true, 0.0f, 8.0f, buf.ptr, buf
+      .length);
+  assert(len > 0);
+  Notification nPh;
+  assert(decodeProto(buf[0 .. len], nPh) && nPh.playhead_info.hasValue &&
+      nPh.playhead_info.value.bpm > 127.5f);
+
+  const(char)[] outWav = "/tmp/out.wav";
+  len = d_encode_bounce_finished(outWav.ptr, outWav.length, true, buf.ptr, buf
+      .length);
+  assert(len > 0);
+  Notification nBf;
+  assert(decodeProto(buf[0 .. len], nBf) && nBf.bounce_finished.hasValue &&
+      nBf.bounce_finished.value.success);
+
+  const(char)[] trkName = "Synth";
+  len = d_encode_track_info(3, trkName.ptr, trkName.length, buf.ptr, buf.length);
+  assert(len > 0);
+  Notification nTrk;
+  assert(decodeProto(buf[0 .. len], nTrk) && nTrk.track_info.hasValue &&
+      nTrk.track_info.value.track_index == 3);
+
+  float[4] inBins = [-24.0f, -18.0f, -12.0f, -6.0f];
+  float[4] outBins = [-20.0f, -14.0f, -10.0f, -4.0f];
+  len = d_encode_plugin_spectrum(1, 0, inBins.ptr, outBins.ptr, 4, buf.ptr, buf
+      .length);
+  assert(len > 0);
+  Notification nSpec;
+  assert(decodeProto(buf[0 .. len], nSpec) && nSpec.plugin_spectrum.hasValue &&
+      nSpec.plugin_spectrum.value.output_magnitudes.length == 4);
+
+  auto framed = frameIpcPacket(buildAckNotification("STOP", false));
+  assert(framed.length > 8);
+  auto phBytes = buildPlayheadNotification(1.0f, 120.0f, false);
+  assert(phBytes.length > 0);
 }

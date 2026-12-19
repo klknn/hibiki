@@ -9,7 +9,9 @@ import dlangui.widgets.styles : createDefaultTheme, currentTheme;
 import gui_d.device_panels : BuiltinDeviceUiState, drawBuiltinDevicePanel,
   preferredDeviceBodySize, resolveBuiltinDeviceKind;
 import gui_d.theme : registerBundledDawFonts;
-import gui_d.transport_model : ParamItemState, PluginSlotState, TransportModel;
+import gui_d.timeline_view : TimelineCanvasWidget;
+import gui_d.transport_model : ParamItemState, PlaylistClipKind,
+  PluginSlotState, TimelineClipState, TransportModel, WarpMarkerState;
 import std.bitmanip : nativeToBigEndian;
 import std.digest.crc : crc32Of;
 import std.file : mkdirRecurse, write;
@@ -260,5 +262,86 @@ int main(string[] args) {
   const string v2Path = buildPath(outDir, "v2_devices_sheet.png");
   saveColorDrawBufPng(v2Sheet, sheetW, sheetH, v2Path);
   writefln("Saved %s (%dx%d)", v2Path, sheetW, sheetH);
+
+  // Render Timeline Audio Features showcase (Auto-Warp BPM/BTS/CPX, REV, Fades & Auto-Crossfade XF)
+  {
+    import std.math : fabs, sin;
+
+    TransportModel tlModel;
+    tlModel.bpm = 128.0;
+    tlModel.initDefaultTemplate();
+    tlModel.playheadPosSec = 3.2;
+
+    float[] makeWave(size_t n, double freq1, double freq2) {
+      float[] w;
+      w.length = n;
+      foreach (i; 0 .. n) {
+        const double t = cast(double)i / cast(double)n;
+        double env = 0.35 + 0.65 * fabs(sin(t * freq1));
+        w[i] = cast(float)(env * (0.55 + 0.45 * fabs(sin(t * freq2))));
+      }
+      return w;
+    }
+
+    const size_t t1 = tlModel.ensureTrackIndex(1);
+    tlModel.tracks[t1].name = "Drums (Auto-Warp + X-Fade)";
+    tlModel.tracks[t1].clips = null;
+    TimelineClipState c1a;
+    c1a.clipIndex = 0;
+    c1a.kind = PlaylistClipKind.AUDIO;
+    c1a.name = "Breakbeat_128.wav";
+    c1a.startTimeSec = 0.0;
+    c1a.durationSec = 4.5;
+    c1a.warpMode = 2; // BEATS_TRANSIENT (BTS)
+    c1a.originalBpm = 128.0;
+    c1a.fadeInSec = 0.45;
+    c1a.waveform = makeWave(128, 25.0, 95.0);
+    c1a.warpMarkers = [
+      WarpMarkerState(0.0, 0.0), WarpMarkerState(82687.5, 4.0),
+      WarpMarkerState(165375.0, 8.0),
+    ];
+    TimelineClipState c1b;
+    c1b.clipIndex = 1;
+    c1b.kind = PlaylistClipKind.AUDIO;
+    c1b.name = "DrumFill_128.wav";
+    c1b.startTimeSec = 3.5; // 1.0s overlap -> Automatic Equal-Power X-Fade!
+    c1b.durationSec = 3.8;
+    c1b.warpMode = 2;
+    c1b.originalBpm = 128.0;
+    c1b.fadeOutSec = 0.55;
+    c1b.waveform = makeWave(128, 35.0, 110.0);
+    tlModel.tracks[t1].clips ~= c1a;
+    tlModel.tracks[t1].clips ~= c1b;
+
+    const size_t t2 = tlModel.ensureTrackIndex(2);
+    tlModel.tracks[t2].name = "Vocal Chop (COMPLEX + REV)";
+    tlModel.tracks[t2].clips = null;
+    TimelineClipState c2;
+    c2.clipIndex = 0;
+    c2.kind = PlaylistClipKind.AUDIO;
+    c2.name = "Vocal_Phrase.wav";
+    c2.startTimeSec = 0.5;
+    c2.durationSec = 5.2;
+    c2.warpMode = 4; // COMPLEX (CPX)
+    c2.originalBpm = 120.0;
+    c2.reversed = true;
+    c2.fadeInSec = 0.75;
+    c2.fadeOutSec = 0.95;
+    c2.fadeCurve = 2; // S_CURVE
+    c2.waveform = makeWave(128, 12.0, 62.0);
+    tlModel.tracks[t2].clips ~= c2;
+
+    auto tl = new TimelineCanvasWidget("tl_snap", &tlModel);
+    tl.pixelsPerSec = 95.0;
+    const int tlW = 1040;
+    const int tlH = 340;
+    tl.layout(Rect(0, 0, tlW, tlH));
+    auto tlBuf = new ColorDrawBuf(tlW, tlH);
+    tlBuf.fill(0x161A20);
+    tl.onDraw(tlBuf);
+    const string tlPath = buildPath(outDir, "timeline_audio_features.png");
+    saveColorDrawBufPng(tlBuf, tlW, tlH, tlPath);
+    writefln("Saved %s (%dx%d)", tlPath, tlW, tlH);
+  }
   return 0;
 }

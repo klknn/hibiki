@@ -1,7 +1,7 @@
 load("@protobuf//bazel:cc_proto_library.bzl", "cc_proto_library")
 load("@protobuf//bazel:java_proto_library.bzl", "java_proto_library")
 load("@protobuf//bazel:proto_library.bzl", "proto_library")
-load("@rules_cc//cc:defs.bzl", "cc_test")
+load("@rules_cc//cc:defs.bzl", "cc_binary", "cc_test")
 load("//tools/d_rules:defs.bzl", "d_library")
 
 proto_library(
@@ -173,5 +173,24 @@ cc_test(
         ":pb_d_bridge",
         ":plugin_worker_cc_proto",
         "@googletest//:gtest_main",
+    ],
+)
+
+d_library(
+    name = "proto_bench_d",
+    srcs = ["proto_bench_d.d"],
+    deps = [
+        ":core_d_proto",
+        "//dproto",
+    ],
+)
+
+cc_binary(
+    name = "proto_bench",
+    srcs = ["proto_bench.cpp"],
+    linkstatic = True,
+    deps = [
+        ":core_cc_proto",
+        ":proto_bench_d",
     ],
 )

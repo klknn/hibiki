@@ -10,10 +10,10 @@
 [Phase 2] Integration Tests & Stability         [DONE]
     │  IPC E2E / gui_d headless UI / MIDI & 40-plugin DSP stress + NaN fixes
     ▼
-[Phase 3] Built-in Device UI Refactor & Polish  [IN PROGRESS]
-    │  Split 7,282-line device_panels.d / shared UI refresh / PNG visual snapshots
+[Phase 3] Built-in Device UI Refactor & Polish  [DONE]
+    │  Split 7,282-line device_panels.d / Swing-ref UI polish / A/B compare / PNG snapshots
     ▼
-[Phase 4] Core Architecture Hardening (v2.md)   [PLANNED]
+[Phase 4] Core Architecture Hardening (v2.md)   [NEXT]
        Engine SSOT / Delta Transaction Log / Auto-PDC
 ```
 
@@ -82,7 +82,7 @@ bazel test //... -c opt
 
 ---
 
-## Phase 3: Built-in Device UI Refactor & Visual Upgrade — IN PROGRESS
+## Phase 3: Built-in Device UI Refactor & Visual Upgrade — DONE
 
 - [x] Split monolithic `gui_d/device_panels.d` (7,282 lines) into modular `gui_d/devices/`:
   - `common.d` (types, `BuiltinDeviceKind`, `DeviceLayout`, DSP/EQ math, formatters, shared draw helpers)
@@ -99,7 +99,12 @@ bazel test //... -c opt
   - **PluginWrapper A/B Compare** (`gui_d/plugin_window.d`): unified `A`/`B` state compare button in the plugin header (L-click toggles A/B parameter snapshots; R-click copies active slot to alternate slot) across all 40+ built-in devices and VST3 plugins.
   - **Prism WT / Nebula / ChronoCut / Kumi**: fixed Prism WT `OSC A/B` title overlap with bank pills, added shaded glowing wavetable & ADSR curves, Nebula grain glow halos & playhead beam, ChronoCut smooth column-interpolated fill & clean header padding, Kumi per-chain colored accent stripes & serial signal-flow arrows.
   - **Swing Classics (`Maxim`, `FilM`, `Drum Machine`, `Delay`, `Reverb`, `DR-8`, `Acid Bass`)**: Maxim knee/ratio/ceiling transfer curve + 4-band L/M/H/M meter strip, FilM shaded ADSR + crisp 6×12 FM/RM matrix dividers/caps, Drum Machine MPC color-coded pads + MIDI note badges + trigger LEDs, Delay stereo L/R glow taps + decay envelope, Reverb pre-delay gap + early-reflection ticks + shaded decay tail, DR-8 authentic TR-808 per-drum color scheme & module badge, Acid Bass `SLIDE`/`ACC` label spacing fix.
-  - Expanded `//gui_d:device_snapshots` with a dedicated `swing_classics_sheet.png` contact sheet.
+  - Expanded `//gui_d:device_snapshots` with `swing_classics_sheet.png` and `swing_remaining_sheet.png` contact sheets.
+- [x] Upgraded remaining Swing-ported devices (third visual pass):
+  - **Vocodey**: dedicated 16-band formant filterbank bargraph (cyan-to-orange gradient + peak caps).
+  - **Phaser & Chorus**: dual stereo phase-offset L/R modulation curves with shaded fills & glow halos.
+  - **StereoWidth & EPiano & Bitcrusher**: dedicated Lissajous vectorscope, Rhodes tine/bark damped bell waveform, and shaded quantized staircase visualizer.
+  - **Envelope Shaper, 3xOsc, Sampler, Organ**: smooth column-interpolated fills, glowing nodes, Sampler ghost waveform + `S`/`E` grab flags, and Hammond drawbar handle caps.
 
 ---
 

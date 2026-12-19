@@ -128,6 +128,11 @@ int main(string[] args) {
     DevEntry("reverb", "Reverb", "builtin://reverb"),
     DevEntry("phaser", "Phaser", "builtin://phaser"),
     DevEntry("3xosc", "3xOsc", "builtin://3xosc"),
+    DevEntry("sampler", "Sampler", "builtin://sampler"),
+    DevEntry("envelope_shaper", "Envelope Shaper",
+        "builtin://envelope_shaper"),
+    DevEntry("vocodey", "Vocodey", "builtin://vocodey"),
+    DevEntry("chorus", "Chorus", "builtin://chorus"),
   ];
 
   // Render individual PNGs
@@ -193,5 +198,26 @@ int main(string[] args) {
   const string swingPath = buildPath(outDir, "swing_classics_sheet.png");
   saveColorDrawBufPng(swingSheet, sheetW, sheetH, swingPath);
   writefln("Saved %s (%dx%d)", swingPath, sheetW, sheetH);
+
+  // Also render a 2x3 remaining Swing devices contact sheet (Phaser, 3xOsc, Sampler, EnvShaper, Vocodey, Chorus)
+  auto remSheet = new ColorDrawBuf(sheetW, sheetH);
+  remSheet.fill(0x111418);
+  const DevEntry[6] remDevs = [
+    targets[16], targets[17], targets[18], targets[19], targets[20], targets[21],
+  ];
+  foreach (i, t; remDevs) {
+    const int col = cast(int)(i % 2);
+    const int row = cast(int)(i / 2);
+    const int x0 = pad + col * (cellW + pad);
+    const int y0 = pad + row * (cellH + pad);
+    auto slot = makeRichSlot(t.name, t.uri);
+    BuiltinDeviceUiState ui;
+    remSheet.resetClipping();
+    drawBuiltinDevicePanel(remSheet, Rect(x0, y0, x0 + cellW, y0 + cellH),
+        &model, &slot, ui, FontRef.init);
+  }
+  const string remPath = buildPath(outDir, "swing_remaining_sheet.png");
+  saveColorDrawBufPng(remSheet, sheetW, sheetH, remPath);
+  writefln("Saved %s (%dx%d)", remPath, sheetW, sheetH);
   return 0;
 }

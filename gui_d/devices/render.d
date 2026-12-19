@@ -673,11 +673,16 @@ void drawBuiltinDevicePanel(DrawBuf buf, Rect bodyRc,
     }
   case BuiltinDeviceKind.PHASER: {
       Rect c = dl.canvasRc;
-      drawThemeCard(buf, c, pal.bgLcd, pal.borderSubtle, pal, 2.0f, true);
+      drawThemeCard(buf, c, 0x000D1117, pal.borderSubtle, pal, 2.0f, true);
+      drawPanelGrid(buf, c, pal);
       const int pad = dp(8);
+      const int topPad = dp(16);
       const int sw = c.width - pad * 2;
-      const int sh = c.height - pad * 2;
-      const float midY = c.top + pad + sh * 0.5f;
+      const int sh = c.height - topPad - pad;
+      const float midY = c.top + topPad + sh * 0.5f;
+      const int iMidY = cast(int)midY;
+      buf.fillRect(Rect(c.left + pad, iMidY, c.right - pad, iMidY + dp(1)), 0x00222E3E);
+      const int stages = 2 + cast(int)(readPlugParam(plug, 3, 0.35f) * 10.0f);
       if (plug.scopeL.length > 1 && plug.scopeR.length > 1) {
         const size_t n = plug.scopeL.length < plug.scopeR.length ?
           plug.scopeL.length : plug.scopeR.length;
@@ -685,34 +690,56 @@ void drawBuiltinDevicePanel(DrawBuf buf, Rect bodyRc,
           const float x0 = c.left + pad + cast(float)(i - 1) / (n - 1) * sw;
           const float x1 = c.left + pad + cast(float)i / (n - 1) * sw;
           drawThickLine(buf, x0, midY - plug.scopeL[i - 1] * sh * 0.44f, x1,
-              midY - plug.scopeL[i] * sh * 0.44f, dpf(1.5f), pal.accentCyan);
+              midY - plug.scopeL[i] * sh * 0.44f, dpf(1.8f), pal.accentCyan);
           drawThickLine(buf, x0, midY - plug.scopeR[i - 1] * sh * 0.44f, x1,
-              midY - plug.scopeR[i] * sh * 0.44f, dpf(1.2f), pal.accentOrange);
+              midY - plug.scopeR[i] * sh * 0.44f, dpf(1.4f), pal.accentOrange);
         }
       } else {
-        const float rate = 1.0f + readPlugParam(plug, 0, 0.3f) * 6.0f;
+        const float rate = 1.0f + readPlugParam(plug, 0, 0.3f) * 5.0f;
         const float depth = readPlugParam(plug, 1, 0.7f);
-        float px = c.left + pad;
-        float py = midY;
-        foreach (i; 1 .. 41) {
-          const float t = cast(float)i / 40.0f;
+        const float stereo = readPlugParam(plug, 5, 0.35f) * 3.14159f;
+        float pxL = c.left + pad, pyL = midY;
+        float pxR = c.left + pad, pyR = midY - sinf(stereo) * depth * sh * 0.40f;
+        foreach (i; 1 .. 65) {
+          const float t = cast(float)i / 64.0f;
           const float x = c.left + pad + t * sw;
-          const float y = midY - sinf(t * 6.28318f * rate) * depth * sh * 0.42f;
-          drawThickLine(buf, px, py, x, y, dpf(1.8f), pal.accentCyan);
-          px = x;
-          py = y;
+          const float yL = midY - sinf(t * 6.28318f * rate) * depth * sh * 0.42f;
+          const float yR = midY - sinf(t * 6.28318f * rate + stereo) * depth * sh * 0.40f;
+          const int ix0 = cast(int)pxL;
+          const int ix1 = cast(int)x + 1;
+          const int iy = cast(int)((pyL + yL) * 0.5f);
+          if (ix1 > ix0 && iy != iMidY) {
+            buf.fillRect(Rect(ix0, iy < iMidY ? iy : iMidY, ix1, iy < iMidY ? iMidY
+                : iy), (pal.accentCyan & 0x00FFFFFF) | 0xDA000000);
+          }
+          drawThickLine(buf, pxR, pyR, x, yR, dpf(3.4f),
+              (pal.accentOrange & 0x00FFFFFF) | 0xBC000000);
+          drawThickLine(buf, pxR, pyR, x, yR, dpf(1.5f), pal.accentOrange);
+          drawThickLine(buf, pxL, pyL, x, yL, dpf(4.0f), (pal.accentCyan & 0x00FFFFFF) | 0xB4000000);
+          drawThickLine(buf, pxL, pyL, x, yL, dpf(2.0f), pal.accentCyan);
+          pxL = x;
+          pyL = yL;
+          pxR = x;
+          pyR = yR;
         }
       }
+      drawVCenteredText(buf, valFnt, c.left + dp(8), Rect(c.left + dp(4),
+          c.top + dp(2), c.right - dp(60), c.top + dp(15)),
+          toUTF32(format("PHASER · %d-STAGE STEREO LFO",
+            stages)), pal.accentCyan);
       break;
     }
   case BuiltinDeviceKind.BITCRUSHER: {
       Rect c = dl.canvasRc;
-      drawThemeCard(buf, c, pal.bgLcd, pal.borderSubtle, pal, 2.0f, true);
+      drawThemeCard(buf, c, 0x000D1117, pal.borderSubtle, pal, 2.0f, true);
       drawPanelGrid(buf, c, pal);
       const int steps = cast(int)(2 + readPlugParam(plug, 0, 0.5f) * 14.0f);
       const int pad = dp(8);
+      const int topPad = dp(16);
       const int sw = c.width - pad * 2;
-      const int sh = c.height - pad * 2;
+      const int sh = c.height - topPad - pad;
+      const uint fillCol = (pal.accentOrange & 0x00FFFFFF) | 0xD8000000;
+      const uint glowCol = (pal.accentOrange & 0x00FFFFFF) | 0xB4000000;
       float px = c.left + pad;
       float py = c.bottom - pad;
       foreach (i; 1 .. 49) {
@@ -720,60 +747,220 @@ void drawBuiltinDevicePanel(DrawBuf buf, Rect bodyRc,
         const float q = cast(float)(cast(int)(t * steps)) / cast(float)steps;
         const float x = c.left + pad + t * sw;
         const float y = c.bottom - pad - q * sh;
+        if (cast(int)x + 1 > cast(int)px && c.bottom - pad > cast(int)y) {
+          buf.fillRect(Rect(cast(int)px, cast(int)y, cast(int)x + 1, c.bottom - pad),
+              fillCol);
+        }
+        drawThickLine(buf, px, py, x, y, dpf(4.0f), glowCol);
         drawThickLine(buf, px, py, x, y, dpf(2.0f), pal.accentOrange);
         px = x;
         py = y;
       }
+      drawVCenteredText(buf, valFnt, c.left + dp(8), Rect(c.left + dp(4),
+          c.top + dp(2), c.right - dp(4), c.top + dp(15)),
+          toUTF32(format("BITCRUSHER · %d-LEVEL QUANTIZER",
+            steps)), pal.accentOrange);
       break;
     }
-  case BuiltinDeviceKind.CHORUS:
-  case BuiltinDeviceKind.VOCODEY:
-  case BuiltinDeviceKind.STEREO_WIDTH:
-  case BuiltinDeviceKind.EPIANO: {
+  case BuiltinDeviceKind.CHORUS: {
       Rect c = dl.canvasRc;
-      drawThemeCard(buf, c, pal.bgLcd, pal.borderSubtle, pal, 2.0f, true);
+      drawThemeCard(buf, c, 0x000D1117, pal.borderSubtle, pal, 2.0f, true);
       drawPanelGrid(buf, c, pal);
-      const float p0 = readPlugParam(plug, 0, 0.4f);
-      const float p1 = readPlugParam(plug, 1, 0.5f);
+      const float rate = 1.0f + readPlugParam(plug, 0, 0.4f) * 4.5f;
+      const float depth = 0.25f + readPlugParam(plug, 1, 0.5f) * 0.65f;
       const int pad = dp(8);
-      const float midY = c.middley;
+      const int topPad = dp(16);
       const int sw = c.width - pad * 2;
-      const int sh = c.height - pad * 2;
-      float px = c.left + pad;
-      float py = midY;
-      foreach (i; 1 .. 41) {
-        const float t = cast(float)i / 40.0f;
+      const int sh = c.height - topPad - pad;
+      const float midY = c.top + topPad + sh * 0.5f;
+      const int iMidY = cast(int)midY;
+      buf.fillRect(Rect(c.left + pad, iMidY, c.right - pad, iMidY + dp(1)), 0x00222E3E);
+      float pxL = c.left + pad, pyL = midY;
+      float pxR = c.left + pad, pyR = midY - sinf(1.57f) * depth * sh * 0.40f;
+      foreach (i; 1 .. 65) {
+        const float t = cast(float)i / 64.0f;
         const float x = c.left + pad + t * sw;
-        const float y = midY - sinf(t * 6.28318f * (1.5f + p0 * 4.0f)) * (0.25f + p1 * 0.2f) * sh;
-        drawThickLine(buf, px, py, x, y, dpf(1.8f), pal.accentCyan);
+        const float yL = midY - sinf(t * 6.28318f * rate) * depth * sh * 0.40f;
+        const float yR = midY - sinf(t * 6.28318f * rate + 1.57f) * depth * sh * 0.40f;
+        const int ix0 = cast(int)pxL;
+        const int ix1 = cast(int)x + 1;
+        const int iy = cast(int)((pyL + yL) * 0.5f);
+        if (ix1 > ix0 && iy != iMidY) {
+          buf.fillRect(Rect(ix0, iy < iMidY ? iy : iMidY, ix1, iy < iMidY ? iMidY
+              : iy), (pal.accentCyan & 0x00FFFFFF) | 0xDA000000);
+        }
+        drawThickLine(buf, pxR, pyR, x, yR, dpf(3.4f), (pal.accentPurple & 0x00FFFFFF) | 0xB8000000);
+        drawThickLine(buf, pxR, pyR, x, yR, dpf(1.6f), pal.accentPurple);
+        drawThickLine(buf, pxL, pyL, x, yL, dpf(4.0f), (pal.accentCyan & 0x00FFFFFF) | 0xB4000000);
+        drawThickLine(buf, pxL, pyL, x, yL, dpf(2.0f), pal.accentCyan);
+        pxL = x;
+        pyL = yL;
+        pxR = x;
+        pyR = yR;
+      }
+      drawVCenteredText(buf, valFnt, c.left + dp(8), Rect(c.left + dp(4),
+          c.top + dp(2), c.right - dp(4), c.top + dp(15)),
+          "STEREO CHORUS · QUAD L / R MOD"d, pal.accentCyan);
+      break;
+    }
+  case BuiltinDeviceKind.VOCODEY: {
+      // 16-Band Vocoder Formant Spectrum Display (matching Swing VocodeyDevicePanel.java)
+      Rect c = dl.canvasRc;
+      drawThemeCard(buf, c, 0x000D1117, pal.borderSubtle, pal, 2.0f, true);
+      drawPanelGrid(buf, c, pal);
+      const float bw = readPlugParam(plug, 2, 0.5f);
+      const float wet = readPlugParam(plug, 6, 0.7f);
+      const int pad = dp(8);
+      const int topPad = dp(18);
+      const int sw = c.width - pad * 2;
+      const int sh = c.height - topPad - pad;
+      if (sw > dp(24) && sh > dp(12)) {
+        enum int BANDS = 16;
+        const int slotW = sw / BANDS;
+        const int barW = slotW > dp(4) ? slotW - dp(3) : dp(2);
+        foreach (bi; 0 .. BANDS) {
+          const float frac = cast(float)bi / cast(float)(BANDS - 1);
+          const float formant = 0.25f + 0.65f * (
+              0.5f + 0.5f * sinf(frac * 9.5f + bw * 4.0f)) * (0.55f + 0.45f * wet);
+          const int bh = cast(int)(clamp01(formant) * sh);
+          const int bx = c.left + pad + bi * slotW + dp(1);
+          const uint bCol = lerpColorRgb(pal.accentCyan, pal.accentOrange, frac);
+          buf.fillRect(Rect(bx, c.top + topPad, bx + barW, c.bottom - pad), 0x00151C26);
+          if (bh > 0) {
+            buf.fillRect(Rect(bx, c.bottom - pad - bh, bx + barW, c.bottom - pad),
+                (bCol & 0x00FFFFFF) | 0x44000000);
+            buf.fillRect(Rect(bx, c.bottom - pad - bh, bx + barW, c.bottom - pad - bh + dp(
+                2)), bCol);
+          }
+        }
+      }
+      drawVCenteredText(buf, valFnt, c.left + dp(8), Rect(c.left + dp(4),
+          c.top + dp(2), c.right - dp(4), c.top + dp(15)),
+          "VOCODEY · 16-BAND FORMANT FILTERBANK"d, pal.accentCyan);
+      break;
+    }
+  case BuiltinDeviceKind.STEREO_WIDTH: {
+      // Stereo Goniometer / Vectorscope
+      Rect c = dl.canvasRc;
+      drawThemeCard(buf, c, 0x000D1117, pal.borderSubtle, pal, 2.0f, true);
+      drawPanelGrid(buf, c, pal);
+      const float width = readPlugParam(plug, 0, 0.5f);
+      const float cx = c.middlex;
+      const float cy = c.middley + dp(4);
+      const float rad = ((c.width < c.height ? c.width : c.height) - dp(24)) * 0.45f;
+      if (rad > dp(8)) {
+        drawOpenArc(buf, cx, cy, rad, 0.0f, 360.0f, dpf(1.0f), 0x00263242);
+        drawThickLine(buf, cx - rad * 0.7f, cy - rad * 0.7f, cx + rad * 0.7f,
+            cy + rad * 0.7f, dpf(1.0f), 0x00263242);
+        drawThickLine(buf, cx - rad * 0.7f, cy + rad * 0.7f, cx + rad * 0.7f,
+            cy - rad * 0.7f, dpf(1.0f), 0x00263242);
+        const float rx = rad * (0.12f + width * 0.85f);
+        const float ry = rad * 0.78f;
+        float px = cx + rx;
+        float py = cy;
+        foreach (i; 1 .. 49) {
+          const float ang = cast(float)i / 48.0f * 6.28318f;
+          const float x = cx + cosf(ang) * rx;
+          const float y = cy + sinf(ang * 2.0f) * ry * 0.55f;
+          drawThickLine(buf, px, py, x, y, dpf(3.4f), (pal.accentCyan & 0x00FFFFFF) | 0xB8000000);
+          drawThickLine(buf, px, py, x, y, dpf(1.6f), pal.accentCyan);
+          px = x;
+          py = y;
+        }
+      }
+      drawVCenteredText(buf, valFnt, c.left + dp(8), Rect(c.left + dp(4),
+          c.top + dp(2), c.right - dp(4), c.top + dp(15)),
+          toUTF32(format("STEREO WIDTH · %.0f%%",
+            width * 200.0f)), pal.accentCyan);
+      break;
+    }
+  case BuiltinDeviceKind.EPIANO: {
+      // Warm Rhodes Tine Harmonic Bell Waveform
+      Rect c = dl.canvasRc;
+      drawThemeCard(buf, c, 0x000D1117, pal.borderSubtle, pal, 2.0f, true);
+      drawPanelGrid(buf, c, pal);
+      const float tine = readPlugParam(plug, 0, 0.4f);
+      const float bark = readPlugParam(plug, 1, 0.5f);
+      const int pad = dp(8);
+      const int topPad = dp(16);
+      const int sw = c.width - pad * 2;
+      const int sh = c.height - topPad - pad;
+      const float midY = c.top + topPad + sh * 0.5f;
+      const int iMidY = cast(int)midY;
+      buf.fillRect(Rect(c.left + pad, iMidY, c.right - pad, iMidY + dp(1)), 0x00242A36);
+      float px = c.left + pad, py = midY;
+      foreach (i; 1 .. 65) {
+        const float t = cast(float)i / 64.0f;
+        const float env = expf(-t * 2.4f);
+        const float s = (sinf(t * 18.85f) + tine * 0.45f * sinf(
+            t * 75.4f) + bark * 0.25f * sinf(t * 37.7f)) * env * 0.65f;
+        const float x = c.left + pad + t * sw;
+        const float y = midY - s * sh * 0.44f;
+        const int ix0 = cast(int)px;
+        const int ix1 = cast(int)x + 1;
+        const int iy = cast(int)((py + y) * 0.5f);
+        if (ix1 > ix0 && iy != iMidY) {
+          buf.fillRect(Rect(ix0, iy < iMidY ? iy : iMidY, ix1, iy < iMidY ? iMidY
+              : iy), (pal.accentAmber & 0x00FFFFFF) | 0xDA000000);
+        }
+        drawThickLine(buf, px, py, x, y, dpf(3.8f), (pal.accentAmber & 0x00FFFFFF) | 0xB4000000);
+        drawThickLine(buf, px, py, x, y, dpf(1.8f), pal.accentAmber);
         px = x;
         py = y;
       }
+      drawVCenteredText(buf, valFnt, c.left + dp(8), Rect(c.left + dp(4),
+          c.top + dp(2), c.right - dp(4), c.top + dp(15)),
+          "ELECTRIC PIANO · TINE & BARK"d, pal.accentAmber);
       break;
     }
   case BuiltinDeviceKind.ENVELOPE_SHAPER: {
       Rect c = dl.canvasRc;
-      drawThemeCard(buf, c, pal.bgLcd, pal.borderSubtle, pal, 2.0f, true);
+      drawThemeCard(buf, c, 0x000D1117, pal.borderSubtle, pal, 2.0f, true);
       drawPanelGrid(buf, c, pal);
       const int pad = dp(8);
+      const int topPad = dp(18);
       const int sw = c.width - pad * 2;
-      const int sh = c.height - pad * 2;
+      const int sh = c.height - topPad - pad;
       int nPts = 2 + cast(int)(readPlugParam(plug, 21, 0.14f) * 14.0f + 0.5f);
       if (nPts < 2)
         nPts = 2;
       if (nPts > 16)
         nPts = 16;
+      const uint fillCol = (pal.accentAmber & 0x00FFFFFF) | 0xD6000000;
+      const uint glowCol = (pal.accentAmber & 0x00FFFFFF) | 0xB4000000;
+      const int colStep = dp(3) > 1 ? dp(3) : 1;
       float px = c.left + pad;
       float py = c.bottom - pad - readPlugParam(plug, 5, 0.5f) * sh;
       foreach (pi; 0 .. nPts) {
         const float x = c.left + pad + (cast(float)pi / cast(float)(nPts - 1)) * sw;
         const float y = c.bottom - pad - readPlugParam(plug, cast(uint)(5 + pi), 0.5f) * sh;
-        if (pi > 0)
-          drawThickLine(buf, px, py, x, y, dpf(2.0f), pal.accentAmber);
-        drawFilledCircle(buf, x, y, dpf(4.0f), pal.accentOrange, pal.bgLcd);
+        if (pi > 0) {
+          const int ix0 = cast(int)px;
+          const int ix1 = cast(int)x;
+          const int segW = ix1 - ix0;
+          if (segW > 0) {
+            for (int sx = ix0; sx < ix1; sx += colStep) {
+              const int nx = (sx + colStep < ix1) ? (sx + colStep) : ix1;
+              const float frac = cast(float)(sx - ix0 + (nx - sx) * 0.5f) / cast(
+                  float)segW;
+              const int fy = cast(int)(py + (y - py) * frac);
+              if (fy < c.bottom - pad) {
+                buf.fillRect(Rect(sx, fy, nx, c.bottom - pad), fillCol);
+              }
+            }
+          }
+          drawThickLine(buf, px, py, x, y, dpf(4.2f), glowCol);
+          drawThickLine(buf, px, py, x, y, dpf(2.1f), pal.accentAmber);
+        }
+        drawFilledCircle(buf, x, y, dpf(6.0f), glowCol);
+        drawFilledCircle(buf, x, y, dpf(4.0f), pal.accentOrange, 0x000D1117);
         px = x;
         py = y;
       }
+      drawVCenteredText(buf, valFnt, c.left + dp(8), Rect(c.left + dp(4),
+          c.top + dp(2), c.right - dp(54), c.top + dp(15)),
+          toUTF32(format("ENVELOPE SHAPER · %d-POINT CURVE",
+            nPts)), pal.accentAmber);
       break;
     }
   case BuiltinDeviceKind.ACID_BASS: {
@@ -871,7 +1058,7 @@ void drawBuiltinDevicePanel(DrawBuf buf, Rect bodyRc,
       break;
     }
   case BuiltinDeviceKind.THREE_OSC: {
-      drawThemeCard(buf, dl.canvasRc, pal.bgLcd, pal.borderSubtle, pal, 2.0f, true);
+      drawThemeCard(buf, dl.canvasRc, 0x000D1117, pal.borderSubtle, pal, 2.0f, true);
       const int pad = dp(5);
       const int w = dl.canvasRc.width - pad * 2;
       const int h = dl.canvasRc.height - pad * 2;
@@ -881,51 +1068,111 @@ void drawBuiltinDevicePanel(DrawBuf buf, Rect bodyRc,
       const float r = readPlugParam(plug, 18, 0.3f) * 0.3f;
       const float x0 = dl.canvasRc.left + pad;
       const float yBase = dl.canvasRc.bottom - pad;
+      const float yTop = dl.canvasRc.top + pad;
       const float x1 = x0 + a * w;
       const float x2 = x1 + d * w;
+      const float yS = yBase - s * h;
       const float x3 = dl.canvasRc.right - pad - r * w;
       const float x4 = dl.canvasRc.right - pad;
-      drawThickLine(buf, x0, yBase, x1, dl.canvasRc.top + pad, dpf(1.6f), pal
-          .accentGreen);
-      drawThickLine(buf, x1, dl.canvasRc.top + pad, x2, yBase - s * h, dpf(1.6f), pal
-          .accentGreen);
-      drawThickLine(buf, x2, yBase - s * h, x3, yBase - s * h, dpf(1.6f), pal
-          .accentGreen);
-      drawThickLine(buf, x3, yBase - s * h, x4, yBase, dpf(1.6f), pal.accentGreen);
+      const uint envFill = (pal.accentGreen & 0x00FFFFFF) | 0xDA000000;
+      const uint envGlow = (pal.accentGreen & 0x00FFFFFF) | 0xB4000000;
+      const int step = dp(2) > 1 ? dp(2) : 1;
+      for (int sx = cast(int)x0; sx < cast(int)x4; sx += step) {
+        const float fx = cast(float)sx + step * 0.5f;
+        float fy = yBase;
+        if (fx <= x1 && x1 > x0)
+          fy = yBase + (yTop - yBase) * ((fx - x0) / (x1 - x0));
+        else if (fx <= x2 && x2 > x1)
+          fy = yTop + (yS - yTop) * ((fx - x1) / (x2 - x1));
+        else if (fx <= x3)
+          fy = yS;
+        else if (x4 > x3)
+          fy = yS + (yBase - yS) * ((fx - x3) / (x4 - x3));
+        const int iy = cast(int)fy;
+        if (iy < cast(int)yBase) {
+          buf.fillRect(Rect(sx, iy, sx + step < cast(int)x4 ? sx + step : cast(
+              int)x4, cast(int)yBase), envFill);
+        }
+      }
+      drawThickLine(buf, x0, yBase, x1, yTop, dpf(3.4f), envGlow);
+      drawThickLine(buf, x1, yTop, x2, yS, dpf(3.4f), envGlow);
+      drawThickLine(buf, x2, yS, x3, yS, dpf(3.4f), envGlow);
+      drawThickLine(buf, x3, yS, x4, yBase, dpf(3.4f), envGlow);
+      drawThickLine(buf, x0, yBase, x1, yTop, dpf(1.7f), pal.accentGreen);
+      drawThickLine(buf, x1, yTop, x2, yS, dpf(1.7f), pal.accentGreen);
+      drawThickLine(buf, x2, yS, x3, yS, dpf(1.7f), pal.accentGreen);
+      drawThickLine(buf, x3, yS, x4, yBase, dpf(1.7f), pal.accentGreen);
       break;
     }
   case BuiltinDeviceKind.SAMPLER: {
       Rect c = dl.canvasRc;
-      drawThemeCard(buf, c, pal.bgLcd, pal.borderSubtle, pal, 2.0f, true);
+      drawThemeCard(buf, c, 0x000D1117, pal.borderSubtle, pal, 2.0f, true);
+      drawPanelGrid(buf, c, pal);
       const int pad = dp(6);
+      const int topOff = dp(20);
       const int sw = c.width - pad * 2;
-      const int sh = c.height - pad * 2;
-      if (plug.sampleWaveform.length > 0 && sw > dp(16)) {
-        const int midY = c.middley;
-        const int halfH = sh / 2;
-        foreach (i, amp; plug.sampleWaveform) {
-          const int px = c.left + pad + cast(int)(cast(double)i / plug
-              .sampleWaveform.length * sw);
-          float a = amp < 0.0f ? -amp : amp;
-          if (a > 1.0f)
-            a = 1.0f;
-          int bh = cast(int)(a * halfH);
-          if (bh < 1)
-            bh = 1;
-          buf.fillRect(Rect(px, midY - bh, px + dp(2), midY + bh), pal.accentCyan);
+      const int sh = c.height - topOff - pad;
+      const int midY = c.top + topOff + sh / 2;
+      const int halfH = sh / 2;
+      buf.fillRect(Rect(c.left + pad, midY, c.right - pad, midY + dp(1)), 0x00222E3E);
+      if (sw > dp(16) && halfH > dp(4)) {
+        if (plug.sampleWaveform.length > 0) {
+          foreach (i, amp; plug.sampleWaveform) {
+            const int px = c.left + pad + cast(int)(cast(double)i / plug
+                .sampleWaveform.length * sw);
+            float a = amp < 0.0f ? -amp : amp;
+            if (a > 1.0f)
+              a = 1.0f;
+            int bh = cast(int)(a * halfH);
+            if (bh < 1)
+              bh = 1;
+            buf.fillRect(Rect(px, midY - bh, px + dp(2), midY + bh), pal
+                .accentCyan);
+          }
+        } else {
+          // Subtle ghost waveform silhouette when no sample loaded
+          enum int GHOST_BINS = 80;
+          foreach (i; 0 .. GHOST_BINS) {
+            const float t = cast(float)i / cast(float)(GHOST_BINS - 1);
+            const float a = expf(-t * 2.6f) * (0.3f + 0.55f * (0.5f + 0.5f * sinf(
+                t * 26.0f)));
+            const int px = c.left + pad + cast(int)(t * sw);
+            const int bh = cast(int)(a * halfH * 0.78f);
+            if (bh > 0) {
+              buf.fillRect(Rect(px, midY - bh, px + dp(2), midY + bh), 0x001E2E3F);
+            }
+          }
+          drawCenteredText(buf, uiFnt, Rect(c.left + pad, c.top + topOff,
+              c.right - pad, c.bottom - pad), "Drop .WAV or click LOAD WAV"d, pal
+              .fgMuted);
         }
       }
-      const int sx = c.left + pad + cast(int)(readPlugParam(plug, 0, 0.0f) * sw);
-      const int ex = c.left + pad + cast(int)(readPlugParam(plug, 1, 1.0f) * sw);
-      buf.fillRect(Rect(sx, c.top + dp(3), sx + dp(2), c.bottom - dp(3)), pal
+      const float sN = readPlugParam(plug, 0, 0.0f);
+      float eN = readPlugParam(plug, 1, 1.0f);
+      if (eN < sN + 0.02f)
+        eN = (sN + 0.02f <= 1.0f) ? (sN + 0.02f) : 1.0f;
+      const int sx = c.left + pad + cast(int)(sN * sw);
+      const int ex = c.left + pad + cast(int)(eN * sw);
+      if (ex > sx) {
+        buf.fillRect(Rect(sx, c.top + topOff, ex, c.bottom - pad), 0xE638BDF8);
+      }
+      buf.fillRect(Rect(sx, c.top + topOff, sx + dp(2), c.bottom - dp(3)), pal
           .accentGreen);
-      buf.fillRect(Rect(ex - dp(2), c.top + dp(3), ex, c.bottom - dp(3)), pal
+      buf.fillRect(Rect(sx, c.top + topOff, sx + dp(12), c.top + topOff + dp(11)),
+          pal.accentGreen);
+      drawCenteredText(buf, valFnt, Rect(sx, c.top + topOff, sx + dp(12),
+          c.top + topOff + dp(11)), "S"d, 0x000D1117);
+      buf.fillRect(Rect(ex - dp(2), c.top + topOff, ex, c.bottom - dp(3)), pal
           .accentRed);
+      buf.fillRect(Rect(ex - dp(12), c.top + topOff, ex, c.top + topOff + dp(11)),
+          pal.accentRed);
+      drawCenteredText(buf, valFnt, Rect(ex - dp(12), c.top + topOff, ex,
+          c.top + topOff + dp(11)), "E"d, 0x00FFFFFF);
       const string sLbl = plug.sampleName.length > 0 ? format("%s (%.2fs)",
-          plug.sampleName, plug.sampleDurationSec) : "Sampler (No Sample Loaded)";
+          plug.sampleName, plug.sampleDurationSec) : "Sampler · Ready";
       drawVCenteredText(buf, uiFnt, c.left + dp(8), Rect(c.left, c.top + dp(2),
           c.right - dp(84), c.top + dp(20)), toUTF32(truncateLabel(sLbl, 28)), pal
-          .fgText);
+          .accentCyan);
       break;
     }
   case BuiltinDeviceKind.KIZAMI: {
@@ -1009,6 +1256,12 @@ void drawBuiltinDevicePanel(DrawBuf buf, Rect bodyRc,
         if (fh > 0) {
           buf.fillRect(Rect(rc.left + dp(2), rc.top + dp(2), rc.right - dp(2), rc
               .top + dp(2) + fh), barCol);
+          // Hammond drawbar handle tip
+          const int tipY = rc.top + dp(2) + fh;
+          buf.fillRect(Rect(rc.left + dp(1), tipY - dp(4), rc.right - dp(1), tipY + dp(
+              1)), adjustColorBrightness(barCol, 30));
+          buf.fillRect(Rect(rc.left + dp(1), tipY, rc.right - dp(1), tipY + dp(2)),
+              0x000D1117);
         }
         drawCenteredText(buf, valFnt, Rect(rc.left, rc.bottom + dp(2), rc.right,
             rc.bottom + dp(16)), toUTF32(DB_NAMES[d]), pal.fgMuted);

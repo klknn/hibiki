@@ -71,6 +71,7 @@ struct TrackCmd {
     ACTION_BOUNCE_TRACK_IN_PLACE = 31,
     ACTION_AUTO_WARP_CLIP = 32,
     ACTION_SET_CLIP_DSP = 33,
+    ACTION_AUDIO_TO_MIDI = 34,
   }
 
   @ProtoField(1) Action action = Action.ACTION_UNSPECIFIED;

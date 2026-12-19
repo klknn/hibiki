@@ -82,6 +82,8 @@ message TrackCmd {
         32;  // Detect audio clip BPM & populate auto-warp markers
     ACTION_SET_CLIP_DSP =
         33;  // Set non-destructive clip gain_db and reversed flag
+    ACTION_AUDIO_TO_MIDI =
+        34;  // Extract Drums (flag=false) or Melody (flag=true) to MIDI track
   }
   Action action = 1;
   hibiki.pb.core.EntityRef target = 2;

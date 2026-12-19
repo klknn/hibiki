@@ -987,6 +987,19 @@ Request makeSetClipDspRequest(int trackIdx, int clipIdx, float gainDb, bool reve
   return req;
 }
 
+Request makeAudioToMidiRequest(int trackIdx, int clipIdx, bool melodyMode = false) @safe {
+  Request req;
+  TrackCmd cmd;
+  cmd.action = TrackCmd.Action.ACTION_AUDIO_TO_MIDI;
+  EntityRef target;
+  target.track_index = trackIdx;
+  target.timeline_clip.set(cast(uint)clipIdx);
+  cmd.target = target;
+  cmd.flag = melodyMode;
+  req.track.set(cmd);
+  return req;
+}
+
 Request makeCopyTimelineClipRequest(int srcTrackIdx, int clipIdx,
     float newStartSec, int targetTrackIdx, bool isAlias = false) @safe {
   Request req;

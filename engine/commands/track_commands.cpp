@@ -1485,6 +1485,94 @@ void handleTrackCmd(const pb::commands::TrackCmd& cmd, ProjectState& state,
       sendAck("SET_CLIP_DSP", true);
       break;
     }
+    case pb::commands::TrackCmd::ACTION_AUDIO_TO_MIDI: {
+      std::lock_guard<std::mutex> lock(state.tracks_mutex);
+      auto it = state.tracks.find(tidx);
+      if (it == state.tracks.end() || !it->second) {
+        sendAck("AUDIO_TO_MIDI", false);
+        break;
+      }
+      auto* src_track = it->second.get();
+      int cidx = static_cast<int>(cmd.target().timeline_clip());
+      if (cidx < 0 ||
+          cidx >= static_cast<int>(src_track->timeline_clips.size()) ||
+          !src_track->timeline_clips[cidx] ||
+          !src_track->timeline_clips[cidx]->clip ||
+          src_track->timeline_clips[cidx]->clip->audio_data.empty()) {
+        sendAck("AUDIO_TO_MIDI", false);
+        break;
+      }
+      auto& tc = src_track->timeline_clips[cidx];
+      const int num_ch = std::max(1, tc->clip->num_channels);
+      const size_t frames =
+          tc->clip->audio_data.size() / static_cast<size_t>(num_ch);
+      const double sr_val = state.sample_rate.load();
+      const double sr = sr_val > 100.0 ? sr_val : 44100.0;
+      const double bpm_val = state.bpm.load();
+      const double cur_bpm = bpm_val > 1.0 ? bpm_val : 120.0;
+      const double bps = cur_bpm / 60.0;
+
+      std::vector<ExtractedMidiNotePod> extracted(512);
+      const bool melody_mode = cmd.flag();
+      const size_t n_notes =
+          melody_mode
+              ? d_extract_melody_to_midi(tc->clip->audio_data.data(), frames,
+                                         num_ch, sr, 0.05, extracted.data(),
+                                         extracted.size())
+              : d_extract_drums_to_midi(tc->clip->audio_data.data(), frames,
+                                        num_ch, sr, 0.5, extracted.data(),
+                                        extracted.size());
+
+      int new_tidx = 0;
+      for (const auto& [idx, t] : state.tracks) {
+        new_tidx = std::max(new_tidx, idx + 1);
+      }
+      auto* new_track = GetOrCreateTrack(state, new_tidx);
+      new_track->name =
+          src_track->name + (melody_mode ? " (Melody MIDI)" : " (Drums MIDI)");
+
+      auto new_tc = std::make_unique<TimelineClip>();
+      new_tc->clip_id = state.allocEntityId();
+      new_tc->clip = std::make_unique<Clip>();
+      new_tc->clip->type = Clip::Type::MIDI;
+      new_tc->clip->name = (tc->clip->name.empty() ? "Audio" : tc->clip->name) +
+                           (melody_mode ? " Melody" : " Drums");
+      new_tc->start_time_sec = tc->start_time_sec;
+      const double dur_sec =
+          tc->duration_sec > 0.0 ? tc->duration_sec : (frames / sr);
+      new_tc->duration_beats = std::max(1.0, dur_sec * bps);
+      new_tc->clip->duration_beats = new_tc->duration_beats;
+
+      for (size_t i = 0; i < n_notes; ++i) {
+        const double on_beat = extracted[i].start_sec * bps;
+        const double off_beat =
+            (extracted[i].start_sec + extracted[i].duration_sec) * bps;
+        const uint8_t note =
+            static_cast<uint8_t>(std::clamp(extracted[i].pitch, 0, 127));
+        const uint8_t vel =
+            static_cast<uint8_t>(std::clamp(extracted[i].velocity, 1, 127));
+        new_tc->clip->midi_events.push_back({on_beat, 0x90, 0, note, vel});
+        new_tc->clip->midi_events.push_back({off_beat, 0x80, 0, note, 0});
+      }
+      new_track->timeline_clips.push_back(std::move(new_tc));
+
+      pb::history::UndoTransaction tx;
+      tx.set_label(melody_mode ? "Audio to Melody MIDI"
+                               : "Audio to Drums MIDI");
+      tx.set_timestamp_ms(currentTimestampMs());
+      auto* trk_op = tx.add_ops()->mutable_track_entity();
+      trk_op->set_track_index(static_cast<uint32_t>(new_tidx));
+      trk_op->set_track_id(new_track->track_id);
+      trk_op->set_existed_before(false);
+      trk_op->set_exists_after(true);
+      trk_op->set_lane_index(-1);
+      *trk_op->mutable_new_track() = BuildTrackProto(new_tidx, *new_track);
+      history.pushTransaction(std::move(tx));
+
+      commitTrackDiff(state, new_tidx);
+      sendAck("AUDIO_TO_MIDI", true);
+      break;
+    }
     case pb::commands::TrackCmd::ACTION_FREEZE_TRACK: {
       std::lock_guard<std::mutex> lock(state.tracks_mutex);
       FreezeOptions fopts;

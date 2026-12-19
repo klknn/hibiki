@@ -21,6 +21,13 @@ struct AnalysisWarpMarkerPod {
   double beat_pos;
 };
 
+struct ExtractedMidiNotePod {
+  double start_sec;
+  double duration_sec;
+  int pitch;
+  int velocity;
+};
+
 extern "C" {
 size_t d_detect_audio_onsets(const float* src_interleaved, size_t src_frames,
                              int num_channels, double sample_rate,
@@ -40,6 +47,17 @@ size_t d_build_auto_warp_markers(const float* src_interleaved,
                                  bool snap_to_onsets,
                                  AnalysisWarpMarkerPod* out_markers,
                                  size_t max_out);
+
+size_t d_extract_drums_to_midi(const float* src_interleaved, size_t src_frames,
+                               int num_channels, double sample_rate,
+                               double sensitivity,
+                               ExtractedMidiNotePod* out_notes, size_t max_out);
+
+size_t d_extract_melody_to_midi(const float* src_interleaved, size_t src_frames,
+                                int num_channels, double sample_rate,
+                                double min_note_sec,
+                                ExtractedMidiNotePod* out_notes,
+                                size_t max_out);
 }
 
 }  // namespace hibiki

@@ -3014,4 +3014,63 @@ TEST_F(CommandsTest, AutoWarpClipDetectsTempoAndPopulatesMarkers) {
   EXPECT_TRUE(track->timeline_clips[0]->warp_markers.empty());
 }
 
+TEST_F(CommandsTest, AudioToMidiConvertsMelodyClipToUndoableMidiTrack) {
+  state.sample_rate = 44100.0;
+  state.bpm = 120.0;
+
+  auto* track = hibiki::GetOrCreateTrack(state, 1);
+  track->name = "Vocal";
+  track->track_id = state.allocEntityId();
+  auto tc = std::make_unique<hibiki::TimelineClip>();
+  tc->clip_id = state.allocEntityId();
+  tc->clip = std::make_unique<hibiki::Clip>();
+  tc->clip->type = hibiki::Clip::Type::AUDIO;
+  tc->clip->name = "Lead.wav";
+  tc->clip->num_channels = 2;
+  tc->start_time_sec = 0.0;
+  tc->duration_sec = 1.5;
+
+  // Synthesize A4 (440 Hz -> MIDI 69) followed by E5 (659.25 Hz -> MIDI 76).
+  const size_t frames = static_cast<size_t>(1.5 * 44100.0);
+  tc->clip->audio_data.assign(frames * 2, 0.0f);
+  auto writeTone = [&](double t0, double dur, double hz) {
+    size_t st = static_cast<size_t>(t0 * 44100.0);
+    size_t len = static_cast<size_t>(dur * 44100.0);
+    for (size_t s = 0; s < len && st + s < frames; ++s) {
+      float v = static_cast<float>(
+          0.6 * std::sin(2.0 * 3.14159265358979323846 * hz * s / 44100.0));
+      tc->clip->audio_data[(st + s) * 2] = v;
+      tc->clip->audio_data[(st + s) * 2 + 1] = v;
+    }
+  };
+  writeTone(0.05, 0.55, 440.0);
+  writeTone(0.75, 0.55, 659.255);
+  track->timeline_clips.push_back(std::move(tc));
+
+  hibiki::pb::commands::TrackCmd cmd;
+  cmd.set_action(hibiki::pb::commands::TrackCmd::ACTION_AUDIO_TO_MIDI);
+  cmd.mutable_target()->set_track_index(1);
+  cmd.mutable_target()->set_timeline_clip(0);
+  cmd.set_flag(true);  // melody mode
+  hibiki::handleTrackCmd(cmd, state, history);
+
+  ASSERT_NE(state.tracks.find(2), state.tracks.end());
+  auto* midi_trk = state.tracks[2].get();
+  ASSERT_EQ(midi_trk->timeline_clips.size(), 1u);
+  const auto& evs = midi_trk->timeline_clips[0]->clip->midi_events;
+  std::vector<int> note_ons;
+  for (const auto& e : evs) {
+    if (hibiki::isNoteOn(e)) {
+      note_ons.push_back(e.note);
+    }
+  }
+  ASSERT_EQ(note_ons.size(), 2u);
+  EXPECT_EQ(note_ons[0], 69);
+  EXPECT_EQ(note_ons[1], 76);
+
+  // Undo removes the newly created MIDI track cleanly.
+  ASSERT_TRUE(hibiki::undoProjectTransaction(state, history));
+  EXPECT_EQ(state.tracks.find(2), state.tracks.end());
+}
+
 }  // namespace hibiki

@@ -66,12 +66,12 @@ Upgraded `engine/core/time_stretch.d`, `engine/core/time_stretch.hpp`, `pb/core.
 
 ---
 
-## Phase D: AudioEditor (`Edison`-Style) GUI & Audio-to-MIDI — PLANNED
+## Phase D: AudioEditor (`Edison`-Style) GUI & Audio-to-MIDI — IN PROGRESS
 
 - [ ] Expose existing C++ `AudioEditor` (`engine/core/audio_editor.hpp`: Normalize, Reverse, Fade, Trim, Gain, Convolve, Blur, Spectrogram) inside a floating `gui_d` editor window.
-- [ ] **Audio-to-MIDI**:
-  - Drum-to-MIDI extraction using Phase A onset detection + band energy classification (Kick / Snare / Hat).
-  - Monophonic melody-to-MIDI extraction using YIN pitch tracking.
+- [x] **Audio-to-MIDI** (`engine/core/audio_analysis.d`, `ACTION_AUDIO_TO_MIDI`):
+  - Drum-to-MIDI extraction (`d_extract_drums_to_midi`) using Phase A onset detection + 3-band energy classification (GM Kick 36 / Snare 38 / Hi-Hat 42).
+  - Monophonic melody-to-MIDI extraction (`d_extract_melody_to_midi`) using YIN pitch tracking (`estimatePitchYin`) with note-duration merging and undoable MIDI track creation.
 
 ---
 

@@ -25,6 +25,14 @@ struct AnalysisWarpMarker {
   double beat_pos = 0.0;
 }
 
+/// Extracted MIDI note from Drum-to-MIDI or Monophonic Melody-to-MIDI analysis.
+struct ExtractedMidiNote {
+  double start_sec = 0.0;
+  double duration_sec = 0.1;
+  int pitch = 60;
+  int velocity = 100;
+}
+
 /// Internal helper: compute multi-band log-energy onset strength function (OSF).
 /// Caller owns the returned `malloc` buffer and must `free()` it.
 private double* computeOnsetStrengthFunction(const(float)* srcInterleaved,
@@ -526,6 +534,244 @@ size_t buildAutoWarpMarkers(const(float)* srcInterleaved, size_t srcFrames,
   return written;
 }
 
+/// Drum-to-MIDI extraction: detects percussive onsets and classifies each hit into
+/// GM Kick (36), Snare (38), or Hi-Hat (42) using 3-band spectral energy ratios.
+size_t extractDrumsToMidi(const(float)* srcInterleaved, size_t srcFrames,
+    int numChannels,
+    double sampleRate, double sensitivity, ExtractedMidiNote* outNotes, size_t maxOut) @nogc nothrow {
+  if (srcInterleaved is null || srcFrames == 0 || numChannels <= 0 ||
+      sampleRate <= 100.0 || outNotes is null || maxOut == 0) {
+    return 0;
+  }
+
+  size_t cap = maxOut < 1024 ? maxOut : 1024;
+  OnsetEvent* onsets = cast(OnsetEvent*)calloc(cap, OnsetEvent.sizeof);
+  if (onsets is null)
+    return 0;
+  scope (exit)
+    free(onsets);
+
+  size_t nOnsets = detectOnsets(srcInterleaved, srcFrames, numChannels,
+      sampleRate, sensitivity, 0.05, onsets, cap);
+  if (nOnsets == 0)
+    return 0;
+
+  const double aLow = exp(-2.0 * PI * 200.0 / sampleRate);
+  const double aMid = exp(-2.0 * PI * 2500.0 / sampleRate);
+  const size_t winLen = cast(size_t)round(0.025 * sampleRate); // 25 ms analysis window
+  const double invCh = 1.0 / cast(double)numChannels;
+
+  size_t written = 0;
+  for (size_t i = 0; i < nOnsets && written < maxOut; ++i) {
+    size_t startF = onsets[i].sample_pos;
+    size_t endF = startF + winLen;
+    if (endF > srcFrames)
+      endF = srcFrames;
+
+    double lpLow = 0.0;
+    double lpMid = 0.0;
+    double eLow = 0.0, eMid = 0.0, eHigh = 0.0;
+    for (size_t f = startF; f < endF; ++f) {
+      double mono = 0.0;
+      for (int c = 0; c < numChannels; ++c) {
+        mono += cast(double)srcInterleaved[f * cast(size_t)numChannels + cast(size_t)c];
+      }
+      mono *= invCh;
+      lpLow = (1.0 - aLow) * mono + aLow * lpLow;
+      lpMid = (1.0 - aMid) * mono + aMid * lpMid;
+      double bLow = lpLow;
+      double bMid = lpMid - lpLow;
+      double bHigh = mono - lpMid;
+      eLow += bLow * bLow;
+      eMid += bMid * bMid;
+      eHigh += bHigh * bHigh;
+    }
+
+    double total = eLow + eMid + eHigh + 1e-12;
+    double rLow = eLow / total;
+    double rHigh = eHigh / total;
+
+    int pitch = 38; // GM Snare default
+    if (rLow > 0.50) {
+      pitch = 36; // GM Kick
+    } else if (rHigh > 0.45) {
+      pitch = 42; // GM Closed Hi-Hat
+    }
+
+    double dur = 0.12;
+    if (i + 1 < nOnsets) {
+      double gap = onsets[i + 1].time_sec - onsets[i].time_sec;
+      if (gap > 0.02 && gap * 0.9 < dur)
+        dur = gap * 0.9;
+    }
+    int vel = cast(int)round(40.0 + 87.0 * onsets[i].strength);
+    if (vel < 30)
+      vel = 30;
+    if (vel > 127)
+      vel = 127;
+
+    outNotes[written].start_sec = onsets[i].time_sec;
+    outNotes[written].duration_sec = dur;
+    outNotes[written].pitch = pitch;
+    outNotes[written].velocity = vel;
+    written++;
+  }
+  return written;
+}
+
+/// YIN fundamental frequency estimator on a mono frame `buf[0 .. winSize]`.
+/// Returns estimated Hz (0.0 if unvoiced / silent).
+double estimatePitchYin(const(double)* buf, size_t winSize, double sampleRate,
+    double minHz = 65.0, double maxHz = 1200.0, double threshold = 0.15) @nogc nothrow {
+  if (buf is null || winSize < 64 || sampleRate <= 100.0)
+    return 0.0;
+
+  // Energy gate to skip silence.
+  double rmsSq = 0.0;
+  for (size_t i = 0; i < winSize; ++i)
+    rmsSq += buf[i] * buf[i];
+  if (sqrt(rmsSq / cast(double)winSize) < 0.01)
+    return 0.0;
+
+  size_t halfW = winSize / 2;
+  size_t tauMin = cast(size_t)floor(sampleRate / maxHz);
+  size_t tauMax = cast(size_t)floor(sampleRate / minHz);
+  if (tauMin < 2)
+    tauMin = 2;
+  if (tauMax >= halfW)
+    tauMax = halfW - 1;
+  if (tauMax <= tauMin + 2)
+    return 0.0;
+
+  double* d = cast(double*)calloc(tauMax + 2, double.sizeof);
+  if (d is null)
+    return 0.0;
+  scope (exit)
+    free(d);
+
+  // Difference function + CMNDF
+  double runningSum = 0.0;
+  d[0] = 1.0;
+  for (size_t tau = 1; tau <= tauMax; ++tau) {
+    double sum = 0.0;
+    for (size_t j = 0; j < halfW; ++j) {
+      double diff = buf[j] - buf[j + tau];
+      sum += diff * diff;
+    }
+    runningSum += sum;
+    d[tau] = (runningSum > 1e-12) ? (sum * cast(double)tau / runningSum) : 1.0;
+  }
+
+  // First local minimum below `threshold`
+  size_t bestTau = 0;
+  for (size_t tau = tauMin; tau <= tauMax; ++tau) {
+    if (d[tau] < threshold) {
+      while (tau + 1 <= tauMax && d[tau + 1] < d[tau]) {
+        tau++;
+      }
+      bestTau = tau;
+      break;
+    }
+  }
+  if (bestTau == 0)
+    return 0.0;
+
+  // Parabolic interpolation around bestTau
+  double betterTau = cast(double)bestTau;
+  if (bestTau > 1 && bestTau < tauMax) {
+    double s0 = d[bestTau - 1];
+    double s1 = d[bestTau];
+    double s2 = d[bestTau + 1];
+    double denom = 2.0 * (s0 - 2.0 * s1 + s2);
+    if (fabs(denom) > 1e-12) {
+      double delta = (s0 - s2) / denom;
+      if (delta >= -0.5 && delta <= 0.5)
+        betterTau = cast(double)bestTau + delta;
+    }
+  }
+  return sampleRate / betterTau;
+}
+
+/// Monophonic Melody-to-MIDI extraction using YIN pitch tracking with note-duration
+/// merging and short-glitch filtering (`minNoteSec`).
+size_t extractMelodyToMidi(const(float)* srcInterleaved, size_t srcFrames,
+    int numChannels,
+    double sampleRate, double minNoteSec, ExtractedMidiNote* outNotes, size_t maxOut) @nogc nothrow {
+  if (srcInterleaved is null || srcFrames < 2048 || numChannels <= 0 ||
+      sampleRate <= 100.0 || outNotes is null || maxOut == 0) {
+    return 0;
+  }
+
+  enum size_t WIN = 2048;
+  enum size_t HOP = 512;
+  double[WIN] frame;
+  const double invCh = 1.0 / cast(double)numChannels;
+  const double hopSec = cast(double)HOP / sampleRate;
+  const double minDur = minNoteSec > 0.02 ? minNoteSec : 0.05;
+
+  size_t written = 0;
+  int activePitch = -1;
+  double activeStart = 0.0;
+  double activePeak = 0.0;
+
+  void flushNote(double endSec) @nogc nothrow {
+    if (activePitch >= 0 && written < maxOut) {
+      double dur = endSec - activeStart;
+      if (dur >= minDur) {
+        int vel = cast(int)round(50.0 + 77.0 * (activePeak > 1.0 ? 1.0 : activePeak));
+        if (vel < 35)
+          vel = 35;
+        if (vel > 127)
+          vel = 127;
+        outNotes[written].start_sec = activeStart;
+        outNotes[written].duration_sec = dur;
+        outNotes[written].pitch = activePitch;
+        outNotes[written].velocity = vel;
+        written++;
+      }
+    }
+    activePitch = -1;
+    activePeak = 0.0;
+  }
+
+  for (size_t pos = 0; pos + WIN <= srcFrames; pos += HOP) {
+    double peak = 0.0;
+    for (size_t i = 0; i < WIN; ++i) {
+      double mono = 0.0;
+      for (int c = 0; c < numChannels; ++c) {
+        mono += cast(double)srcInterleaved[(pos + i) * cast(size_t)numChannels + cast(
+              size_t)c];
+      }
+      mono *= invCh;
+      frame[i] = mono;
+      if (fabs(mono) > peak)
+        peak = fabs(mono);
+    }
+
+    double f0 = estimatePitchYin(frame.ptr, WIN, sampleRate);
+    int midiNote = -1;
+    if (f0 > 40.0 && f0 < 2000.0) {
+      midiNote = cast(int)round(69.0 + 12.0 * log2(f0 / 440.0));
+      if (midiNote < 24 || midiNote > 108)
+        midiNote = -1;
+    }
+
+    double curSec = cast(double)pos / sampleRate;
+    if (midiNote != activePitch) {
+      flushNote(curSec);
+      if (midiNote >= 0) {
+        activePitch = midiNote;
+        activeStart = curSec;
+        activePeak = peak;
+      }
+    } else if (activePitch >= 0 && peak > activePeak) {
+      activePeak = peak;
+    }
+  }
+  flushNote(cast(double)srcFrames / sampleRate);
+  return written;
+}
+
 extern (C) @nogc nothrow {
   size_t d_detect_audio_onsets(const(float)* srcInterleaved, size_t srcFrames,
       int numChannels, double sampleRate,
@@ -548,6 +794,20 @@ extern (C) @nogc nothrow {
     return buildAutoWarpMarkers(srcInterleaved, srcFrames, numChannels,
         sampleRate, detectedBpm,
         firstBeatSec, beatsPerMarker, snapToOnsets, outMarkers, maxOut);
+  }
+
+  size_t d_extract_drums_to_midi(const(float)* srcInterleaved, size_t srcFrames,
+      int numChannels, double sampleRate,
+      double sensitivity, ExtractedMidiNote* outNotes, size_t maxOut) {
+    return extractDrumsToMidi(srcInterleaved, srcFrames, numChannels,
+        sampleRate, sensitivity, outNotes, maxOut);
+  }
+
+  size_t d_extract_melody_to_midi(const(float)* srcInterleaved,
+      size_t srcFrames, int numChannels, double sampleRate,
+      double minNoteSec, ExtractedMidiNote* outNotes, size_t maxOut) {
+    return extractMelodyToMidi(srcInterleaved, srcFrames, numChannels,
+        sampleRate, minNoteSec, outNotes, maxOut);
   }
 }
 
@@ -637,5 +897,53 @@ version (unittest) {
     TempoDetectResult shortRes = detectTempoBpm(buf, 512, 2, SR);
     assert(shortRes.bpm == 120.0);
     assert(shortRes.confidence == 0.0);
+
+    // 6. Phase D: Drum-to-MIDI classification (Kick=36, Snare=38, Hi-Hat=42).
+    for (size_t i = 0; i < FRAMES * 2; ++i)
+      buf[i] = 0.0f;
+    // t=0.2s: Kick (80 Hz), t=0.7s: Snare (800 Hz), t=1.2s: Hi-Hat (7500 Hz)
+    immutable double[3] drumTimes = [0.2, 0.7, 1.2];
+    immutable double[3] drumFreqs = [80.0, 800.0, 7500.0];
+    immutable int[3] expectedDrums = [36, 38, 42];
+    foreach (idx; 0 .. 3) {
+      size_t st = cast(size_t)round(drumTimes[idx] * SR);
+      size_t len = cast(size_t)(0.08 * SR);
+      for (size_t s = 0; s < len; ++s) {
+        double dt = cast(double)s / SR;
+        float v = cast(float)(0.8 * exp(-dt * 35.0) * sin(2.0 * PI * drumFreqs[idx] * dt));
+        buf[(st + s) * 2] = v;
+        buf[(st + s) * 2 + 1] = v;
+      }
+    }
+    ExtractedMidiNote[16] drumNotes;
+    size_t nDrums = extractDrumsToMidi(buf, cast(size_t)(2.0 * SR), 2, SR, 0.5, drumNotes
+        .ptr, 16);
+    assert(nDrums == 3);
+    foreach (idx; 0 .. 3) {
+      assert(drumNotes[idx].pitch == expectedDrums[idx]);
+    }
+
+    // 7. Phase D: Monophonic YIN Melody-to-MIDI (C4=60, E4=64, G4=67, C5=72).
+    for (size_t i = 0; i < FRAMES * 2; ++i)
+      buf[i] = 0.0f;
+    immutable int[4] expectedMelody = [60, 64, 67, 72];
+    foreach (idx, midi; expectedMelody) {
+      double hz = 440.0 * pow(2.0, (cast(double)midi - 69.0) / 12.0);
+      size_t st = cast(size_t)(idx * 0.45 * SR);
+      size_t len = cast(size_t)(0.38 * SR);
+      for (size_t s = 0; s < len; ++s) {
+        double dt = cast(double)s / SR;
+        float v = cast(float)(0.6 * sin(2.0 * PI * hz * dt));
+        buf[(st + s) * 2] = v;
+        buf[(st + s) * 2 + 1] = v;
+      }
+    }
+    ExtractedMidiNote[16] melNotes;
+    size_t nMel = extractMelodyToMidi(buf, cast(size_t)(2.2 * SR), 2, SR, 0.1, melNotes
+        .ptr, 16);
+    assert(nMel == 4);
+    foreach (idx; 0 .. 4) {
+      assert(melNotes[idx].pitch == expectedMelody[idx]);
+    }
   }
 }

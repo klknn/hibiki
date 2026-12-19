@@ -446,3 +446,136 @@ package immutable float[71][6] SYLPH_PRESETS = [
     0.30f, 0.40f, 0.20f, 0.00f, 0.40f, 0.30f, 0.20f, 0.00f, 0.40f, 0.50f, 0.15f,
   ],
 ];
+
+// =========================================================================
+// Per-Device User Preset Persistence (~/.hibiki/presets/<device>/*.json)
+// =========================================================================
+
+private string sanitizePresetSlug(string raw) pure nothrow @safe {
+  char[] outBuf;
+  foreach (char ch; raw) {
+    if ((ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z') || (ch >= '0' &&
+        ch <= '9') || ch == '_' || ch == '-') {
+      outBuf ~= ch;
+    } else if (ch == ' ' || ch == '/' || ch == ':') {
+      if (outBuf.length > 0 && outBuf[$ - 1] != '_')
+        outBuf ~= '_';
+    }
+  }
+  return outBuf.length > 0 ? outBuf.idup : "device";
+}
+
+/// Resolves the per-device user preset directory (`~/.hibiki/presets/<uri_slug>`).
+string userDevicePresetDir(string pluginUri, string baseDirOverride = "") {
+  import std.path : buildPath;
+  import std.process : environment;
+
+  string root = baseDirOverride;
+  if (root.length == 0) {
+    string home = environment.get("HOME", environment.get("USERPROFILE", ""));
+    root = home.length > 0 ? buildPath(home, ".hibiki", "presets") : ".hibiki_presets";
+  }
+  return buildPath(root, sanitizePresetSlug(pluginUri));
+}
+
+/// Saves current plugin parameters as a named JSON user preset.
+bool saveUserDevicePreset(const(PluginSlotState)* plug, string presetName,
+    string baseDirOverride = "") {
+  import std.file : mkdirRecurse, write;
+  import std.json : JSONValue;
+  import std.path : buildPath;
+
+  if (!plug || plug.uri.length == 0 || presetName.length == 0)
+    return false;
+  try {
+    const string dir = userDevicePresetDir(plug.uri, baseDirOverride);
+    mkdirRecurse(dir);
+    JSONValue paramsObj = JSONValue(cast(JSONValue[string])null);
+    foreach (const ref pm; plug.params) {
+      paramsObj[format("%u", pm.id)] = JSONValue(cast(double)pm.currentValue);
+    }
+    JSONValue root = JSONValue([
+      "uri": JSONValue(plug.uri),
+      "name": JSONValue(presetName),
+      "params": paramsObj,
+    ]);
+    const string filePath = buildPath(dir, sanitizePresetSlug(presetName) ~ ".json");
+    write(filePath, root.toPrettyString() ~ "\n");
+    return true;
+  } catch (Exception) {
+    return false;
+  }
+}
+
+/// Lists saved user preset names for `pluginUri`, sorted alphabetically.
+string[] listUserDevicePresets(string pluginUri, string baseDirOverride = "") {
+  import std.algorithm : endsWith, sort;
+  import std.file : dirEntries, exists, isDir, readText, SpanMode;
+  import std.json : JSONType, parseJSON;
+  import std.path : baseName, stripExtension;
+
+  string[] names;
+  if (pluginUri.length == 0)
+    return names;
+  const string dir = userDevicePresetDir(pluginUri, baseDirOverride);
+  if (!exists(dir) || !isDir(dir))
+    return names;
+  try {
+    foreach (entry; dirEntries(dir, "*.json", SpanMode.shallow)) {
+      string disp = stripExtension(baseName(entry.name));
+      try {
+        auto j = parseJSON(readText(entry.name));
+        if (j.type == JSONType.object && "name" in j && j["name"].type == JSONType
+            .string) {
+          disp = j["name"].str;
+        }
+      } catch (Exception) {
+      }
+      if (disp.length > 0)
+        names ~= disp;
+    }
+    names.sort();
+  } catch (Exception) {
+  }
+  return names;
+}
+
+/// Loads a saved user preset by name, firing `onSetParam` (and updating `plug.params` if `applyLocal`).
+bool loadUserDevicePreset(PluginSlotState* plug, string presetName,
+    bool applyLocal,
+    void delegate(uint paramId, float value) onSetParam, string baseDirOverride = "") {
+  import std.conv : to;
+  import std.file : exists, readText;
+  import std.json : JSONType, parseJSON;
+  import std.path : buildPath;
+
+  if (!plug || plug.uri.length == 0 || presetName.length == 0)
+    return false;
+  const string filePath = buildPath(userDevicePresetDir(plug.uri,
+      baseDirOverride), sanitizePresetSlug(presetName) ~ ".json");
+  if (!exists(filePath))
+    return false;
+  try {
+    auto j = parseJSON(readText(filePath));
+    if (j.type != JSONType.object || !("params" in j) || j["params"].type != JSONType
+        .object)
+      return false;
+    foreach (k, v; j["params"].object) {
+      uint pid = to!uint(k);
+      float fval = (v.type == JSONType.float_) ? cast(float)v.floating
+        : (v.type == JSONType.integer ?
+            cast(float)v.integer : (v.type == JSONType.uinteger ? cast(float)v
+              .uinteger : 0.5f));
+      fval = clamp01(fval);
+      if (applyLocal) {
+        writePlugParam(plug, pid, fval, fval);
+      }
+      if (onSetParam !is null) {
+        onSetParam(pid, fval);
+      }
+    }
+    return true;
+  } catch (Exception) {
+    return false;
+  }
+}

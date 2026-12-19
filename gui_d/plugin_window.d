@@ -6,9 +6,9 @@ import dlangui.graphics.drawbuf : ColorDrawBuf, DrawBuf;
 import dlangui.graphics.fonts : FontWeight;
 import dlangui.widgets.widget : Visibility, Widget;
 import gui_d.device_panels : applyBuiltinDevicePreset, buildBuiltinDeviceLayout,
-  BuiltinDeviceUiState, drawBuiltinDevicePanel,
-  handleBuiltinDeviceMouse,
-  hasCustomBuiltinDeviceUi, preferredDeviceBodySize, resolveBuiltinDeviceKind;
+  BuiltinDeviceUiState, drawBuiltinDevicePanel, handleBuiltinDeviceMouse,
+  hasCustomBuiltinDeviceUi, listUserDevicePresets, loadUserDevicePreset,
+  preferredDeviceBodySize, resolveBuiltinDeviceKind, saveUserDevicePreset;
 import gui_d.icons : DawIcon, drawDawIcon;
 import gui_d.theme : adjustColorBrightness, dp, dpf, drawCard, drawCenteredText,
   drawRotaryKnob, drawThemeCard, drawThickLine,
@@ -1341,7 +1341,7 @@ class PluginWrapperWidget : Widget {
           toggleAbCompare(plug, trk, event.button == MouseButton.Right);
           return true;
         }
-        if (m.presRc.isPointInside(event.x, event.y) && plug.presets.length > 0) {
+        if (m.presRc.isPointInside(event.x, event.y)) {
           if (window !is null) {
             auto rootItem = new MenuItem();
             foreach (i, pname; plug.presets) {
@@ -1349,8 +1349,43 @@ class PluginWrapperWidget : Widget {
                   "  " ~ pname);
               rootItem.add(new Action(1200 + cast(int)i, toUTF32(itemLbl)));
             }
+            const string[] userPresets = listUserDevicePresets(plug.uri);
+            if (userPresets.length > 0) {
+              rootItem.addSeparator();
+              foreach (ui, uname; userPresets) {
+                rootItem.add(new Action(1400 + cast(int)ui, toUTF32("★ " ~ uname)));
+              }
+            }
+            rootItem.addSeparator();
+            rootItem.add(new Action(1500, "+ Save User Preset"d));
             auto pop = new PopupMenu(rootItem);
             pop.menuItemClick = delegate(MenuItem item) {
+              if (item.id == 1500) {
+                const string nextName = format("User %d", cast(int)userPresets
+                    .length + 1);
+                if (saveUserDevicePreset(plug, nextName) && model_) {
+                  model_.hintText = format("%s: Saved User Preset '%s'", plug
+                      .name, nextName);
+                }
+                invalidate();
+                return true;
+              }
+              if (item.id >= 1400 && item.id < 1500) {
+                const int uidx = item.id - 1400;
+                if (uidx >= 0 && uidx < cast(int)userPresets.length) {
+                  const bool applyLocal = (!model_ || !model_.engineConnected);
+                  loadUserDevicePreset(plug, userPresets[uidx], applyLocal,
+                      delegate void(uint pid, float val) {
+                    if (onSetParam !is null)
+                      onSetParam(trk, plug.pluginIndex, pid, val);
+                  });
+                  if (model_)
+                    model_.hintText = format("%s: Loaded User Preset '%s'",
+                        plug.name, userPresets[uidx]);
+                  invalidate();
+                }
+                return true;
+              }
               const int chosen = item.id - 1200;
               if (chosen >= 0 && chosen < cast(int)plug.presets.length) {
                 applySelectedPreset(plug, trk, chosen);
@@ -1361,7 +1396,7 @@ class PluginWrapperWidget : Widget {
                 PopupAlign.Point | PopupAlign.Right,
                 m.presRc.left, m.presRc.bottom);
             pw.flags = PopupFlags.CloseOnClickOutside;
-          } else {
+          } else if (plug.presets.length > 0) {
             applySelectedPreset(plug, trk, plug.presetIndex + 1);
           }
           return true;

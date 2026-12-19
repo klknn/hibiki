@@ -12,9 +12,9 @@ import dlangui.widgets.widget : Visibility;
 import gui_d.browser_panel : BrowserPanel;
 import gui_d.channel_rack : ChannelRackWidget;
 import gui_d.device_panels : applyBuiltinDevicePreset, buildBuiltinDeviceLayout,
-  BuiltinDeviceKind, BuiltinDeviceUiState,
-  drawBuiltinDevicePanel,
-  handleBuiltinDeviceMouse, preferredDeviceBodySize, resolveBuiltinDeviceKind;
+  BuiltinDeviceKind, BuiltinDeviceUiState, drawBuiltinDevicePanel,
+  handleBuiltinDeviceMouse, listUserDevicePresets, loadUserDevicePreset,
+  preferredDeviceBodySize, resolveBuiltinDeviceKind, saveUserDevicePreset;
 import gui_d.mixer_view : MixerCanvasWidget;
 import gui_d.piano_roll : PianoRollCanvasWidget;
 import gui_d.plugin_window : PluginWrapperWidget, WrapperTargetKind;
@@ -393,4 +393,42 @@ unittest {
   assert(bufferHasNonUniformPixels(buf, wrapRc));
   sendClick(pluginWrap, 180, 16); // preset prev/next/header area
   sendClick(pluginWrap, 860, 16); // bypass button
+
+  // 9. User Preset Save -> List -> Load round-trip persistence test
+  {
+    import std.file : exists, rmdirRecurse, tempDir;
+    import std.path : buildPath;
+
+    const string tmpPresets = buildPath(tempDir(), "hibiki_headless_user_presets_test");
+    if (exists(tmpPresets))
+      rmdirRecurse(tmpPresets);
+    scope (exit) {
+      if (exists(tmpPresets))
+        rmdirRecurse(tmpPresets);
+    }
+
+    PluginSlotState s = TransportModel.makeDefaultPluginSlot("Sylph", "builtin://sylph",
+        true, 0);
+    ParamItemState p0;
+    p0.id = 0;
+    p0.currentValue = 0.77f;
+    ParamItemState p1;
+    p1.id = 5;
+    p1.currentValue = 0.23f;
+    s.params = [p0, p1];
+
+    assert(saveUserDevicePreset(&s, "Warm Lead", tmpPresets));
+    auto listed = listUserDevicePresets("builtin://sylph", tmpPresets);
+    assert(listed.length == 1 && listed[0] == "Warm Lead");
+
+    s.params[0].currentValue = 0.1f;
+    s.params[1].currentValue = 0.9f;
+    int restoredCount = 0;
+    assert(loadUserDevicePreset(&s, "Warm Lead", true, delegate void(uint pid, float val) {
+        ++restoredCount;
+      }, tmpPresets));
+    assert(restoredCount == 2);
+    assert(s.params[0].currentValue > 0.76f && s.params[0].currentValue < 0.78f);
+    assert(s.params[1].currentValue > 0.22f && s.params[1].currentValue < 0.24f);
+  }
 }

@@ -144,6 +144,15 @@ int main(string[] args) {
     DevEntry("resona", "Resona", "builtin://resona"),
     DevEntry("harmonia", "Harmonia", "builtin://harmonia"),
     DevEntry("kizami", "Kizami", "builtin://kizami"),
+    // Additional built-ins so all 40 devices are covered
+    DevEntry("limiter", "Limiter", "builtin://limiter"),
+    DevEntry("bitcrusher", "Bitcrusher", "builtin://bitcrusher"),
+    DevEntry("convolver", "Convolver", "builtin://convolver"),
+    DevEntry("stereo_width", "Stereo Width", "builtin://stereo_width"),
+    DevEntry("epiano", "Electric Piano", "builtin://epiano"),
+    DevEntry("organ", "Organ", "builtin://organ"),
+    DevEntry("aux", "Aux Send", "builtin://aux"),
+    DevEntry("trim", "Trim", "builtin://trim"),
   ];
 
   // Render individual PNGs

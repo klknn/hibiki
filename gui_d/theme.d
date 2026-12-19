@@ -1069,50 +1069,83 @@ void drawRotaryKnob(DrawBuf buf, int cx, int cy, int radius, float normValue,
   const float fcx = cast(float)cx + 0.5f;
   const float fcy = cast(float)cy + 0.5f;
   const float arcR = cast(float)radius;
-  const float trackW = dpf(1.7f);
-  const float arcW = dpf(2.2f);
-  drawOpenArc(buf, fcx, fcy, arcR, START_DEG, END_DEG, trackW, trackColor);
+  const float trackW = dpf(2.0f);
+  const float arcW = dpf(2.3f);
+  enum float DEG2RAD = 3.1415926535f / 180.0f;
 
+  // Recessed outer groove ring
+  drawOpenArc(buf, fcx, fcy, arcR, START_DEG, END_DEG, trackW,
+      adjustColorBrightness(trackColor, -10));
+
+  // Subtle radial scale ticks around larger knobs (0%, 25%, 50%, 75%, 100%)
+  if (radius >= dp(12)) {
+    const float tickR = arcR + dpf(2.3f);
+    const uint tickCol = adjustColorBrightness(trackColor, 22);
+    foreach (ti; 0 .. 5) {
+      const float tRad = (START_DEG + (END_DEG - START_DEG) * (cast(float)ti / 4.0f)) * DEG2RAD;
+      const float tx = fcx + cosf(tRad) * tickR;
+      const float ty = fcy + sinf(tRad) * tickR;
+      drawFilledCircle(buf, tx, ty, dpf(0.9f), tickCol);
+    }
+  }
+
+  const uint glowArcCol = (arcColor & 0x00FFFFFF) | 0xB8000000;
   if (bipolar) {
     // Subtle 12 o'clock zero detent tick on outer ring
     const float tickR0 = arcR + dpf(0.8f);
-    const float tickR1 = arcR + dpf(2.2f);
-    drawThickLine(buf, fcx, fcy - tickR0, fcx, fcy - tickR1, dpf(1.1f),
-        adjustColorBrightness(trackColor, 26));
+    const float tickR1 = arcR + dpf(2.5f);
+    drawThickLine(buf, fcx, fcy - tickR0, fcx, fcy - tickR1, dpf(1.2f),
+        adjustColorBrightness(trackColor, 34));
     if (fabs(v - 0.5f) > 0.01f) {
       if (v >= 0.5f) {
+        drawOpenArc(buf, fcx, fcy, arcR, CENTER_DEG, valDeg, arcW + dpf(2.0f), glowArcCol);
         drawOpenArc(buf, fcx, fcy, arcR, CENTER_DEG, valDeg, arcW, arcColor);
       } else {
+        drawOpenArc(buf, fcx, fcy, arcR, valDeg, CENTER_DEG, arcW + dpf(2.0f), glowArcCol);
         drawOpenArc(buf, fcx, fcy, arcR, valDeg, CENTER_DEG, arcW, arcColor);
       }
     }
   } else if (v > 0.01f) {
+    drawOpenArc(buf, fcx, fcy, arcR, START_DEG, valDeg, arcW + dpf(2.0f), glowArcCol);
     drawOpenArc(buf, fcx, fcy, arcR, START_DEG, valDeg, arcW, arcColor);
   }
 
-  const float gap = dpf(2.8f);
+  const float gap = dpf(2.9f);
   const float capR = arcR > gap + 1.0f ? arcR - gap : arcR * 0.7f;
-  drawFilledCircle(buf, fcx, fcy, capR, capColor, COLOR_TRANSPARENT);
-  if (capR >= dpf(4.0f)) {
-    const float rimR = capR - dpf(0.6f);
-    drawOpenArc(buf, fcx, fcy, rimR, 200.0f, 340.0f, dpf(1.0f),
-        adjustColorBrightness(capColor, 18));
-    drawOpenArc(buf, fcx, fcy, rimR, 20.0f, 160.0f, dpf(1.0f),
-        adjustColorBrightness(capColor, -14));
+  // Soft drop shadow & dark recessed well under metallic cap
+  if (capR >= dpf(4.5f)) {
+    drawFilledCircle(buf, fcx, fcy + dpf(1.3f), capR + dpf(0.4f), 0x88080A0E);
+  }
+  // Outer machined bevel ring
+  drawFilledCircle(buf, fcx, fcy, capR, adjustColorBrightness(capColor, -12), COLOR_TRANSPARENT);
+  // Inner metallic face
+  const float innerR = capR > dpf(2.5f) ? capR - dpf(1.1f) : capR * 0.85f;
+  drawFilledCircle(buf, fcx, fcy, innerR, adjustColorBrightness(capColor, 6), COLOR_TRANSPARENT);
+  if (capR >= dpf(4.5f)) {
+    const float rimR = capR - dpf(0.7f);
+    drawOpenArc(buf, fcx, fcy, rimR, 205.0f, 335.0f, dpf(1.1f),
+        adjustColorBrightness(capColor, 32));
+    drawOpenArc(buf, fcx, fcy, rimR, 25.0f, 155.0f, dpf(1.1f),
+        adjustColorBrightness(capColor, -22));
+    if (capR >= dpf(7.5f)) {
+      drawOpenArc(buf, fcx, fcy, capR * 0.62f, 0.0f, 360.0f, dpf(0.8f),
+          adjustColorBrightness(capColor, -10));
+    }
   }
   if (borderColor != COLOR_TRANSPARENT) {
     drawOpenArc(buf, fcx, fcy, capR, 0.0f, 360.0f, 0.9f, borderColor);
   }
 
-  enum float DEG2RAD = 3.1415926535f / 180.0f;
   const float rad = valDeg * DEG2RAD;
-  const float x0 = fcx + cosf(rad) * (capR * 0.22f);
-  const float y0 = fcy + sinf(rad) * (capR * 0.22f);
-  const float x1 = fcx + cosf(rad) * (capR - dpf(0.9f));
-  const float y1 = fcy + sinf(rad) * (capR - dpf(0.9f));
-  drawThickLine(buf, x0, y0, x1, y1, dpf(1.6f), arcColor);
-  if (radius >= dp(9)) {
-    drawFilledCircle(buf, fcx, fcy, dpf(1.2f), adjustColorBrightness(capColor, 20));
+  const float x0 = fcx + cosf(rad) * (capR * 0.24f);
+  const float y0 = fcy + sinf(rad) * (capR * 0.24f);
+  const float x1 = fcx + cosf(rad) * (capR - dpf(1.1f));
+  const float y1 = fcy + sinf(rad) * (capR - dpf(1.1f));
+  const uint ptrCol = adjustColorBrightness(arcColor, 34);
+  drawThickLine(buf, x0, y0, x1, y1, dpf(1.9f), ptrCol);
+  if (radius >= dp(10)) {
+    drawFilledCircle(buf, x1, y1, dpf(1.25f), ptrCol);
+    drawFilledCircle(buf, fcx, fcy, dpf(1.4f), adjustColorBrightness(capColor, 22));
   }
 }
 

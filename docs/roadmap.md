@@ -92,7 +92,10 @@ bazel test //... -c opt
   - `input.d` (`handleBuiltinDeviceMouse`)
   - `gui_d/device_panels.d` kept as a backwards-compatible public re-export facade + unit tests.
 - [x] Added zero-dependency headless PNG snapshot generator (`//gui_d:device_snapshots` in `gui_d/device_snapshots.d`) for visual review & regression checking.
-- [ ] Upgrade shared device UI visuals (machined metallic knobs with glow arcs & tick dots, subtle recessed cards/LCDs, gradient-filled EQ/Compressor/Synth curves, fix HOTT missing-glyph box & EQ/Sylph label crowding).
+- [x] Upgraded shared device UI visuals (first visual pass):
+  - `gui_d/theme.d` (`drawRotaryKnob`): machined metallic dual-ring cap, recessed shadow well, radial tick dots, glowing accent arc halo, luminous pointer tip across all 40+ built-in devices.
+  - `gui_d/devices/render.d` & `gui_d/devices/layout.d`: translucent curve fills & glowing halos for EQ and Compressor/Limiter, threshold crosshair, widened EQ inspector (`Freq / Gain / Q` no longer collide), replaced missing HOTT Unicode glyph with drawn cyan LED badge, fixed Sylph `SUB · KICK · MOD` header clipping.
+  - Visual comparison snapshots generated via `//gui_d:device_snapshots`.
 
 ---
 

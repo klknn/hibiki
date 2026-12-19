@@ -79,7 +79,7 @@ DeviceLayout buildBuiltinDeviceLayout(Rect bodyRc, const(PluginSlotState)* plug,
       ];
 
       const int botH = dp(40);
-      const int inspW = (inner.width > dp(340)) ? dp(96) : dp(82);
+      const int inspW = (inner.width > dp(340)) ? dp(124) : dp(96);
       Rect topRc = Rect(inner.left, inner.top, inner.right, inner.bottom - botH - dp(
           4));
       dl.canvasRc = Rect(topRc.left, topRc.top, topRc.right - inspW - dp(5), topRc

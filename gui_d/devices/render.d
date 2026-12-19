@@ -162,6 +162,17 @@ void drawBuiltinDevicePanel(DrawBuf buf, Rect bodyRc,
             db = 25.0f;
           const float x = c.left + pad + t * sw;
           const float y = c.top + pad + (1.0f - (db + 25.0f) / 50.0f) * sh;
+          // Translucent ribbon fill between composite EQ curve and 0 dB axis
+          const int zeroY = c.top + pad + sh / 2;
+          const int ix0 = cast(int)prevX;
+          const int ix1 = cast(int)x + 1;
+          const int iy = cast(int)((prevY + y) * 0.5f);
+          if (iy != zeroY && ix1 > ix0) {
+            const int fillTop = iy < zeroY ? iy : zeroY;
+            const int fillBot = iy < zeroY ? zeroY : iy;
+            buf.fillRect(Rect(ix0, fillTop, ix1, fillBot), 0xD238BDF8);
+          }
+          drawThickLine(buf, prevX, prevY, x, y, dpf(4.4f), 0xC438BDF8);
           drawThickLine(buf, prevX, prevY, x, y, dpf(2.2f), 0x00F4F7FC);
           prevX = x;
           prevY = y;
@@ -288,6 +299,16 @@ void drawBuiltinDevicePanel(DrawBuf buf, Rect bodyRc,
         const float makeupDb = (dl.kind == BuiltinDeviceKind.LIMITER) ? (
             readPlugParam(plug, 3, 0.0f) * 24.0f) : (readPlugParam(plug, 5, 0.0f) * 24.0f);
 
+        // Threshold vertical crosshair
+        const float thrX = curveRc.left + pad + ((threshDb + 60.0f) / 60.0f) * cw;
+        buf.fillRect(Rect(cast(int)thrX, curveRc.top + pad,
+            cast(int)thrX + dp(1), curveRc.bottom - pad), 0xB8F59E0B);
+
+        const uint curveCol = (dl.kind == BuiltinDeviceKind.LIMITER) ? pal
+          .accentRed : pal.accentAmber;
+        const uint curveFillCol = (curveCol & 0x00FFFFFF) | 0xDA000000;
+        const uint curveGlowCol = (curveCol & 0x00FFFFFF) | 0xB8000000;
+
         float prevX = curveRc.left + pad;
         float prevY = curveRc.bottom - pad;
         enum int STEPS = 32;
@@ -305,9 +326,14 @@ void drawBuiltinDevicePanel(DrawBuf buf, Rect bodyRc,
           const float x = curveRc.left + pad + ((inDb + 60.0f) / 60.0f) * cw;
           const float y = curveRc.bottom - pad - ((outDb + 60.0f) / 60.0f) * ch;
           if (i > 0) {
-            drawThickLine(buf, prevX, prevY, x, y, dpf(2.0f),
-                dl.kind == BuiltinDeviceKind.LIMITER ?
-                pal.accentRed : pal.accentAmber);
+            const int fx0 = cast(int)prevX;
+            const int fx1 = cast(int)x + 1;
+            const int fy = cast(int)((prevY + y) * 0.5f);
+            if (fx1 > fx0 && curveRc.bottom - pad > fy) {
+              buf.fillRect(Rect(fx0, fy, fx1, curveRc.bottom - pad), curveFillCol);
+            }
+            drawThickLine(buf, prevX, prevY, x, y, dpf(4.2f), curveGlowCol);
+            drawThickLine(buf, prevX, prevY, x, y, dpf(2.1f), curveCol);
           }
           prevX = x;
           prevY = y;
@@ -326,9 +352,11 @@ void drawBuiltinDevicePanel(DrawBuf buf, Rect bodyRc,
     }
   case BuiltinDeviceKind.HOTT: {
       // Top Xfer OTT / Hott header banner
-      drawThemeCard(buf, dl.footerRc, 0x001A6B8A, 0x0000A8CC, pal, 2.0f, false);
-      drawVCenteredText(buf, uiFnt, dl.footerRc.left + dp(8), dl.footerRc,
-          "⚡ HOTT  ·  OTT MULTIBAND COMPRESSOR"d, 0x0000D4FF);
+      drawThemeCard(buf, dl.footerRc, 0x0013495E, 0x0000A8CC, pal, 2.0f, false);
+      drawFilledCircle(buf, dl.footerRc.left + dp(12),
+          (dl.footerRc.top + dl.footerRc.bottom) * 0.5f, dpf(3.4f), 0x0000E5FF, 0x00A5F3FC);
+      drawVCenteredText(buf, uiFnt, dl.footerRc.left + dp(21), dl.footerRc,
+          "HOTT  ·  OTT MULTIBAND COMPRESSOR"d, 0x007CEBFF);
 
       // Left Split Freq panel card
       drawThemeCard(buf, dl.auxRc, pal.bgPanelAlt, pal.borderSubtle, pal, 2.0f, false);
@@ -1035,10 +1063,9 @@ void drawBuiltinDevicePanel(DrawBuf buf, Rect bodyRc,
       static immutable uint[4] FX_COLS = [AMBER, CYAN, GREEN, PURPLE];
       static immutable string[9] DECK_TITLES = [
         "OSC A · SUPERSAW", "FILTER A · INDEPENDENT",
-        "ENVELOPES A (AMP | FILT)",
-        "OSC B · HARMONIC", "FILTER B · INDEPENDENT",
-        "ENVELOPES B (AMP | FILT)",
-        "SERIAL MASTER FX CHAIN", "", "SUB · KICK PUNCH · MOD · OUT",
+        "ENVELOPES A (AMP | FILT)", "OSC B · HARMONIC",
+        "FILTER B · INDEPENDENT", "ENVELOPES B (AMP | FILT)",
+        "SERIAL MASTER FX CHAIN", "", "SUB · KICK · MOD",
       ];
       static immutable uint[9] DECK_COLS = [
         CYAN, CYAN, GREEN, AMBER, AMBER, PURPLE, CYAN, CYAN, AMBER,

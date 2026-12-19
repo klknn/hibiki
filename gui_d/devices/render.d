@@ -1212,13 +1212,15 @@ void drawBuiltinDevicePanel(DrawBuf buf, Rect bodyRc,
     }
   case BuiltinDeviceKind.KIZAMI: {
       Rect c = dl.canvasRc;
-      drawThemeCard(buf, c, pal.bgLcd, pal.borderSubtle, pal, 2.0f, true);
+      drawThemeCard(buf, c, 0x000D1117, pal.borderSubtle, pal, 2.0f, true);
+      drawPanelGrid(buf, c, pal);
       const int pad = dp(6);
       const int topOff = dp(24);
       const int sw = c.width - pad * 2;
       const int sh = c.height - topOff - pad;
       const int midY = c.top + topOff + sh / 2;
       const int halfH = sh / 2;
+      buf.fillRect(Rect(c.left + pad, midY, c.right - pad, midY + dp(1)), 0x00222E3E);
 
       // Draw waveform (loaded sample or synthetic 4-hit default break preview)
       if (sw > dp(16) && halfH > dp(4)) {
@@ -1270,11 +1272,11 @@ void drawBuiltinDevicePanel(DrawBuf buf, Rect bodyRc,
       }
 
       const string kLbl = plug.sampleName.length > 0 ?
-        format("Kizami — %s (%.2fs)", plug.sampleName,
-            plug.sampleDurationSec) : "Kizami — Default 4-Hit Break (Drag S1..S8)";
+        format("Kizami · %s (%.2fs)", plug.sampleName,
+            plug.sampleDurationSec) : "Kizami · 4-Hit Break (Drag S1..S8)";
       drawVCenteredText(buf, uiFnt, c.left + dp(8), Rect(c.left, c.top + dp(2),
-          c.right - dp(204), c.top + dp(22)), toUTF32(truncateLabel(kLbl, 34)), pal
-          .fgText);
+          c.right - dp(204), c.top + dp(22)), toUTF32(truncateLabel(kLbl, 36)), pal
+          .accentCyan);
       break;
     }
   case BuiltinDeviceKind.ORGAN: {

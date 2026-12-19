@@ -133,6 +133,17 @@ int main(string[] args) {
         "builtin://envelope_shaper"),
     DevEntry("vocodey", "Vocodey", "builtin://vocodey"),
     DevEntry("chorus", "Chorus", "builtin://chorus"),
+    // Remaining v2.1 / v2.2 devices
+    DevEntry("flare", "Flare", "builtin://flare"),
+    DevEntry("velofilter", "VeloFilter", "builtin://velofilter"),
+    DevEntry("gator", "Gator", "builtin://gator"),
+    DevEntry("spectra", "Spectra", "builtin://spectra"),
+    DevEntry("chroma", "Chroma", "builtin://chroma"),
+    DevEntry("kasset", "Kasset", "builtin://kasset"),
+    DevEntry("driftshift", "DriftShift", "builtin://driftshift"),
+    DevEntry("resona", "Resona", "builtin://resona"),
+    DevEntry("harmonia", "Harmonia", "builtin://harmonia"),
+    DevEntry("kizami", "Kizami", "builtin://kizami"),
   ];
 
   // Render individual PNGs
@@ -219,5 +230,26 @@ int main(string[] args) {
   const string remPath = buildPath(outDir, "swing_remaining_sheet.png");
   saveColorDrawBufPng(remSheet, sheetW, sheetH, remPath);
   writefln("Saved %s (%dx%d)", remPath, sheetW, sheetH);
+
+  // Also render a 2x3 v2.1/v2.2 FX & Synth sheet (Flare, VeloFilter, Gator, Kasset, Resona, Harmonia)
+  auto v2Sheet = new ColorDrawBuf(sheetW, sheetH);
+  v2Sheet.fill(0x111418);
+  const DevEntry[6] v2Devs = [
+    targets[22], targets[23], targets[24], targets[27], targets[29], targets[30],
+  ];
+  foreach (i, t; v2Devs) {
+    const int col = cast(int)(i % 2);
+    const int row = cast(int)(i / 2);
+    const int x0 = pad + col * (cellW + pad);
+    const int y0 = pad + row * (cellH + pad);
+    auto slot = makeRichSlot(t.name, t.uri);
+    BuiltinDeviceUiState ui;
+    v2Sheet.resetClipping();
+    drawBuiltinDevicePanel(v2Sheet, Rect(x0, y0, x0 + cellW, y0 + cellH),
+        &model, &slot, ui, FontRef.init);
+  }
+  const string v2Path = buildPath(outDir, "v2_devices_sheet.png");
+  saveColorDrawBufPng(v2Sheet, sheetW, sheetH, v2Path);
+  writefln("Saved %s (%dx%d)", v2Path, sheetW, sheetH);
   return 0;
 }

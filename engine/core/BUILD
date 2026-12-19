@@ -64,6 +64,23 @@ cc_library(
     deps = [":time_stretch_d"],
 )
 
+d_library(
+    name = "audio_analysis_d",
+    srcs = ["audio_analysis.d"],
+    betterc = True,
+)
+
+d_test(
+    name = "audio_analysis_d_test",
+    srcs = ["audio_analysis.d"],
+)
+
+cc_library(
+    name = "audio_analysis",
+    hdrs = ["audio_analysis.hpp"],
+    deps = [":audio_analysis_d"],
+)
+
 cc_test(
     name = "time_stretch_test",
     srcs = ["time_stretch_test.cpp"],

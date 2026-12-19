@@ -25,12 +25,12 @@ This roadmap expands Hibiki's audio processing, warping, and non-destructive tim
 
 Zero-dependency `@nogc` D analysis module (`engine/core/audio_analysis.d`) shared by Timeline auto-warp, `BEATS_TRANSIENT` stretching, and `Kizami` slicing:
 
-- [ ] **Onset / Transient Detector** (`detectOnsets`):
+- [x] **Onset / Transient Detector** (`detectOnsets`):
   - Frame-based multi-band log-energy flux (low / mid / high split) with half-wave rectification and adaptive median-offset peak picking.
   - Minimum inter-onset interval (IOI) debouncing to avoid double triggers.
-- [ ] **BPM Estimator** (`detectTempoBpm`):
+- [x] **BPM Estimator** (`detectTempoBpm`):
   - Autocorrelation of the onset strength function (OSF) weighted with a musical tempo prior (60–180 BPM), parabolic peak interpolation, half/double-time disambiguation, and normalized confidence score (`[0.0 .. 1.0]`).
-- [ ] **Downbeat Alignment & Auto-Warp Markers** (`buildAutoWarpMarkers`):
+- [x] **Downbeat Alignment & Auto-Warp Markers** (`buildAutoWarpMarkers`):
   - Estimates first-beat phase offset and generates evenly or beat-tracked `WarpMarker[]` anchors snapping audio clips to the project grid.
 - [ ] **Engine & GUI Integration**:
   - Add `Detect BPM` / `Auto-Warp to Project` / `Match Project Tempo` actions to audio clips in `gui_d/timeline_view.d` and `engine/commands/`.

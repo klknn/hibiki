@@ -1,0 +1,641 @@
+module engine.core.audio_analysis;
+
+import core.stdc.math : exp, fabs, floor, log, log2, pow, round, sin, sqrt;
+import core.stdc.stdlib : calloc, free, malloc;
+
+private enum double PI = 3.14159265358979323846;
+
+/// Detected audio transient / onset event.
+struct OnsetEvent {
+  size_t sample_pos = 0;
+  double time_sec = 0.0;
+  double strength = 0.0;
+}
+
+/// Result of automatic BPM and beat-phase estimation.
+struct TempoDetectResult {
+  double bpm = 120.0;
+  double confidence = 0.0;
+  double first_beat_sec = 0.0;
+}
+
+/// Binary-compatible with engine.core.time_stretch.WarpMarker and C++ WarpMarkerPod.
+struct AnalysisWarpMarker {
+  double sample_pos = 0.0;
+  double beat_pos = 0.0;
+}
+
+/// Internal helper: compute multi-band log-energy onset strength function (OSF).
+/// Caller owns the returned `malloc` buffer and must `free()` it.
+private double* computeOnsetStrengthFunction(const(float)* srcInterleaved,
+    size_t srcFrames,
+    int numChannels, double sampleRate, int hopSize, out size_t outNumFrames) @nogc nothrow {
+  outNumFrames = 0;
+  if (srcInterleaved is null || srcFrames == 0 || numChannels <= 0 ||
+      sampleRate <= 100.0 || hopSize <= 0) {
+    return null;
+  }
+
+  size_t numFrames = srcFrames / cast(size_t)hopSize;
+  if (numFrames < 2) {
+    return null;
+  }
+
+  double* osf = cast(double*)calloc(numFrames, double.sizeof);
+  if (osf is null) {
+    return null;
+  }
+
+  // Two 1-pole lowpass filters create a 3-band crossover:
+  //   low  : <= 200 Hz
+  //   mid  : 200 Hz .. 2500 Hz
+  //   high : > 2500 Hz
+  double aLow = exp(-2.0 * PI * 200.0 / sampleRate);
+  double aMid = exp(-2.0 * PI * 2500.0 / sampleRate);
+  double lpLow = 0.0;
+  double lpMid = 0.0;
+
+  double prevELow = 0.0;
+  double prevEMid = 0.0;
+  double prevEHigh = 0.0;
+  const double invHop = 1.0 / cast(double)hopSize;
+  const double invCh = 1.0 / cast(double)numChannels;
+
+  for (size_t f = 0; f < numFrames; ++f) {
+    double sumLow = 0.0;
+    double sumMid = 0.0;
+    double sumHigh = 0.0;
+    size_t base = f * cast(size_t)hopSize;
+
+    for (size_t s = 0; s < cast(size_t)hopSize; ++s) {
+      size_t idx = (base + s) * cast(size_t)numChannels;
+      double mono = 0.0;
+      for (int c = 0; c < numChannels; ++c) {
+        double v = cast(double)srcInterleaved[idx + cast(size_t)c];
+        // Guard against NaN/Inf in corrupted inputs.
+        if (v == v && fabs(v) < 1e6) {
+          mono += v;
+        }
+      }
+      mono *= invCh;
+
+      lpLow = (1.0 - aLow) * mono + aLow * lpLow;
+      lpMid = (1.0 - aMid) * mono + aMid * lpMid;
+
+      double bandLow = lpLow;
+      double bandMid = lpMid - lpLow;
+      double bandHigh = mono - lpMid;
+
+      sumLow += bandLow * bandLow;
+      sumMid += bandMid * bandMid;
+      sumHigh += bandHigh * bandHigh;
+    }
+
+    double rmsLow = sqrt(sumLow * invHop);
+    double rmsMid = sqrt(sumMid * invHop);
+    double rmsHigh = sqrt(sumHigh * invHop);
+
+    // Log compression provides loudness invariance across quiet and loud clips.
+    double eLow = log(1.0 + 100.0 * rmsLow);
+    double eMid = log(1.0 + 100.0 * rmsMid);
+    double eHigh = log(1.0 + 100.0 * rmsHigh);
+
+    if (f > 0) {
+      double dLow = eLow - prevELow;
+      double dMid = eMid - prevEMid;
+      double dHigh = eHigh - prevEHigh;
+      double flux = 0.0;
+      if (dLow > 0.0)
+        flux += 1.3 * dLow;
+      if (dMid > 0.0)
+        flux += 1.0 * dMid;
+      if (dHigh > 0.0)
+        flux += 0.7 * dHigh;
+      osf[f] = flux;
+    }
+
+    prevELow = eLow;
+    prevEMid = eMid;
+    prevEHigh = eHigh;
+  }
+
+  outNumFrames = numFrames;
+  return osf;
+}
+
+/// Detect audio transients / onsets using multi-band log-energy flux and
+/// adaptive local-mean thresholding with minimum IOI debouncing.
+///
+/// Writes up to `maxOut` events into `outEvents` and returns the number written.
+/// `sensitivity` is in `[0.0 .. 1.0]` (default 0.5; higher detects softer hits).
+size_t detectOnsets(const(float)* srcInterleaved, size_t srcFrames,
+    int numChannels, double sampleRate,
+    double sensitivity, double minIoiSec, OnsetEvent* outEvents, size_t maxOut) @nogc nothrow {
+  if (outEvents is null || maxOut == 0) {
+    return 0;
+  }
+  enum int HOP = 256;
+  size_t numFrames = 0;
+  double* osf = computeOnsetStrengthFunction(srcInterleaved, srcFrames,
+      numChannels, sampleRate, HOP, numFrames);
+  if (osf is null || numFrames < 4) {
+    if (osf !is null)
+      free(osf);
+    return 0;
+  }
+
+  double sens = sensitivity;
+  if (sens < 0.0)
+    sens = 0.0;
+  if (sens > 1.0)
+    sens = 1.0;
+
+  double globalSum = 0.0;
+  double maxVal = 0.0;
+  for (size_t i = 0; i < numFrames; ++i) {
+    globalSum += osf[i];
+    if (osf[i] > maxVal)
+      maxVal = osf[i];
+  }
+  if (maxVal < 1e-4) {
+    free(osf);
+    return 0;
+  }
+
+  double globalMean = globalSum / cast(double)numFrames;
+  // Multiplier scales inversely with sensitivity: sens=0 -> 2.8x, sens=0.5 -> 1.8x, sens=1 -> 1.1x.
+  double threshMult = 2.8 - 1.7 * sens;
+  double noiseFloor = 0.04 + 0.12 * (1.0 - sens);
+  double relFloor = maxVal * (0.04 + 0.12 * (1.0 - sens));
+  if (relFloor > noiseFloor) {
+    noiseFloor = relFloor;
+  }
+  if (globalMean * 0.5 > noiseFloor) {
+    noiseFloor = globalMean * 0.5;
+  }
+
+  int minIoiFrames = cast(int)round((minIoiSec > 0.01 ? minIoiSec : 0.05) *
+      sampleRate / cast(double)HOP);
+  if (minIoiFrames < 1)
+    minIoiFrames = 1;
+
+  enum int WIN_HALF = 6;
+  size_t written = 0;
+  long lastPeak = -minIoiFrames - 1;
+
+  for (size_t i = 1; i + 1 < numFrames; ++i) {
+    double cur = osf[i];
+    if (cur < osf[i - 1] || cur < osf[i + 1]) {
+      continue;
+    }
+
+    size_t lo = (i > cast(size_t)WIN_HALF) ? (i - cast(size_t)WIN_HALF) : 0;
+    size_t hi = (i + cast(size_t)WIN_HALF < numFrames) ? (i + cast(size_t)WIN_HALF) : (
+        numFrames - 1);
+    double localSum = 0.0;
+    for (size_t j = lo; j <= hi; ++j) {
+      localSum += osf[j];
+    }
+    double localMean = localSum / cast(double)(hi - lo + 1);
+    double threshold = localMean * threshMult + noiseFloor;
+
+    if (cur > threshold && (cast(long)i - lastPeak) >= minIoiFrames) {
+      // Parabolic peak interpolation for sub-hop timing precision.
+      double denom = osf[i - 1] - 2.0 * cur + osf[i + 1];
+      double delta = 0.0;
+      if (fabs(denom) > 1e-12) {
+        delta = 0.5 * (osf[i - 1] - osf[i + 1]) / denom;
+        if (delta < -0.5)
+          delta = -0.5;
+        if (delta > 0.5)
+          delta = 0.5;
+      }
+      double framePos = cast(double)i + delta;
+      if (framePos < 0.0)
+        framePos = 0.0;
+      double samplePosF = framePos * cast(double)HOP;
+      size_t samplePos = cast(size_t)round(samplePosF);
+      if (samplePos >= srcFrames)
+        samplePos = srcFrames - 1;
+
+      outEvents[written].sample_pos = samplePos;
+      outEvents[written].time_sec = cast(double)samplePos / sampleRate;
+      outEvents[written].strength = cur / maxVal;
+      written++;
+      lastPeak = cast(long)i;
+      if (written >= maxOut)
+        break;
+    }
+  }
+
+  free(osf);
+  return written;
+}
+
+/// Estimate clip tempo (BPM), confidence `[0..1]`, and first-beat phase offset (sec)
+/// using weighted autocorrelation of the multi-band onset strength function.
+TempoDetectResult detectTempoBpm(const(float)* srcInterleaved, size_t srcFrames,
+    int numChannels, double sampleRate, double minBpm = 60.0, double maxBpm = 185.0) @nogc nothrow {
+  TempoDetectResult res;
+  res.bpm = 120.0;
+  res.confidence = 0.0;
+  res.first_beat_sec = 0.0;
+
+  if (srcInterleaved is null || srcFrames == 0 || numChannels <= 0 || sampleRate <= 100.0) {
+    return res;
+  }
+
+  if (minBpm < 30.0)
+    minBpm = 30.0;
+  if (maxBpm <= minBpm + 5.0)
+    maxBpm = minBpm + 60.0;
+
+  // Require at least ~0.8 seconds of audio to estimate periodicity reliably.
+  if (cast(double)srcFrames / sampleRate < 0.8) {
+    return res;
+  }
+
+  enum int HOP = 256;
+  size_t numFrames = 0;
+  double* osf = computeOnsetStrengthFunction(srcInterleaved, srcFrames,
+      numChannels, sampleRate, HOP, numFrames);
+  if (osf is null || numFrames < 16) {
+    if (osf !is null)
+      free(osf);
+    return res;
+  }
+
+  // Compute zero-mean energy check.
+  double mean = 0.0;
+  double maxVal = 0.0;
+  for (size_t i = 0; i < numFrames; ++i) {
+    mean += osf[i];
+    if (osf[i] > maxVal)
+      maxVal = osf[i];
+  }
+  if (maxVal < 1e-4) {
+    free(osf);
+    return res;
+  }
+  mean /= cast(double)numFrames;
+
+  // Center OSF around 0 for cleaner autocorrelation peaks.
+  double* centered = cast(double*)calloc(numFrames, double.sizeof);
+  if (centered is null) {
+    free(osf);
+    return res;
+  }
+  double zeroLag = 0.0;
+  for (size_t i = 0; i < numFrames; ++i) {
+    double v = osf[i] - mean;
+    centered[i] = v;
+    zeroLag += v * v;
+  }
+  if (zeroLag < 1e-9) {
+    free(centered);
+    free(osf);
+    return res;
+  }
+
+  const double framesPerSec = sampleRate / cast(double)HOP;
+  size_t minLag = cast(size_t)floor(60.0 * framesPerSec / maxBpm);
+  size_t maxLag = cast(size_t)floor(60.0 * framesPerSec / minBpm) + 1;
+  if (minLag < 2)
+    minLag = 2;
+  if (maxLag >= numFrames)
+    maxLag = numFrames - 1;
+  if (maxLag <= minLag + 2) {
+    free(centered);
+    free(osf);
+    return res;
+  }
+
+  // Evaluate autocorrelation up to 2*maxLag (bounded by numFrames - 1) for harmonic scoring.
+  size_t acfLen = maxLag * 2 + 2;
+  if (acfLen >= numFrames)
+    acfLen = numFrames;
+  double* acf = cast(double*)calloc(acfLen, double.sizeof);
+  if (acf is null) {
+    free(centered);
+    free(osf);
+    return res;
+  }
+
+  for (size_t lag = 1; lag < acfLen; ++lag) {
+    double sum = 0.0;
+    size_t count = numFrames - lag;
+    for (size_t i = 0; i < count; ++i) {
+      sum += centered[i] * centered[i + lag];
+    }
+    // Unbiased normalization by overlap length so longer lags are not penalized.
+    acf[lag] = sum / (cast(double)count * (zeroLag / cast(double)numFrames));
+  }
+
+  // Score candidate lags with harmonic reinforcement + gentle musical tempo prior (120 BPM).
+  double bestScore = -1e30;
+  size_t bestLag = minLag;
+  double* scores = cast(double*)calloc(maxLag + 2, double.sizeof);
+  if (scores is null) {
+    free(acf);
+    free(centered);
+    free(osf);
+    return res;
+  }
+
+  for (size_t lag = minLag; lag <= maxLag; ++lag) {
+    double candBpm = 60.0 * framesPerSec / cast(double)lag;
+    double octDist = log2(candBpm / 120.0);
+    // Gentle Gaussian prior centered at 120 BPM (sigma = 0.65 octaves).
+    double prior = exp(-0.5 * (octDist / 0.65) * (octDist / 0.65));
+
+    double baseAcf = acf[lag];
+    double harm2 = (lag * 2 < acfLen) ? acf[lag * 2] : 0.0;
+    double harm3 = (lag * 3 < acfLen) ? acf[lag * 3] : 0.0;
+    double sub2 = 0.0;
+    if (lag / 2 >= 2) {
+      size_t half = lag / 2;
+      sub2 = acf[half];
+      if (half > 1 && acf[half - 1] > sub2)
+        sub2 = acf[half - 1];
+      if (half + 1 < acfLen && acf[half + 1] > sub2)
+        sub2 = acf[half + 1];
+    }
+
+    // Emphasize fundamental beat period and its integer multiples (2x, 3x bar period),
+    // while penalizing half-time multiples where lag/2 already has strong autocorrelation.
+    double comb = baseAcf + 0.45 * (harm2 > 0.0 ? harm2 : 0.0) + 0.20 * (harm3 > 0.0 ?
+  harm3 : 0.0) - 0.45 * (sub2 > 0.0 ? sub2 : 0.0);
+
+    double score = comb * (0.75 + 0.25 * prior);
+    scores[lag] = score;
+    if (score > bestScore) {
+      bestScore = score;
+      bestLag = lag;
+    }
+  }
+
+  // Half-time disambiguation: if `bestLag / 2` is within `[minLag, maxLag]` and
+  // exhibits strong autocorrelation (>= 70% of `bestLag`), `bestLag` is a 2-beat
+  // multiple of the true beat period.
+  if (bestLag / 2 >= minLag) {
+    size_t halfCenter = bestLag / 2;
+    size_t halfBest = halfCenter;
+    if (halfCenter > minLag && acf[halfCenter - 1] > acf[halfBest])
+      halfBest = halfCenter - 1;
+    if (halfCenter + 1 <= maxLag && acf[halfCenter + 1] > acf[halfBest])
+      halfBest = halfCenter + 1;
+    if (acf[halfBest] >= 0.70 * acf[bestLag] && acf[halfBest] > 0.25) {
+      bestLag = halfBest;
+    }
+  }
+
+  // Parabolic peak interpolation around bestLag on raw ACF for accurate fractional BPM.
+  double refinedLag = cast(double)bestLag;
+  if (bestLag > minLag && bestLag < maxLag) {
+    double y0 = acf[bestLag - 1];
+    double y1 = acf[bestLag];
+    double y2 = acf[bestLag + 1];
+    double denom = y0 - 2.0 * y1 + y2;
+    if (fabs(denom) > 1e-12) {
+      double delta = 0.5 * (y0 - y2) / denom;
+      if (delta >= -0.5 && delta <= 0.5) {
+        refinedLag = cast(double)bestLag + delta;
+      }
+    }
+  }
+
+  double estBpm = 60.0 * framesPerSec / refinedLag;
+  double rawConf = acf[bestLag];
+  if (rawConf < 0.0)
+    rawConf = 0.0;
+  if (rawConf > 1.0)
+    rawConf = 1.0;
+
+  // Estimate first-beat phase by folding OSF modulo periodFrames.
+  size_t periodBins = cast(size_t)round(refinedLag);
+  if (periodBins < 1)
+    periodBins = 1;
+  double* phaseHist = cast(double*)calloc(periodBins, double.sizeof);
+  double firstBeatSec = 0.0;
+  if (phaseHist !is null) {
+    for (size_t i = 0; i < numFrames; ++i) {
+      double phase = cast(double)i - floor(cast(double)i / refinedLag) * refinedLag;
+      size_t bin = cast(size_t)round(phase) % periodBins;
+      phaseHist[bin] += osf[i];
+    }
+    size_t bestBin = 0;
+    double bestPhaseVal = -1.0;
+    for (size_t b = 0; b < periodBins; ++b) {
+      if (phaseHist[b] > bestPhaseVal) {
+        bestPhaseVal = phaseHist[b];
+        bestBin = b;
+      }
+    }
+    firstBeatSec = cast(double)bestBin * cast(double)HOP / sampleRate;
+    free(phaseHist);
+  }
+
+  free(scores);
+  free(acf);
+  free(centered);
+  free(osf);
+
+  res.bpm = estBpm;
+  res.confidence = rawConf;
+  res.first_beat_sec = firstBeatSec;
+  return res;
+}
+
+/// Build auto-warp markers spanning the clip from detected BPM and beat phase.
+/// If `snapToOnsets` is true, each beat anchor snaps to the nearest detected onset
+/// within `±35 ms` while maintaining strictly increasing `sample_pos` and `beat_pos`.
+size_t buildAutoWarpMarkers(const(float)* srcInterleaved, size_t srcFrames,
+    int numChannels, double sampleRate, double detectedBpm,
+    double firstBeatSec,
+    double beatsPerMarker, bool snapToOnsets, AnalysisWarpMarker* outMarkers, size_t maxOut) @nogc nothrow {
+  if (outMarkers is null || maxOut == 0 || srcFrames == 0 || sampleRate <= 100.0) {
+    return 0;
+  }
+
+  double bpm = (detectedBpm >= 20.0 && detectedBpm <= 300.0) ? detectedBpm : 120.0;
+  double stepBeats = (beatsPerMarker >= 0.25) ? beatsPerMarker : 4.0;
+  double samplesPerBeat = (60.0 / bpm) * sampleRate;
+  double firstSample = firstBeatSec * sampleRate;
+  if (firstSample < 0.0)
+    firstSample = 0.0;
+  if (firstSample >= cast(double)srcFrames)
+    firstSample = 0.0;
+
+  OnsetEvent* onsets = null;
+  size_t onsetCount = 0;
+  if (snapToOnsets && srcInterleaved !is null && numChannels > 0) {
+    enum size_t MAX_ONSETS = 1024;
+    onsets = cast(OnsetEvent*)calloc(MAX_ONSETS, OnsetEvent.sizeof);
+    if (onsets !is null) {
+      onsetCount = detectOnsets(srcInterleaved, srcFrames, numChannels,
+          sampleRate, 0.5, 0.05, onsets, MAX_ONSETS);
+    }
+  }
+
+  const double snapWindowSamples = 0.035 * sampleRate;
+  size_t written = 0;
+  double lastSamplePos = -1.0;
+
+  for (size_t k = 0; written < maxOut; ++k) {
+    double beat = cast(double)k * stepBeats;
+    double nominalSample = firstSample + beat * samplesPerBeat;
+    if (nominalSample >= cast(double)srcFrames) {
+      break;
+    }
+
+    double chosenSample = nominalSample;
+    if (onsets !is null && onsetCount > 0) {
+      double bestDist = snapWindowSamples + 1.0;
+      double bestStrength = -1.0;
+      for (size_t j = 0; j < onsetCount; ++j) {
+        double dist = fabs(cast(double)onsets[j].sample_pos - nominalSample);
+        if (dist <= snapWindowSamples) {
+          // Prefer closer onset, breaking ties by onset strength.
+          if (dist < bestDist - 1e-6 || (fabs(dist - bestDist) <= 1e-6 &&
+              onsets[j].strength > bestStrength)) {
+            bestDist = dist;
+            bestStrength = onsets[j].strength;
+            chosenSample = cast(double)onsets[j].sample_pos;
+          }
+        }
+      }
+    }
+
+    // Ensure strictly increasing sample_pos.
+    if (chosenSample <= lastSamplePos + 1.0) {
+      chosenSample = nominalSample;
+      if (chosenSample <= lastSamplePos + 1.0) {
+        break;
+      }
+    }
+
+    outMarkers[written].sample_pos = chosenSample;
+    outMarkers[written].beat_pos = beat;
+    lastSamplePos = chosenSample;
+    written++;
+  }
+
+  if (onsets !is null) {
+    free(onsets);
+  }
+  return written;
+}
+
+extern (C) @nogc nothrow {
+  size_t d_detect_audio_onsets(const(float)* srcInterleaved, size_t srcFrames,
+      int numChannels, double sampleRate,
+      double sensitivity, double minIoiSec, OnsetEvent* outEvents, size_t maxOut) {
+    return detectOnsets(srcInterleaved, srcFrames, numChannels, sampleRate,
+        sensitivity, minIoiSec, outEvents, maxOut);
+  }
+
+  TempoDetectResult d_detect_audio_tempo_bpm(const(float)* srcInterleaved,
+      size_t srcFrames,
+      int numChannels, double sampleRate, double minBpm, double maxBpm) {
+    return detectTempoBpm(srcInterleaved, srcFrames, numChannels, sampleRate, minBpm,
+        maxBpm);
+  }
+
+  size_t d_build_auto_warp_markers(const(float)* srcInterleaved,
+      size_t srcFrames, int numChannels, double sampleRate,
+      double detectedBpm, double firstBeatSec,
+      double beatsPerMarker, bool snapToOnsets, AnalysisWarpMarker* outMarkers, size_t maxOut) {
+    return buildAutoWarpMarkers(srcInterleaved, srcFrames, numChannels,
+        sampleRate, detectedBpm,
+        firstBeatSec, beatsPerMarker, snapToOnsets, outMarkers, maxOut);
+  }
+}
+
+version (unittest) {
+  /// Helper: synthesize a stereo 4-on-the-floor kick + snare pattern at exact `bpm`.
+  private void synthesizeBeatPattern(float* buf, size_t frames, double sr,
+      double bpm, double phaseOffsetSec = 0.0) @nogc nothrow {
+    for (size_t i = 0; i < frames * 2; ++i)
+      buf[i] = 0.0f;
+
+    double beatSec = 60.0 / bpm;
+    for (int beatIdx = 0;; ++beatIdx) {
+      double t0 = phaseOffsetSec + cast(double)beatIdx * beatSec;
+      size_t startFrame = cast(size_t)round(t0 * sr);
+      if (startFrame >= frames)
+        break;
+
+      // Kick drum on every beat (pitch-swept sine 140Hz -> 45Hz, 90ms decay).
+      size_t hitLen = cast(size_t)(0.09 * sr);
+      bool isBackbeat = (beatIdx % 2 == 1);
+      for (size_t s = 0; s < hitLen && startFrame + s < frames; ++s) {
+        double dt = cast(double)s / sr;
+        double env = exp(-dt * 38.0);
+        double freq = 45.0 + 95.0 * exp(-dt * 45.0);
+        double sig = 0.85 * env * sin(2.0 * PI * freq * dt);
+        if (isBackbeat) {
+          // Add mid-band transient crack for snare on beats 2 & 4.
+          double snareEnv = exp(-dt * 55.0);
+          sig += 0.35 * snareEnv * sin(2.0 * PI * 920.0 * dt);
+        }
+        buf[(startFrame + s) * 2] += cast(float)sig;
+        buf[(startFrame + s) * 2 + 1] += cast(float)sig;
+      }
+    }
+  }
+
+  @nogc nothrow unittest {
+    const double SR = 44100.0;
+    const size_t FRAMES = 44100 * 8; // 8 seconds
+    float* buf = cast(float*)malloc(FRAMES * 2 * float.sizeof);
+    assert(buf !is null);
+    scope (exit)
+      free(buf);
+
+    // 1. Test BPM accuracy across 5 musical tempos (90, 120, 128, 140, 174 BPM).
+    immutable double[5] targetBpms = [90.0, 120.0, 128.0, 140.0, 174.0];
+    foreach (target; targetBpms) {
+      synthesizeBeatPattern(buf, FRAMES, SR, target, 0.0);
+      TempoDetectResult r = detectTempoBpm(buf, FRAMES, 2, SR);
+      assert(fabs(r.bpm - target) < 0.75);
+      assert(r.confidence > 0.35);
+      assert(r.first_beat_sec < 0.05 || fabs(r.first_beat_sec - (60.0 / target)) < 0.05);
+    }
+
+    // 2. Test non-zero phase offset detection (120 BPM shifted by 0.15s).
+    synthesizeBeatPattern(buf, FRAMES, SR, 120.0, 0.15);
+    TempoDetectResult shifted = detectTempoBpm(buf, FRAMES, 2, SR);
+    assert(fabs(shifted.bpm - 120.0) < 0.75);
+    assert(fabs(shifted.first_beat_sec - 0.15) < 0.03);
+
+    // 3. Test onset detection count & timing on 120 BPM (8s = 16 beats).
+    synthesizeBeatPattern(buf, FRAMES, SR, 120.0, 0.05);
+    OnsetEvent[64] onsets;
+    size_t nOnsets = detectOnsets(buf, FRAMES, 2, SR, 0.5, 0.08, onsets.ptr, 64);
+    assert(nOnsets >= 14 && nOnsets <= 18);
+    assert(fabs(onsets[0].time_sec - 0.05) < 0.025);
+
+    // 4. Test auto-warp marker builder with onset snapping.
+    AnalysisWarpMarker[32] markers;
+    size_t nMarkers = buildAutoWarpMarkers(buf, FRAMES, 2, SR, 120.0, 0.05,
+        4.0, true, markers.ptr, 32);
+    assert(nMarkers == 4);
+    for (size_t i = 1; i < nMarkers; ++i) {
+      assert(markers[i].sample_pos > markers[i - 1].sample_pos);
+      assert(markers[i].beat_pos > markers[i - 1].beat_pos);
+    }
+
+    // 5. Silence & short-buffer safety (no NaN/Inf, returns safe fallback).
+    for (size_t i = 0; i < FRAMES * 2; ++i)
+      buf[i] = 0.0f;
+    TempoDetectResult silent = detectTempoBpm(buf, FRAMES, 2, SR);
+    assert(silent.bpm == 120.0);
+    assert(silent.confidence == 0.0);
+    size_t silentOnsets = detectOnsets(buf, FRAMES, 2, SR, 0.5, 0.05, onsets.ptr, 64);
+    assert(silentOnsets == 0);
+
+    TempoDetectResult shortRes = detectTempoBpm(buf, 512, 2, SR);
+    assert(shortRes.bpm == 120.0);
+    assert(shortRes.confidence == 0.0);
+  }
+}

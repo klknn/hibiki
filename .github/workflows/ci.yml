@@ -2,22 +2,24 @@ name: CI
 
 on:
   push:
-    branches: [main, experimental, refactor-gui]
+    branches: [main]
   pull_request:
     branches: [main]
 
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
-  build-and-test:
+  d-engine-and-gui:
     strategy:
       fail-fast: false
       matrix:
         include:
-          - os: ubuntu-24.04
-            name: Linux (x64)
           - os: macos-latest
-            name: macOS (x64)
-          - os: windows-latest
-            name: Windows (x64)
+            name: macOS (ARM64) — D GUI & Engine
+          - os: ubuntu-24.04
+            name: Linux (x64) — D GUI & Engine
 
     name: ${{ matrix.name }}
     runs-on: ${{ matrix.os }}
@@ -25,23 +27,97 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      # Install platform-specific dependencies
       - name: Install dependencies (Linux)
         if: runner.os == 'Linux'
         run: |
           sudo apt-get update
-          sudo apt-get install -y libasound2-dev libx11-dev libxcursor-dev
+          sudo apt-get install -y \
+            libasound2-dev \
+            libx11-dev \
+            libxcursor-dev \
+            libfreetype-dev \
+            libfontconfig1-dev \
+            libgl1-mesa-dev
 
-      # Cache Bazel build artifacts
+      - name: Install dependencies (macOS)
+        if: runner.os == 'macOS'
+        run: |
+          brew list freetype >/dev/null 2>&1 || brew install freetype
+
       - name: Cache Bazel
         uses: actions/cache@v4
         with:
           path: |
             ~/.cache/bazel
             ~/.cache/bazelisk
-          key: bazel-${{ runner.os }}-${{ hashFiles('MODULE.bazel', 'MODULE.bazel.lock') }}
+          key: bazel-d-${{ runner.os }}-${{ hashFiles('MODULE.bazel', 'MODULE.bazel.lock', 'tools/d_rules/defs.bzl') }}
           restore-keys: |
-            bazel-${{ runner.os }}-
+            bazel-d-${{ runner.os }}-
+
+      - name: Build hbk-play and hibiki_gui
+        run: |
+          bazel build -c opt --enable_platform_specific_config \
+            //engine:hbk-play \
+            //gui_d:hibiki_gui
+
+      - name: Run D & C++ test suite
+        run: |
+          bazel test -c opt --enable_platform_specific_config --test_output=errors \
+            //gui_d:all \
+            //engine/... \
+            //pb:pb_d_interop_test \
+            //dproto:all \
+            //tools/d_rules:all
+
+      - name: Run coverage & write summary
+        if: runner.os == 'macOS'
+        run: |
+          echo "### Hibiki D Coverage Summary" >> "$GITHUB_STEP_SUMMARY"
+          echo '```' >> "$GITHUB_STEP_SUMMARY"
+          ./tools/coverage.sh //gui_d:all //engine/core:core_d_test //dproto:all //pb:pb_d_interop_test | tee -a "$GITHUB_STEP_SUMMARY"
+          echo '```' >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload coverage to Codecov
+        if: runner.os == 'macOS'
+        uses: codecov/codecov-action@v5
+        with:
+          files: bazel-out/_coverage/_coverage_report.dat
+          fail_ci_if_error: false
+        env:
+          CODECOV_TOKEN: ${{ secrets.CODECOV_TOKEN }}
+
+  java-legacy:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-24.04
+            name: Linux (x64) — Java Swing Legacy
+          - os: windows-latest
+            name: Windows (x64) — Java Swing Legacy
+
+    name: ${{ matrix.name }}
+    runs-on: ${{ matrix.os }}
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install dependencies (Linux)
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libasound2-dev libx11-dev libxcursor-dev
+
+      - name: Cache Bazel
+        if: runner.os != 'Windows'
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cache/bazel
+            ~/.cache/bazelisk
+          key: bazel-java-${{ runner.os }}-${{ hashFiles('MODULE.bazel', 'MODULE.bazel.lock') }}
+          restore-keys: |
+            bazel-java-${{ runner.os }}-
 
       - name: Cache Bazel (Windows)
         if: runner.os == 'Windows'
@@ -53,24 +129,7 @@ jobs:
           restore-keys: |
             bazel-windows-
 
-      # Build
-      - name: Build
-        run: bazel build -c opt --enable_platform_specific_config //:hibiki-gui-java
-
-      # Test
-      - name: Run tests
-        run: bazel test -c opt --enable_platform_specific_config //:all --test_output=all
-
-      # Coverage (Linux only — generates LCOV for Codecov)
-      - name: Run coverage
-        if: runner.os == 'Linux'
-        run: bazel coverage -c opt --enable_platform_specific_config :all --combined_report=lcov
-
-      - name: Upload to Codecov
-        if: runner.os == 'Linux'
-        uses: codecov/codecov-action@v5
-        with:
-          files: bazel-out/_coverage/_coverage_report.dat
-          fail_ci_if_error: false
-        env:
-          CODECOV_TOKEN: ${{ secrets.CODECOV_TOKEN }}
+      - name: Build & test Java targets
+        run: |
+          bazel build -c opt --enable_platform_specific_config //:hibiki-gui-java
+          bazel test -c opt --enable_platform_specific_config //:all --test_output=errors

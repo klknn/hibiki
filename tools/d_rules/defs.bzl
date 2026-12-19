@@ -20,6 +20,13 @@ def _is_macos(ctx):
         ctx.attr._macos_constraint[platform_common.ConstraintValueInfo],
     )
 
+def _should_instrument_d(ctx):
+    return (
+        ctx.configuration.coverage_enabled and
+        not ctx.attr.betterc and
+        ctx.label.workspace_root == ""
+    )
+
 def _common_ldc_flags(ctx, import_dirs, string_import_dirs = [], d_versions = []):
     flags = [
         "-oq",
@@ -32,6 +39,8 @@ def _common_ldc_flags(ctx, import_dirs, string_import_dirs = [], d_versions = []
         flags.extend(["-O3", "-release", "-enable-inlining", "-boundscheck=safeonly"])
     if ctx.attr.betterc:
         flags.append("-betterC")
+    if _should_instrument_d(ctx):
+        flags.append("--cov")
     for imp in import_dirs:
         if imp:
             flags.append("-I=" + imp)
@@ -171,10 +180,96 @@ def _d_library_impl(ctx):
             betterc = ctx.attr.betterc,
         ),
         merged_cc_info,
+        coverage_common.instrumented_files_info(
+            ctx,
+            source_attributes = ["srcs"],
+            dependency_attributes = ["deps"],
+            extensions = ["d"],
+        ),
     ]
 
+_D_COV_WRAPPER_TEMPLATE = """#!/usr/bin/env bash
+set -uo pipefail
+
+BIN="{bin_short_path}"
+if [[ ! -x "$BIN" && -n "${{RUNFILES_DIR:-}}" ]]; then
+  BIN="$RUNFILES_DIR/_main/{bin_short_path}"
+fi
+
+COV_DIR="$(mktemp -d "${{TEST_TMPDIR:-/tmp}}/dcov.XXXXXX")"
+"$BIN" --DRT-covopt="dstpath:$COV_DIR merge:1" "$@"
+TEST_EXIT=$?
+
+if [[ -n "${{COVERAGE_OUTPUT_FILE:-}}" ]]; then
+  python3 - "$COV_DIR" "$PWD" "$COVERAGE_OUTPUT_FILE" <<'PYEOF'
+import glob
+import os
+import re
+import sys
+
+cov_dir, cwd, out_file = sys.argv[1], sys.argv[2], sys.argv[3]
+lst_files = sorted(set(glob.glob(os.path.join(cov_dir, "*.lst")) + glob.glob(os.path.join(cwd, "*.lst"))))
+
+# Merge line counts across multiple .lst files referencing the same source file.
+merged = {{}}
+footer_re = re.compile(r"^(.+?)\\s+(?:is \\d+% covered|has no code)\\s*$")
+
+for lst in lst_files:
+    try:
+        if os.path.getsize(lst) == 0:
+            continue
+        with open(lst, "r", encoding="utf-8", errors="replace") as f:
+            lines = f.read().splitlines()
+    except OSError:
+        continue
+    if not lines:
+        continue
+    m = footer_re.match(lines[-1])
+    if not m:
+        continue
+    src_path = m.group(1).strip()
+    if src_path.startswith("./"):
+        src_path = src_path[2:]
+    # Skip external / generated / absolute paths outside the workspace.
+    if os.path.isabs(src_path) or src_path.startswith("external/") or src_path.startswith("bazel-out/"):
+        continue
+    counts = merged.setdefault(src_path, {{}})
+    for idx, line in enumerate(lines[:-1], start=1):
+        sep = line.find("|")
+        if sep < 0:
+            continue
+        prefix = line[:sep].strip()
+        if not prefix:
+            continue
+        if prefix.isdigit():
+            hits = int(prefix)
+            counts[idx] = counts.get(idx, 0) + hits
+
+if merged:
+    os.makedirs(os.path.dirname(os.path.abspath(out_file)), exist_ok=True)
+    with open(out_file, "a", encoding="utf-8") as out:
+        for src_path in sorted(merged):
+            counts = merged[src_path]
+            if not counts:
+                continue
+            out.write(f"TN:\\nSF:{{src_path}}\\n")
+            lh = 0
+            for lineno in sorted(counts):
+                hits = counts[lineno]
+                if hits > 0:
+                    lh += 1
+                out.write(f"DA:{{lineno}},{{hits}}\\n")
+            out.write(f"LF:{{len(counts)}}\\nLH:{{lh}}\\nend_of_record\\n")
+PYEOF
+fi
+
+rm -rf "$COV_DIR"
+exit $TEST_EXIT
+"""
+
 def _link_d_executable(ctx, is_test):
-    out_bin = ctx.actions.declare_file(ctx.label.name)
+    use_cov_wrapper = is_test and ctx.configuration.coverage_enabled
+    out_bin = ctx.actions.declare_file(ctx.label.name + (".bin" if use_cov_wrapper else ""))
     all_srcs, all_imports, all_str_imports, all_str_dirs, all_versions, dep_cc_infos = _collect_deps(ctx)
 
     args = ctx.actions.args()
@@ -212,6 +307,9 @@ def _link_d_executable(ctx, is_test):
                             continue
                         args.add("-L=" + subflag)
 
+    if ctx.configuration.coverage_enabled:
+        args.add("-Xcc=--coverage")
+
     if _is_macos(ctx):
         args.add("-L=-lc++")
     else:
@@ -235,7 +333,25 @@ def _link_d_executable(ctx, is_test):
         use_default_shell_env = True,
     )
 
-    runfiles = ctx.runfiles(files = ctx.files.data)
+    extra_runfiles = []
+    executable = out_bin
+    default_files = [out_bin]
+    if use_cov_wrapper:
+        wrapper = ctx.actions.declare_file(ctx.label.name)
+        ctx.actions.write(
+            output = wrapper,
+            is_executable = True,
+            content = _D_COV_WRAPPER_TEMPLATE.format(bin_short_path = out_bin.short_path),
+        )
+        executable = wrapper
+        default_files = [wrapper, out_bin]
+        extra_runfiles.append(out_bin)
+    if ctx.configuration.coverage_enabled:
+        for src in all_srcs.to_list():
+            if src.is_source:
+                extra_runfiles.append(src)
+
+    runfiles = ctx.runfiles(files = ctx.files.data + extra_runfiles)
     for d in ctx.attr.data:
         runfiles = runfiles.merge(d[DefaultInfo].default_runfiles)
     for dep in ctx.attr.deps:
@@ -243,8 +359,8 @@ def _link_d_executable(ctx, is_test):
 
     return [
         DefaultInfo(
-            executable = out_bin,
-            files = depset([out_bin]),
+            executable = executable,
+            files = depset(default_files),
             runfiles = runfiles,
         ),
         DInfo(
@@ -254,6 +370,12 @@ def _link_d_executable(ctx, is_test):
             string_import_dirs = all_str_dirs,
             d_versions = all_versions,
             betterc = ctx.attr.betterc,
+        ),
+        coverage_common.instrumented_files_info(
+            ctx,
+            source_attributes = ["srcs"],
+            dependency_attributes = ["deps"],
+            extensions = ["d"],
         ),
     ]
 

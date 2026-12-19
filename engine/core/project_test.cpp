@@ -3608,4 +3608,142 @@ TEST_F(ProjectTest, MidiEffectsChainRunsBeforeGeneratorAndRoundTrips) {
   EXPECT_EQ(rec_ptr->recorded_pitches, expected);
 }
 
+TEST_F(ProjectTest, AutoCrossfadeProducesConstantPowerOverlap) {
+  hibiki::ProjectState state;
+  state.bpm = 120.0;
+  state.sample_rate = 48000.0;
+  state.playback_mode = hibiki::SequencerPlaybackMode::SONG;
+
+  auto* trk = hibiki::GetOrCreateTrack(state, 0);
+  trk->volume = 1.0f;
+
+  // Clip A: [0.0, 1.0] sec, sine wave 480 Hz (amplitude 0.5)
+  // Clip B: [0.5, 1.5] sec, cosine wave 480 Hz (amplitude 0.5, orthogonal to
+  // A!) Because sin & cos are orthogonal, an exact equal-power crossfade
+  // cos(u*pi/2)*A + sin(u*pi/2)*B has constant instantaneous amplitude = 0.5
+  // across the entire overlap window [0.5, 1.0]!
+  const int sr = 48000;
+  auto makeClip = [&](double start_sec, bool use_cos) {
+    auto tc = std::make_unique<hibiki::TimelineClip>();
+    tc->clip_id = state.allocEntityId();
+    tc->clip = std::make_unique<hibiki::Clip>();
+    tc->clip->type = hibiki::Clip::Type::AUDIO;
+    tc->clip->num_channels = 2;
+    tc->start_time_sec = start_sec;
+    tc->duration_sec = 1.0;
+    tc->clip->duration_sec = 1.0;
+    tc->clip->audio_data.resize(static_cast<size_t>(sr) * 2, 0.0f);
+    for (int i = 0; i < sr; ++i) {
+      double ph = 2.0 * 3.14159265358979323846 * 480.0 * i / sr;
+      float v =
+          static_cast<float>(0.5 * (use_cos ? std::cos(ph) : std::sin(ph)));
+      tc->clip->audio_data[i * 2] = v;
+      tc->clip->audio_data[i * 2 + 1] = v;
+    }
+    return tc;
+  };
+  trk->timeline_clips.push_back(makeClip(0.0, false));
+  trk->timeline_clips.push_back(makeClip(0.5, true));
+
+  const int bs = 480;  // 10 ms blocks (exact 4.8 cycles of 480 Hz ->
+                       // 480/100=4.8, let's use 1000=10 cycles)
+  (void)bs;
+  const int block = 1000;
+  hibiki::RenderProjectWorkspace ws;
+  ws.reserve(block);
+  hibiki::HostProcessContext ctx{};
+  ctx.sampleRate = 48000.0;
+  ctx.tempo = 120.0;
+  hibiki::RenderBlockOptions opts;
+  opts.cur_bpm = 120.0;
+  opts.sample_rate = 48000.0f;
+  opts.cur_playing = true;
+
+  auto measureRmsAt = [&](double t_sec) {
+    opts.cur_playhead_sec = t_sec;
+    hibiki::RenderProjectAudioBlock(state, ctx, ws, block, opts);
+    double sum_sq = 0.0;
+    for (int i = 0; i < block; ++i) {
+      sum_sq += ws.mixBufferL[i] * ws.mixBufferL[i];
+    }
+    return std::sqrt(sum_sq / block);
+  };
+
+  const double rms_before = measureRmsAt(0.2);   // Clip A only
+  const double rms_mid_xf = measureRmsAt(0.75);  // Midpoint of auto-crossfade
+  const double rms_after = measureRmsAt(1.2);    // Clip B only
+
+  // Constant-power crossfade maintains identical RMS across before, midpoint,
+  // and after.
+  EXPECT_GT(rms_before, 0.15);
+  EXPECT_NEAR(rms_mid_xf, rms_before, 1e-4);
+  EXPECT_NEAR(rms_after, rms_before, 1e-4);
+}
+
+TEST_F(ProjectTest, ClipFadeCurvesGainAndReverseRenderAndRoundTrip) {
+  hibiki::ProjectState state;
+  state.bpm = 120.0;
+  state.sample_rate = 48000.0;
+  state.playback_mode = hibiki::SequencerPlaybackMode::SONG;
+
+  auto* trk = hibiki::GetOrCreateTrack(state, 0);
+  trk->volume = 1.0f;
+
+  auto tc = std::make_unique<hibiki::TimelineClip>();
+  tc->clip_id = state.allocEntityId();
+  tc->clip = std::make_unique<hibiki::Clip>();
+  tc->clip->type = hibiki::Clip::Type::AUDIO;
+  tc->clip->num_channels = 2;
+  tc->start_time_sec = 0.0;
+  tc->duration_sec = 1.0;
+  tc->clip->duration_sec = 1.0;
+  tc->fade_curve = 2;     // S_CURVE
+  tc->gain_db = 6.0206f;  // ~2.0x linear
+  tc->reversed = true;
+  // Ramp from 0.0 to 0.5 over 1.0s
+  const int sr = 48000;
+  tc->clip->audio_data.resize(static_cast<size_t>(sr) * 2, 0.0f);
+  for (int i = 0; i < sr; ++i) {
+    float v = static_cast<float>(0.5 * i / (sr - 1));
+    tc->clip->audio_data[i * 2] = v;
+    tc->clip->audio_data[i * 2 + 1] = v;
+  }
+  trk->timeline_clips.push_back(std::move(tc));
+
+  // Verify proto serialization round-trip preserves fade_curve, gain_db,
+  // reversed.
+  auto data = hibiki::CaptureProjectState(state);
+  hibiki::ProjectState restored;
+  restored.sample_rate = 48000.0;
+  ASSERT_THAT(hibiki::ApplyProjectState(restored, data), IsOk());
+  ASSERT_EQ(restored.tracks[0]->timeline_clips.size(), 1u);
+  EXPECT_EQ(restored.tracks[0]->timeline_clips[0]->fade_curve, 2);
+  EXPECT_NEAR(restored.tracks[0]->timeline_clips[0]->gain_db, 6.0206f, 1e-3f);
+  EXPECT_TRUE(restored.tracks[0]->timeline_clips[0]->reversed);
+
+  // Render first block at t=0.0: reversed ramp starts at 0.5, scaled by +6dB
+  // (2x) through center pan law (1/sqrt(2)) and default master volume (0.82) ->
+  // ~0.58.
+  const int block = 256;
+  hibiki::RenderProjectWorkspace ws;
+  ws.reserve(block);
+  hibiki::HostProcessContext ctx{};
+  ctx.sampleRate = 48000.0;
+  ctx.tempo = 120.0;
+  hibiki::RenderBlockOptions opts;
+  opts.cur_bpm = 120.0;
+  opts.sample_rate = 48000.0f;
+  opts.cur_playing = true;
+  opts.cur_playhead_sec = 0.0;
+  hibiki::RenderProjectAudioBlock(state, ctx, ws, block, opts);
+  const double boosted_s0 = ws.mixBufferL[0];
+  EXPECT_GT(boosted_s0, 0.5);
+  EXPECT_GT(boosted_s0, ws.mixBufferL[block - 1]);
+
+  // Verify 0 dB produces exact 0.5x amplitude of +6.0206 dB.
+  state.tracks[0]->timeline_clips[0]->gain_db = 0.0f;
+  hibiki::RenderProjectAudioBlock(state, ctx, ws, block, opts);
+  EXPECT_NEAR(boosted_s0 / ws.mixBufferL[0], 2.0, 0.01);
+}
+
 }  // namespace hibiki

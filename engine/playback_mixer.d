@@ -139,6 +139,117 @@ void processMasterOutput(const(double)[] masterL, const(double)[] masterR,
   peakR = pR;
 }
 
+/// Evaluates a normalized fade gain curve for `t in [0.0, 1.0]` where `t = 0` is silent edge
+/// and `t = 1` is full unity level.
+/// Curve types match `pb.core.FadeCurveType`:
+///   0 = EQUAL_POWER (`sin(t * pi/2)` — complementary `cos`/`sin` crossfade satisfies gA^2 + gB^2 = 1)
+///   1 = LINEAR (`t`)
+///   2 = S_CURVE (`0.5 - 0.5 * cos(t * pi)`)
+///   3 = LOG_EXP (`10^(-60 * (1 - t) / 20)`)
+double evalFadeCurve(double t, int curveType) @nogc nothrow @safe {
+  import core.stdc.math : cos, pow, sin;
+
+  if (t <= 0.0)
+    return 0.0;
+  if (t >= 1.0)
+    return 1.0;
+  enum double PI = 3.14159265358979323846;
+  switch (curveType) {
+  case 1: // LINEAR
+    return t;
+  case 2: // S_CURVE
+    return 0.5 - 0.5 * cos(t * PI);
+  case 3: // LOG_EXP
+    return pow(10.0, -60.0 * (1.0 - t) / 20.0);
+  case 0: // EQUAL_POWER
+  default:
+    return sin(t * (PI * 0.5));
+  }
+}
+
+/// Renders a mono or interleaved-stereo audio clip block into stereo track buffers,
+/// applying optional loop wrapping, fade curves, automatic overlap crossfades,
+/// non-destructive gain, and reverse playback.
+void renderAudioClipBlockEx(const(float)[] audioData, int numChannels,
+    bool isLoop, int trimSamples, int startSample,
+    int loopLen, double clipLocalTime, double clipDuration, double fadeInSec,
+    double fadeOutSec, int fadeCurveType,
+    double xfadeInSec, double xfadeOutSec,
+    double gainLinear, bool reversed, double sampleRate, double[] bufferL, double[] bufferR) @nogc nothrow @safe {
+  if (audioData.length == 0 || sampleRate <= 0.0 || numChannels <= 0)
+    return;
+  const int totalFrames = cast(int)(audioData.length / cast(size_t)numChannels);
+  if (totalFrames <= 0)
+    return;
+  size_t blockSize = bufferL.length < bufferR.length ? bufferL.length : bufferR
+    .length;
+  const double invSr = 1.0 / sampleRate;
+
+  foreach (i; 0 .. blockSize) {
+    const double sampleTimeInClip = clipLocalTime + cast(double)i * invSr;
+    if (sampleTimeInClip < 0.0)
+      continue;
+    if (clipDuration > 0.0 && sampleTimeInClip >= clipDuration)
+      break;
+    int samplePos = startSample + cast(int)i;
+    if (samplePos < 0)
+      continue;
+    if (isLoop && loopLen > 0) {
+      int rel = (samplePos - trimSamples) % loopLen;
+      if (rel < 0)
+        rel += loopLen;
+      samplePos = trimSamples + rel;
+    }
+    if (reversed) {
+      samplePos = (totalFrames - 1) - samplePos;
+      if (samplePos < 0 || samplePos >= totalFrames)
+        continue;
+    }
+
+    double fadeGain = gainLinear;
+    // Fade-in & automatic overlap crossfade-in (continuous min of both envelopes)
+    double inGain = 1.0;
+    if (fadeInSec > 0.0 && sampleTimeInClip < fadeInSec) {
+      inGain = evalFadeCurve(sampleTimeInClip / fadeInSec, fadeCurveType);
+    }
+    if (xfadeInSec > 0.0 && sampleTimeInClip < xfadeInSec) {
+      double xf = evalFadeCurve(sampleTimeInClip / xfadeInSec, 0);
+      if (xf < inGain)
+        inGain = xf;
+    }
+    fadeGain *= inGain;
+
+    // Fade-out & automatic overlap crossfade-out (continuous min of both envelopes)
+    double outGain = 1.0;
+    if (fadeOutSec > 0.0 && sampleTimeInClip > clipDuration - fadeOutSec) {
+      double t = (clipDuration - sampleTimeInClip) / fadeOutSec;
+      outGain = evalFadeCurve(t, fadeCurveType);
+    }
+    if (xfadeOutSec > 0.0 && sampleTimeInClip > clipDuration - xfadeOutSec) {
+      double t = (clipDuration - sampleTimeInClip) / xfadeOutSec;
+      double xf = evalFadeCurve(t, 0);
+      if (xf < outGain)
+        outGain = xf;
+    }
+    fadeGain *= outGain;
+
+    if (numChannels == 2) {
+      size_t idx = cast(size_t)samplePos * 2;
+      if (idx + 1 < audioData.length) {
+        bufferL[i] += audioData[idx] * fadeGain;
+        bufferR[i] += audioData[idx + 1] * fadeGain;
+      }
+    } else if (numChannels == 1) {
+      size_t idx = cast(size_t)samplePos;
+      if (idx < audioData.length) {
+        double s = audioData[idx] * fadeGain;
+        bufferL[i] += s;
+        bufferR[i] += s;
+      }
+    }
+  }
+}
+
 /// Renders a mono or interleaved-stereo audio clip block into stereo track buffers,
 /// applying optional loop wrapping and exponential dB fade-in / fade-out.
 void renderAudioClipBlock(const(float)[] audioData, int numChannels, bool isLoop,
@@ -339,6 +450,27 @@ extern (C++) {
         trimSamples, startSample, loopLen, clipLocalTime,
         clipDuration, fadeInSec, fadeOutSec, sampleRate,
         bufferL[0 .. blockSize], bufferR[0 .. blockSize]);
+  }
+
+  double d_eval_fade_curve(double t, int curveType) @nogc nothrow {
+    return evalFadeCurve(t, curveType);
+  }
+
+  void d_render_audio_clip_block_ex(const(float)* audioData, int audioLen,
+      int numChannels, bool isLoop, int trimSamples,
+      int startSample, int loopLen, double clipLocalTime, double clipDuration,
+      double fadeInSec, double fadeOutSec,
+      int fadeCurveType, double xfadeInSec,
+      double xfadeOutSec, double gainLinear, bool reversed, double sampleRate,
+      double* bufferL, double* bufferR, int blockSize) @nogc nothrow {
+    if (!audioData || audioLen <= 0 || !bufferL || !bufferR || blockSize <= 0)
+      return;
+    renderAudioClipBlockEx(audioData[0 .. audioLen], numChannels, isLoop,
+        trimSamples, startSample, loopLen,
+        clipLocalTime, clipDuration,
+        fadeInSec, fadeOutSec, fadeCurveType, xfadeInSec, xfadeOutSec,
+        gainLinear,
+        reversed, sampleRate, bufferL[0 .. blockSize], bufferR[0 .. blockSize]);
   }
 
   void d_accumulate_aux_send(const(double)* srcL, const(double)* srcR,

@@ -633,6 +633,7 @@ void handleTrackCmd(const pb::commands::TrackCmd& cmd, ProjectState& state,
                                                          cidx, *tc);
           tc->fade_in_sec = std::max(0.0, (double)fade_in);
           tc->fade_out_sec = std::max(0.0, (double)fade_out);
+          tc->fade_curve = static_cast<int>(cmd.fade_curve());
           auto new_s = captureTimelineClipTransformState(tidx, track->track_id,
                                                          cidx, *tc);
 
@@ -1443,6 +1444,45 @@ void handleTrackCmd(const pb::commands::TrackCmd& cmd, ProjectState& state,
       }
       commitClipDiff(state, tidx, cidx);
       sendAck("AUTO_WARP_CLIP", true);
+      break;
+    }
+    case pb::commands::TrackCmd::ACTION_SET_CLIP_DSP: {
+      std::lock_guard<std::mutex> lock(state.tracks_mutex);
+      auto it = state.tracks.find(tidx);
+      if (it == state.tracks.end() || !it->second) {
+        sendAck("SET_CLIP_DSP", false);
+        break;
+      }
+      auto* track = it->second.get();
+      int cidx = static_cast<int>(cmd.target().timeline_clip());
+      if (cidx < 0 || cidx >= static_cast<int>(track->timeline_clips.size()) ||
+          !track->timeline_clips[cidx]) {
+        sendAck("SET_CLIP_DSP", false);
+        break;
+      }
+      auto& tc = track->timeline_clips[cidx];
+      if (tc->clip_id == 0) tc->clip_id = state.allocEntityId();
+      pb::core::TimelineClip old_tc_proto = BuildTimelineClipProto(cidx, *tc);
+      tc->gain_db = std::max(-24.0f, std::min(24.0f, cmd.clip_gain_db()));
+      tc->reversed = cmd.flag();
+      {
+        pb::history::UndoTransaction tx;
+        tx.set_label("Set Clip Gain/Reverse");
+        tx.set_timestamp_ms(currentTimestampMs());
+        tx.set_coalesce_key("clip_dsp:" + std::to_string(tc->clip_id));
+        auto* cop = tx.add_ops()->mutable_clip_entity();
+        cop->set_track_index(static_cast<uint32_t>(tidx));
+        cop->set_track_id(track->track_id);
+        cop->set_session_slot(-1);
+        cop->set_lane_index(-1);
+        cop->set_clip_index(static_cast<uint32_t>(cidx));
+        cop->set_clip_id(tc->clip_id);
+        *cop->mutable_old_timeline_clip() = std::move(old_tc_proto);
+        *cop->mutable_new_timeline_clip() = BuildTimelineClipProto(cidx, *tc);
+        history.pushTransaction(std::move(tx));
+      }
+      commitClipDiff(state, tidx, cidx);
+      sendAck("SET_CLIP_DSP", true);
       break;
     }
     case pb::commands::TrackCmd::ACTION_FREEZE_TRACK: {

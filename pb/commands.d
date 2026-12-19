@@ -70,6 +70,7 @@ struct TrackCmd {
     ACTION_UNFREEZE_TRACK = 30,
     ACTION_BOUNCE_TRACK_IN_PLACE = 31,
     ACTION_AUTO_WARP_CLIP = 32,
+    ACTION_SET_CLIP_DSP = 33,
   }
 
   @ProtoField(1) Action action = Action.ACTION_UNSPECIFIED;
@@ -96,6 +97,9 @@ struct TrackCmd {
   @ProtoField(23) float pitch_semitones = 0.0f;
   @ProtoField(24) pb.core.WarpMarker[] warp_markers;
   @ProtoField(25) string cache_dir;
+  @ProtoField(26) pb.core.FadeCurveType fade_curve = pb.core.FadeCurveType
+    .FADE_CURVE_EQUAL_POWER;
+  @ProtoField(27) float clip_gain_db = 0.0f;
 }
 
 struct PluginCmd {

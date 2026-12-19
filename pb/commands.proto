@@ -80,6 +80,8 @@ message TrackCmd {
         31;  // Undoable track bounce in place (Phase 6)
     ACTION_AUTO_WARP_CLIP =
         32;  // Detect audio clip BPM & populate auto-warp markers
+    ACTION_SET_CLIP_DSP =
+        33;  // Set non-destructive clip gain_db and reversed flag
   }
   Action action = 1;
   hibiki.pb.core.EntityRef target = 2;
@@ -106,6 +108,8 @@ message TrackCmd {
   float pitch_semitones = 23;
   repeated hibiki.pb.core.WarpMarker warp_markers = 24;
   string cache_dir = 25;  // Optional cache/output directory override
+  hibiki.pb.core.FadeCurveType fade_curve = 26;  // Fade/crossfade curve shape
+  float clip_gain_db = 27;                       // Clip gain [-24, +24] dB
 }
 
 message PluginCmd {

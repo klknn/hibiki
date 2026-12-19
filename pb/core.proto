@@ -132,6 +132,15 @@ enum WarpMode {
   WARP_MODE_RESAMPLE = 1;
   WARP_MODE_BEATS_TRANSIENT = 2;
   WARP_MODE_TONAL_STRETCH = 3;
+  WARP_MODE_COMPLEX = 4;
+}
+
+// Non-destructive clip fade & crossfade curve shape.
+enum FadeCurveType {
+  FADE_CURVE_EQUAL_POWER = 0;  // sin/cos constant-power (default)
+  FADE_CURVE_LINEAR = 1;       // Linear amplitude ramp
+  FADE_CURVE_S_CURVE = 2;      // Smooth cosine S-curve
+  FADE_CURVE_LOG_EXP = 3;      // Exponential -60 dB taper
 }
 
 // Piecewise anchor mapping a source audio sample position to a musical beat
@@ -172,6 +181,9 @@ message TimelineClip {
   float pitch_semitones = 15;             // Independent pitch shift [-24, +24]
   repeated WarpMarker warp_markers = 16;  // Piecewise sample_pos <-> beat_pos
   repeated ClipAutomationLane clip_automation_lanes = 17;
+  FadeCurveType fade_curve = 18;  // Fade & crossfade curve shape
+  float gain_db = 19;             // Non-destructive clip gain [-24, +24] dB
+  bool reversed = 20;             // Non-destructive reverse playback
 }
 
 // A session slot — one cell in the clip launcher grid.

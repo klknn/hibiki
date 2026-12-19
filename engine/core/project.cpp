@@ -25,6 +25,13 @@ extern void d_render_audio_clip_block(
     int trimSamples, int startSample, int loopLen, double clipLocalTime,
     double clipDuration, double fadeInSec, double fadeOutSec, double sampleRate,
     double* bufferL, double* bufferR, int blockSize);
+extern double d_eval_fade_curve(double t, int curveType);
+extern void d_render_audio_clip_block_ex(
+    const float* audioData, int audioLen, int numChannels, bool isLoop,
+    int trimSamples, int startSample, int loopLen, double clipLocalTime,
+    double clipDuration, double fadeInSec, double fadeOutSec, int fadeCurveType,
+    double xfadeInSec, double xfadeOutSec, double gainLinear, bool reversed,
+    double sampleRate, double* bufferL, double* bufferR, int blockSize);
 extern void d_accumulate_aux_send(const double* srcL, const double* srcR,
                                   double* dstL, double* dstR, int blockSize,
                                   float level);
@@ -271,6 +278,9 @@ hibiki::pb::core::TimelineClip BuildTimelineClipProto(int clip_idx,
   tcs.set_alias_source(tc.alias_source);
   tcs.set_fade_in_sec(static_cast<float>(tc.fade_in_sec));
   tcs.set_fade_out_sec(static_cast<float>(tc.fade_out_sec));
+  tcs.set_fade_curve(static_cast<pb::core::FadeCurveType>(tc.fade_curve));
+  tcs.set_gain_db(tc.gain_db);
+  tcs.set_reversed(tc.reversed);
   tcs.set_muted(tc.muted);
   tcs.set_duration_beats(static_cast<float>(tc.duration_beats));
   tcs.set_loop_interval_beats(static_cast<float>(tc.loop_interval_beats));
@@ -838,6 +848,9 @@ std::unique_ptr<TimelineClip> BuildTimelineClipFromProto(
   }
   tc->fade_in_sec = tc_data.fade_in_sec();
   tc->fade_out_sec = tc_data.fade_out_sec();
+  tc->fade_curve = static_cast<int>(tc_data.fade_curve());
+  tc->gain_db = tc_data.gain_db();
+  tc->reversed = tc_data.reversed();
   tc->muted = tc_data.muted();
   tc->pattern_index =
       tc_data.has_pattern_index() ? tc_data.pattern_index() : -1;
@@ -1410,6 +1423,9 @@ static void LoadTracksFromProto(ProjectState& state,
           static_cast<WarpModeCode>(static_cast<int>(tc_data.warp_mode()));
       tc->original_bpm = tc_data.original_bpm();
       tc->pitch_semitones = tc_data.pitch_semitones();
+      tc->fade_curve = static_cast<int>(tc_data.fade_curve());
+      tc->gain_db = tc_data.gain_db();
+      tc->reversed = tc_data.reversed();
       tc->warp_markers.clear();
       for (const auto& pm : tc_data.warp_markers()) {
         tc->warp_markers.push_back({pm.sample_pos(), pm.beat_pos()});
@@ -2819,6 +2835,35 @@ void RenderProjectAudioBlock(ProjectState& state, HostProcessContext& context,
                                      : tc->duration_sec;
           if (cur_playhead + time_per_block > tc->start_time_sec &&
               cur_playhead < tc->start_time_sec + clip_duration) {
+            // Automatic overlap crossfade detection on same track (zero-alloc)
+            const double start_a = tc->start_time_sec;
+            const double end_a = start_a + clip_duration;
+            double auto_xfade_in = 0.0;
+            double auto_xfade_out = 0.0;
+            for (const auto& other : track->timeline_clips) {
+              if (!other || other.get() == tc.get() || !other->clip ||
+                  other->muted || other->pattern_index >= 0 ||
+                  other->clip->type == Clip::Type::MIDI) {
+                continue;
+              }
+              double other_dur = (other->duration_beats > 0)
+                                     ? other->duration_beats * 60.0 / cur_bpm
+                                     : other->duration_sec;
+              if (other_dur <= 0.0) continue;
+              const double start_b = other->start_time_sec;
+              const double end_b = start_b + other_dur;
+              if (start_b < start_a && end_b > start_a && end_b < end_a) {
+                auto_xfade_in = std::max(auto_xfade_in, end_b - start_a);
+              }
+              if (start_b > start_a && start_b < end_a && end_b > end_a) {
+                auto_xfade_out = std::max(auto_xfade_out, end_a - start_b);
+              }
+            }
+            const double gain_lin =
+                (std::abs(tc->gain_db) > 1e-4f)
+                    ? std::pow(10.0, static_cast<double>(tc->gain_db) / 20.0)
+                    : 1.0;
+
             double clip_local_time = cur_playhead - tc->start_time_sec;
             int content_samples = static_cast<int>(tc->clip->audio_data.size());
             if (tc->clip->num_channels == 2) content_samples /= 2;
@@ -2859,25 +2904,40 @@ void RenderProjectAudioBlock(ProjectState& state, HostProcessContext& context,
                 double t =
                     clip_local_time + static_cast<double>(i) / sample_rate;
                 if (t < 0.0 || t >= clip_duration) continue;
-                double gain = 1.0;
+                double gain = gain_lin;
+                double in_g = 1.0;
                 if (tc->fade_in_sec > 0.0 && t < tc->fade_in_sec) {
-                  gain *= t / tc->fade_in_sec;
+                  in_g = d_eval_fade_curve(t / tc->fade_in_sec, tc->fade_curve);
                 }
+                if (auto_xfade_in > 0.0 && t < auto_xfade_in) {
+                  in_g =
+                      std::min(in_g, d_eval_fade_curve(t / auto_xfade_in, 0));
+                }
+                double out_g = 1.0;
                 if (tc->fade_out_sec > 0.0 &&
                     t > clip_duration - tc->fade_out_sec) {
-                  gain *= (clip_duration - t) / tc->fade_out_sec;
+                  out_g = d_eval_fade_curve(
+                      (clip_duration - t) / tc->fade_out_sec, tc->fade_curve);
                 }
+                if (auto_xfade_out > 0.0 &&
+                    t > clip_duration - auto_xfade_out) {
+                  out_g = std::min(
+                      out_g, d_eval_fade_curve(
+                                 (clip_duration - t) / auto_xfade_out, 0));
+                }
+                gain *= in_g * out_g;
                 bufferL[i] += wL[i] * gain;
                 bufferR[i] += wR[i] * gain;
               }
             } else {
-              d_render_audio_clip_block(
+              d_render_audio_clip_block_ex(
                   tc->clip->audio_data.data(),
                   static_cast<int>(tc->clip->audio_data.size()),
                   tc->clip->num_channels, tc->clip->is_loop, trim_samples,
                   start_sample, loop_len, clip_local_time, clip_duration,
-                  tc->fade_in_sec, tc->fade_out_sec, sample_rate, bufferL,
-                  bufferR, bs);
+                  tc->fade_in_sec, tc->fade_out_sec, tc->fade_curve,
+                  auto_xfade_in, auto_xfade_out, gain_lin, tc->reversed,
+                  sample_rate, bufferL, bufferR, bs);
             }
           }
         }

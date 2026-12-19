@@ -17,6 +17,14 @@ enum WarpMode : int {
   WARP_MODE_RESAMPLE = 1,
   WARP_MODE_BEATS_TRANSIENT = 2,
   WARP_MODE_TONAL_STRETCH = 3,
+  WARP_MODE_COMPLEX = 4,
+}
+
+enum FadeCurveType : int {
+  FADE_CURVE_EQUAL_POWER = 0,
+  FADE_CURVE_LINEAR = 1,
+  FADE_CURVE_S_CURVE = 2,
+  FADE_CURVE_LOG_EXP = 3,
 }
 
 enum TrackType : int {
@@ -171,6 +179,9 @@ struct TimelineClip {
   @ProtoField(15) float pitch_semitones = 0.0f;
   @ProtoField(16) WarpMarker[] warp_markers;
   @ProtoField(17) ClipAutomationLane[] clip_automation_lanes;
+  @ProtoField(18) FadeCurveType fade_curve = FadeCurveType.FADE_CURVE_EQUAL_POWER;
+  @ProtoField(19) float gain_db = 0.0f;
+  @ProtoField(20) bool reversed = false;
 }
 
 struct SessionSlot {

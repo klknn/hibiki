@@ -51,11 +51,15 @@ struct TimelineClip {
   int alias_source = -1;  // Source clip index for aliases (-1 = not alias)
   double loop_interval_beats =
       0.0;                    // Loop repeat period in beats (0 = full content)
-  double fade_in_sec = 0.0;   // Linear fade-in duration in seconds
-  double fade_out_sec = 0.0;  // Linear fade-out duration in seconds
-  bool muted = false;         // Clip is muted (bounced-in-place)
-  int pattern_index = -1;     // Sequencer pattern index (-1 = not pattern clip)
-  uint64_t pattern_id = 0;    // Stable pattern ID (0 = none/legacy)
+  double fade_in_sec = 0.0;   // Fade-in duration in seconds
+  double fade_out_sec = 0.0;  // Fade-out duration in seconds
+  int fade_curve =
+      0;  // FadeCurveType: 0=EqualPower, 1=Linear, 2=SCurve, 3=LogExp
+  float gain_db = 0.0f;     // Non-destructive clip gain [-24, +24] dB
+  bool reversed = false;    // Non-destructive reverse playback
+  bool muted = false;       // Clip is muted (bounced-in-place)
+  int pattern_index = -1;   // Sequencer pattern index (-1 = not pattern clip)
+  uint64_t pattern_id = 0;  // Stable pattern ID (0 = none/legacy)
 
   // Phase 4: Non-destructive audio time-stretching / Warp state
   WarpModeCode warp_mode = WarpModeCode::OFF;

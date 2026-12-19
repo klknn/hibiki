@@ -579,3 +579,22 @@ bool loadUserDevicePreset(PluginSlotState* plug, string presetName,
     return false;
   }
 }
+
+/// Deletes a saved user preset by name; returns true if removed.
+bool deleteUserDevicePreset(string pluginUri, string presetName, string baseDirOverride = "") {
+  import std.file : exists, remove;
+  import std.path : buildPath;
+
+  if (pluginUri.length == 0 || presetName.length == 0)
+    return false;
+  const string filePath = buildPath(userDevicePresetDir(pluginUri,
+      baseDirOverride), sanitizePresetSlug(presetName) ~ ".json");
+  if (!exists(filePath))
+    return false;
+  try {
+    remove(filePath);
+    return true;
+  } catch (Exception) {
+    return false;
+  }
+}

@@ -12,8 +12,10 @@ import dlangui.widgets.widget : Visibility;
 import gui_d.browser_panel : BrowserPanel;
 import gui_d.channel_rack : ChannelRackWidget;
 import gui_d.device_panels : applyBuiltinDevicePreset, buildBuiltinDeviceLayout,
-  BuiltinDeviceKind, BuiltinDeviceUiState, drawBuiltinDevicePanel,
-  handleBuiltinDeviceMouse, listUserDevicePresets, loadUserDevicePreset,
+  BuiltinDeviceKind,
+  BuiltinDeviceUiState, deleteUserDevicePreset, drawBuiltinDevicePanel,
+  handleBuiltinDeviceMouse,
+  listUserDevicePresets, loadUserDevicePreset,
   preferredDeviceBodySize, resolveBuiltinDeviceKind, saveUserDevicePreset;
 import gui_d.mixer_view : MixerCanvasWidget;
 import gui_d.piano_roll : PianoRollCanvasWidget;
@@ -443,5 +445,7 @@ unittest {
     assert(restoredCount == 2);
     assert(s.params[0].currentValue > 0.76f && s.params[0].currentValue < 0.78f);
     assert(s.params[1].currentValue > 0.22f && s.params[1].currentValue < 0.24f);
+    assert(deleteUserDevicePreset("builtin://sylph", "Warm Lead", tmpPresets));
+    assert(listUserDevicePresets("builtin://sylph", tmpPresets).length == 0);
   }
 }

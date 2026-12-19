@@ -6,8 +6,10 @@ import dlangui.graphics.drawbuf : ColorDrawBuf, DrawBuf;
 import dlangui.graphics.fonts : FontWeight;
 import dlangui.widgets.widget : Visibility, Widget;
 import gui_d.device_panels : applyBuiltinDevicePreset, buildBuiltinDeviceLayout,
-  BuiltinDeviceUiState, drawBuiltinDevicePanel, handleBuiltinDeviceMouse,
-  hasCustomBuiltinDeviceUi, listUserDevicePresets, loadUserDevicePreset,
+  BuiltinDeviceUiState,
+  deleteUserDevicePreset, drawBuiltinDevicePanel, handleBuiltinDeviceMouse,
+  hasCustomBuiltinDeviceUi,
+  listUserDevicePresets, loadUserDevicePreset,
   preferredDeviceBodySize, resolveBuiltinDeviceKind, saveUserDevicePreset;
 import gui_d.icons : DawIcon, drawDawIcon;
 import gui_d.theme : adjustColorBrightness, dp, dpf, drawCard, drawCenteredText,
@@ -1358,6 +1360,13 @@ class PluginWrapperWidget : Widget {
             }
             rootItem.addSeparator();
             rootItem.add(new Action(1500, "+ Save User Preset"d));
+            if (userPresets.length > 0) {
+              auto delSub = new MenuItem(new Action(1599, "Delete User Preset"d));
+              foreach (ui, uname; userPresets) {
+                delSub.add(new Action(1600 + cast(int)ui, toUTF32("✕ " ~ uname)));
+              }
+              rootItem.add(delSub);
+            }
             auto pop = new PopupMenu(rootItem);
             pop.menuItemClick = delegate(MenuItem item) {
               if (item.id == 1500) {
@@ -1368,6 +1377,17 @@ class PluginWrapperWidget : Widget {
                       .name, nextName);
                 }
                 invalidate();
+                return true;
+              }
+              if (item.id >= 1600 && item.id < 1700) {
+                const int uidx = item.id - 1600;
+                if (uidx >= 0 && uidx < cast(int)userPresets.length) {
+                  if (deleteUserDevicePreset(plug.uri, userPresets[uidx]) && model_) {
+                    model_.hintText = format("%s: Deleted User Preset '%s'",
+                        plug.name, userPresets[uidx]);
+                  }
+                  invalidate();
+                }
                 return true;
               }
               if (item.id >= 1400 && item.id < 1500) {

@@ -141,6 +141,19 @@ extern (C++,"hibiki") {
   void d_eq_set_parameter(EqDspState* state, uint id, double value) nothrow @nogc @safe {
     if (state is null || id >= kTotalEqParams)
       return;
+    if (!(value == value)) {
+      value = 0.0;
+    } else if (id >= kNumEqBands) {
+      if (value < 0.0)
+        value = 0.0;
+      else if (value > 1.0)
+        value = 1.0;
+    } else {
+      if (value < 0.0)
+        value = 0.0;
+      else if (value > 10.0)
+        value = 10.0;
+    }
     state.params[id] = value;
     if (id == kEqEnableParamId) {
       state.enabled = value >= 0.5;

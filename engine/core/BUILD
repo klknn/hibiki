@@ -465,6 +465,19 @@ cc_library(
 )
 
 cc_test(
+    name = "builtin_dsp_stress_test",
+    size = "medium",
+    srcs = ["builtin_dsp_stress_test.cpp"],
+    linkstatic = True,
+    deps = [
+        ":track",
+        "//engine/plugin:iplugin",
+        "//engine/vst3:vst3_host_stub",
+        "@googletest//:gtest_main",
+    ],
+)
+
+cc_test(
     name = "audio_editor_test",
     srcs = ["audio_editor_test.cpp"],
     copts = ["-fexceptions"],

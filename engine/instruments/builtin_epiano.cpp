@@ -495,7 +495,8 @@ bool BuiltinEPiano::getParameterInfo(int index, VstParamInfo& info) const {
 
 void BuiltinEPiano::setParameterValue(uint32_t id, double value) {
   if (id >= kTotalParams) return;
-  impl_->params[id] = value;
+  if (!std::isfinite(value)) value = 0.0;
+  impl_->params[id] = std::clamp(value, 0.0, 1.0);
 }
 
 double BuiltinEPiano::getParameterValue(uint32_t id) const {

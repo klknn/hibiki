@@ -153,6 +153,12 @@ extern (C++,"hibiki") {
 
   void d_phaser_set_parameter(PhaserDspState* state, uint id, double value) nothrow @nogc @safe {
     if (state !is null && id < kTotalPhaserParams) {
+      if (!(value == value))
+        value = 0.0;
+      else if (value < 0.0)
+        value = 0.0;
+      else if (value > 1.0)
+        value = 1.0;
       state.params[id] = value;
       if (id == PhaserParamId.PARAM_ENABLE) {
         state.enabled = value >= 0.5;
@@ -259,11 +265,14 @@ extern (C++,"hibiki") {
           float sig_r = inr + state.feedback_r * fb;
 
           int max_s = (stages - 1 > 1) ? (stages - 1) : 1;
+          const float nyqLimit = cast(float)(state.sample_rate * 0.45);
           foreach (s; 0 .. stages) {
             float stage_ratio = cast(float)s / max_s;
             float freq = cast(float)(center_hz * pow(2.0, (stage_ratio - 0.5f) * spread * 4.0f));
-            float mod_freq_l = cast(float)(freq * pow(2.0, mod_l * 2.0f));
-            float mod_freq_r = cast(float)(freq * pow(2.0, mod_r * 2.0f));
+            float mod_freq_l = clampVal(cast(float)(freq * pow(2.0, mod_l * 2.0f)),
+                20.0f, nyqLimit);
+            float mod_freq_r = clampVal(cast(float)(freq * pow(2.0, mod_r * 2.0f)),
+                20.0f, nyqLimit);
 
             float tan_l = cast(float)tan(pi * mod_freq_l / state.sample_rate);
             float tan_r = cast(float)tan(pi * mod_freq_r / state.sample_rate);
@@ -325,9 +334,11 @@ extern (C++,"hibiki") {
           float sig_l = inl;
           float sig_r = inr;
           int max_s = (stages - 1 > 1) ? (stages - 1) : 1;
+          const float nyqLimit = cast(float)(state.sample_rate * 0.45);
           foreach (s; 0 .. stages) {
             float stage_ratio = cast(float)s / max_s;
-            float freq = cast(float)(center_hz * pow(2.0, (stage_ratio - 0.5f) * spread * 4.0f));
+            float freq = clampVal(cast(float)(center_hz * pow(2.0,
+                (stage_ratio - 0.5f) * spread * 4.0f)), 20.0f, nyqLimit);
             float tan_v = cast(float)tan(pi * freq / state.sample_rate);
             float coeff = (tan_v - 1.0f) / (tan_v + 1.0f);
             sig_l = d_phaser_allpass(sig_l, coeff, state.ap_state_l[s]);

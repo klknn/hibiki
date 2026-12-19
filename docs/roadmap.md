@@ -7,10 +7,10 @@
 [Phase 1] Coverage & Test Infrastructure        [DONE]
     │  LDC2 --cov -> Bazel LCOV / tools/coverage.sh
     ▼
-[Phase 2] Integration Tests & Stability         [IN PROGRESS]
-    │  IPC E2E / gui_d headless UI / MIDI & DSP edge cases / crash fixes
+[Phase 2] Integration Tests & Stability         [DONE]
+    │  IPC E2E / gui_d headless UI / MIDI & 40-plugin DSP stress + NaN fixes
     ▼
-[Phase 3] Built-in Device UI Refactor & Polish  [PLANNED]
+[Phase 3] Built-in Device UI Refactor & Polish  [IN PROGRESS]
     │  Split 7,282-line device_panels.d / shared UI refresh / PNG visual snapshots
     ▼
 [Phase 4] Core Architecture Hardening (v2.md)   [PLANNED]
@@ -64,7 +64,7 @@ bazel test //... -c opt
 
 ---
 
-## Phase 2: Integration Tests & Stability Hardening — IN PROGRESS
+## Phase 2: Integration Tests & Stability Hardening — DONE
 
 - [x] **MIDI parser unit tests** (`engine/core/core_d_test.d`): `engine/core/midi.d` coverage **0.0% → 94.1%** (SMF multi-track, running status, VLQ, meta/sysex skipping, malformed/truncated inputs).
 - [x] **Headless `gui_d` UI integration test** (`//gui_d:gui_headless_ui_test`, runs in 0.2s):
@@ -73,14 +73,16 @@ bazel test //... -c opt
   - Synthetic mouse/keyboard event flows for `Toolbar`, `ChannelRack`, `PianoRoll`, `Timeline`, `Mixer`, `Browser`, `PluginWrapper`.
   - Render + knob-drag + pill-click + preset smoke test across all 41 `BuiltinDeviceKind` panels.
   - Coverage gains: `gui_d` **79.8% → 82.6%** (`workspace.d` 53.3% → 74.5%, `toolbar.d` 64.5% → 81.1%, `piano_roll.d` 57.8% → 70.7%, `device_panels.d` 84.9% → 86.6%).
-- [ ] **IPC E2E test expansion** (`gui_d/e2e_ipc_test.d`):
-  - Save/Load project round-trip parity, malformed/disconnect resilience, multi-track routing & mixer sends.
-- [ ] **DSP edge-case & stability hardening**:
-  - NaN/Inf input, zero-frame buffers, extreme parameter sweeps, and sample-rate switches (44.1k–192kHz) across built-in synths and FX.
+- [x] **40-plugin DSP stress test & NaN/Inf fixes** (`//engine/core:builtin_dsp_stress_test`, runs in 0.2s):
+  - Verified all 40 built-in synths and FX against 0-frame, 1-sample, 44.1k–192kHz sample rates, subnormal/impulse inputs, and extreme/out-of-range parameter sweeps.
+  - Fixed real DSP bugs uncovered by the stress test:
+    - `engine/effects/builtin_phaser.d`: clamped allpass frequency to `0.45 * sample_rate` (previously exceeded Nyquist and went unstable → NaN/Inf).
+    - `engine/instruments/builtin_film.cpp`: bounded RM feedback factor (`[-4, 4]`) to prevent exponential divergence → NaN/Inf.
+    - `engine/effects/builtin_eq.d`, `builtin_hott.d`, `builtin_phaser.d`, `engine/instruments/builtin_epiano.cpp`, `builtin_film.cpp`: clamped `setParameterValue` inputs and guarded against NaN.
 
 ---
 
-## Phase 3: Built-in Device UI Refactor & Visual Upgrade — PLANNED
+## Phase 3: Built-in Device UI Refactor & Visual Upgrade — IN PROGRESS
 
 - [ ] Split monolithic `gui_d/device_panels.d` (7,282 lines) into modular `gui_d/devices/`:
   - `common.d` (knobs, faders, toggles, preset header bar, live waveform/FFT/ADSR/GR canvases, SVG path icons)

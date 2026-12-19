@@ -214,9 +214,11 @@ void BuiltinFilm::process(float** /*inputs*/, float** outputs, int num_samples,
 
         // Modulation output (for FM): envelope-shaped, NO level.
         op_mod_out[o] = sample * env_val;
-        // Apply RM factor if in RM mode.
+        // Apply RM factor if in RM mode (bounded to prevent runaway RM
+        // feedback).
         if (rm_mode) {
-          op_mod_out[o] *= rm_factor;
+          rm_factor = std::clamp(rm_factor, -4.0f, 4.0f);
+          op_mod_out[o] = std::clamp(op_mod_out[o] * rm_factor, -4.0f, 4.0f);
         }
         voice.ops[o].prev_output = op_mod_out[o];
 
@@ -373,6 +375,8 @@ bool BuiltinFilm::getParameterInfo(int index, VstParamInfo& info) const {
 
 void BuiltinFilm::setParameterValue(uint32_t id, double value) {
   if (id >= (uint32_t)kTotalParams) return;
+  if (!std::isfinite(value)) value = 0.0;
+  value = std::clamp(value, 0.0, 1.0);
   params_[id] = (float)value;
   if (id == (uint32_t)G_ENABLE) enabled_ = value >= 0.5;
 

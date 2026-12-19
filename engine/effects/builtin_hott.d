@@ -248,6 +248,12 @@ extern (C++,"hibiki") {
 
   void d_hott_set_parameter(HottDspState* state, uint id, double value) nothrow @nogc @safe {
     if (state !is null && id < kTotalHottParams) {
+      if (!(value == value))
+        value = 0.0;
+      else if (value < 0.0)
+        value = 0.0;
+      else if (value > 1.0)
+        value = 1.0;
       state.params[id] = value;
       if (id == HottParamId.PARAM_ENABLE) {
         state.enabled = (value >= 0.5);

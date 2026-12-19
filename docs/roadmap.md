@@ -84,11 +84,15 @@ bazel test //... -c opt
 
 ## Phase 3: Built-in Device UI Refactor & Visual Upgrade — IN PROGRESS
 
-- [ ] Split monolithic `gui_d/device_panels.d` (7,282 lines) into modular `gui_d/devices/`:
-  - `common.d` (knobs, faders, toggles, preset header bar, live waveform/FFT/ADSR/GR canvases, SVG path icons)
-  - `synths.d`, `drums_samplers.d`, `dynamics_eq.d`, `spatial_fx.d`, `registry.d`
-- [ ] Backport visual refinements from `gui_dplug/` (metallic knobs with modulation rings, crisp zero-dependency SVG icons, unified preset/A-B/wet-dry header bar).
-- [ ] Add headless device snapshot generator (`//gui_d:device_snapshots`) to render PNGs of all built-in device UIs for visual review & regression checking.
+- [x] Split monolithic `gui_d/device_panels.d` (7,282 lines) into modular `gui_d/devices/`:
+  - `common.d` (types, `BuiltinDeviceKind`, `DeviceLayout`, DSP/EQ math, formatters, shared draw helpers)
+  - `presets.d` (factory presets & `applyBuiltinDevicePreset`)
+  - `layout.d` (`buildBuiltinDeviceLayout`)
+  - `render.d` (`drawBuiltinDevicePanel`)
+  - `input.d` (`handleBuiltinDeviceMouse`)
+  - `gui_d/device_panels.d` kept as a backwards-compatible public re-export facade + unit tests.
+- [x] Added zero-dependency headless PNG snapshot generator (`//gui_d:device_snapshots` in `gui_d/device_snapshots.d`) for visual review & regression checking.
+- [ ] Upgrade shared device UI visuals (machined metallic knobs with glow arcs & tick dots, subtle recessed cards/LCDs, gradient-filled EQ/Compressor/Synth curves, fix HOTT missing-glyph box & EQ/Sylph label crowding).
 
 ---
 

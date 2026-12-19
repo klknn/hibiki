@@ -1,0 +1,167 @@
+module gui_d.device_snapshots;
+
+import dlangui.core.types : Rect;
+import dlangui.graphics.drawbuf : ColorDrawBuf;
+import dlangui.graphics.fonts : _gamma256, FontManager, FontRef, glyph_gamma_table;
+import dlangui.graphics.ftfonts : FreeTypeFontManager;
+import dlangui.graphics.resources : drawableCache, DrawableCache;
+import dlangui.widgets.styles : createDefaultTheme, currentTheme;
+import gui_d.device_panels : BuiltinDeviceUiState, drawBuiltinDevicePanel,
+  preferredDeviceBodySize, resolveBuiltinDeviceKind;
+import gui_d.theme : registerBundledDawFonts;
+import gui_d.transport_model : ParamItemState, PluginSlotState, TransportModel;
+import std.bitmanip : nativeToBigEndian;
+import std.digest.crc : crc32Of;
+import std.file : mkdirRecurse, write;
+import std.path : buildPath;
+import std.stdio : writefln;
+import std.zlib : compress;
+
+private __gshared FontManager gPinnedFm;
+
+private void writePngChunk(ref ubyte[] dst, const(char)[4] tag, const(ubyte)[] data) {
+  dst ~= nativeToBigEndian(cast(uint)data.length)[];
+  const size_t tagStart = dst.length;
+  dst ~= cast(const(ubyte)[])tag[];
+  dst ~= data;
+  auto crc = crc32Of(dst[tagStart .. $]);
+  // crc32Of returns little-endian bytes; PNG expects big-endian uint32
+  dst ~= [crc[3], crc[2], crc[1], crc[0]];
+}
+
+private void saveColorDrawBufPng(ColorDrawBuf buf, int w, int h, string path) {
+  ubyte[] raw;
+  raw.reserve(cast(size_t)h * (1 + cast(size_t)w * 4));
+  foreach (y; 0 .. h) {
+    raw ~= 0; // filter type 0 (None)
+    auto row = buf.scanLine(y);
+    foreach (x; 0 .. w) {
+      // dlangui ColorDrawBuf stores 0xAARRGGBB where AA=0 is opaque
+      const uint px = row[x];
+      const ubyte r = cast(ubyte)((px >> 16) & 0xFF);
+      const ubyte g = cast(ubyte)((px >> 8) & 0xFF);
+      const ubyte b = cast(ubyte)(px & 0xFF);
+      raw ~= r;
+      raw ~= g;
+      raw ~= b;
+      raw ~= 0xFF;
+    }
+  }
+
+  ubyte[] png = [137, 80, 78, 71, 13, 10, 26, 10];
+  ubyte[13] ihdr;
+  ihdr[0 .. 4] = nativeToBigEndian(cast(uint)w)[];
+  ihdr[4 .. 8] = nativeToBigEndian(cast(uint)h)[];
+  ihdr[8] = 8; // bit depth
+  ihdr[9] = 6; // RGBA
+  ihdr[10] = 0;
+  ihdr[11] = 0;
+  ihdr[12] = 0;
+  writePngChunk(png, "IHDR", ihdr[]);
+  auto zdata = cast(const(ubyte)[])compress(raw, 6);
+  writePngChunk(png, "IDAT", zdata);
+  writePngChunk(png, "IEND", []);
+  write(path, png);
+}
+
+private PluginSlotState makeRichSlot(string name, string uri) {
+  PluginSlotState slot = TransportModel.makeDefaultPluginSlot(name, uri, true, 0);
+  if (slot.params.length < 40) {
+    const size_t startIdx = slot.params.length;
+    foreach (i; startIdx .. 40) {
+      ParamItemState p;
+      p.id = cast(uint)i;
+      p.name = "Param";
+      p.defaultValue = 0.5f;
+      p.currentValue = 0.5f;
+      slot.params ~= p;
+    }
+  }
+  return slot;
+}
+
+int main(string[] args) {
+  string outDir = (args.length > 1) ? args[1] : "/tmp/hibiki_device_snapshots";
+  mkdirRecurse(outDir);
+
+  if (_gamma256 is null) {
+    _gamma256 = new glyph_gamma_table!256(1.0);
+  }
+  if (FontManager.instance is null) {
+    FontManager.instance = new FreeTypeFontManager();
+  }
+  gPinnedFm = FontManager.instance;
+  registerBundledDawFonts();
+  if (drawableCache is null) {
+    drawableCache = new DrawableCache();
+  }
+  if (currentTheme is null) {
+    currentTheme = createDefaultTheme();
+  }
+
+  TransportModel model;
+  model.initDefaultTemplate();
+
+  struct DevEntry {
+    string slug;
+    string name;
+    string uri;
+  }
+
+  const DevEntry[] targets = [
+    DevEntry("sylph", "Sylph", "builtin://sylph"),
+    DevEntry("prism_wt", "Prism WT", "builtin://prism_wt"),
+    DevEntry("eq", "Parametric EQ", "builtin://eq"),
+    DevEntry("compressor", "Compressor", "builtin://compressor"),
+    DevEntry("hott", "HOTT", "builtin://hott"),
+    DevEntry("nebula", "Nebula", "builtin://nebula"),
+    DevEntry("aetherverb", "AetherVerb", "builtin://aetherverb"),
+    DevEntry("chronocut", "ChronoCut", "builtin://chronocut"),
+    DevEntry("kumi", "Kumi", "builtin://kumi"),
+    DevEntry("dr8_kick", "DR-8 Kick", "builtin://dr8_kick"),
+  ];
+
+  // Render individual PNGs
+  foreach (t; targets) {
+    auto slot = makeRichSlot(t.name, t.uri);
+    const auto kind = resolveBuiltinDeviceKind(&slot);
+    const auto pref = preferredDeviceBodySize(kind);
+    const int w = pref.width > 0 ? pref.width : 540;
+    const int h = pref.height > 0 ? pref.height : 340;
+    auto buf = new ColorDrawBuf(w, h);
+    buf.fill(0x181B20);
+    BuiltinDeviceUiState ui;
+    drawBuiltinDevicePanel(buf, Rect(0, 0, w, h), &model, &slot, ui, FontRef.init);
+    const string path = buildPath(outDir, t.slug ~ ".png");
+    saveColorDrawBufPng(buf, w, h, path);
+    writefln("Saved %s (%dx%d)", path, w, h);
+  }
+
+  // Also render a 2x3 flagship contact sheet (EQ, Compressor, HOTT, Sylph, Prism WT, AetherVerb)
+  const int cellW = 640;
+  const int cellH = 380;
+  const int pad = 12;
+  const int sheetW = cellW * 2 + pad * 3;
+  const int sheetH = cellH * 3 + pad * 4;
+  auto sheet = new ColorDrawBuf(sheetW, sheetH);
+  sheet.fill(0x111418);
+
+  const DevEntry[6] sheetDevs = [
+    targets[0], targets[1], targets[2], targets[3], targets[4], targets[6],
+  ];
+  foreach (i, t; sheetDevs) {
+    const int col = cast(int)(i % 2);
+    const int row = cast(int)(i / 2);
+    const int x0 = pad + col * (cellW + pad);
+    const int y0 = pad + row * (cellH + pad);
+    auto slot = makeRichSlot(t.name, t.uri);
+    BuiltinDeviceUiState ui;
+    sheet.resetClipping();
+    drawBuiltinDevicePanel(sheet, Rect(x0, y0, x0 + cellW, y0 + cellH), &model,
+        &slot, ui, FontRef.init);
+  }
+  const string sheetPath = buildPath(outDir, "contact_sheet.png");
+  saveColorDrawBufPng(sheet, sheetW, sheetH, sheetPath);
+  writefln("Saved %s (%dx%d)", sheetPath, sheetW, sheetH);
+  return 0;
+}

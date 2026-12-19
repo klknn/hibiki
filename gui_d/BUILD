@@ -31,6 +31,11 @@ d_test(
         "browser_panel.d",
         "channel_rack.d",
         "device_panels.d",
+        "devices/common.d",
+        "devices/input.d",
+        "devices/layout.d",
+        "devices/presets.d",
+        "devices/render.d",
         "icons.d",
         "ipc_client.d",
         "mixer_view.d",
@@ -59,6 +64,11 @@ d_library(
         "browser_panel.d",
         "channel_rack.d",
         "device_panels.d",
+        "devices/common.d",
+        "devices/input.d",
+        "devices/layout.d",
+        "devices/presets.d",
+        "devices/render.d",
         "mixer_view.d",
         "modals.d",
         "piano_roll.d",
@@ -95,6 +105,16 @@ d_binary(
             "-lpthread",
         ],
     }),
+    deps = [
+        ":gui_model",
+        ":gui_widgets",
+        "@dlangui",
+    ],
+)
+
+d_binary(
+    name = "device_snapshots",
+    srcs = ["device_snapshots.d"],
     deps = [
         ":gui_model",
         ":gui_widgets",

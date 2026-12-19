@@ -1,196 +1,196 @@
 # Hibiki Built-in Devices Manual (Instruments & Effects)
 
-Hibiki DAW に標準搭載されている **全 40 種類のビルトイン音源・エフェクト**（＋ DR-8 ドラムモジュール 9 種、MIDI FX 4 種）のリファレンスマニュアルです。  
-すべてのスクリーンショットは `gui_d`（dlangui）のヘッドレス描画ツールで実機レンダリングされています。
+Reference manual for all **40 built-in instruments and audio effects** bundled with Hibiki DAW (plus 9 DR-8 analog drum modules and 4 native MIDI FX).  
+Every screenshot below is rendered directly from the live `gui_d` (`dlangui`) UI via the headless snapshot tool.
 
 ```bash
-# 全デバイスのスクリーンショットを再生成
+# Regenerate all 40 device screenshots
 bazel run -c opt //gui_d:device_snapshots -- docs/images/devices
 ```
 
 ---
 
-## 共通操作（Plugin Wrapper ヘッダ）
+## Common Controls (`PluginWrapper` Header)
 
-すべての付属デバイスおよび VST3 プラグインは共通の `PluginWrapper` ヘッダを備えています：
+All built-in devices and hosted VST3 plugins share a unified `PluginWrapper` header bar:
 
-- **プリセット切替 (`<` / プリセット名 / `>`)**: ファクトリプリセットの選択に加え、ドロップダウンから **`+ Save User Preset`**（`~/.hibiki/presets/<device>/*.json` に保存）、`★` ユーザープリセット読込、`Delete User Preset` が利用可能。
-- **`A` / `B` 比較ボタン**: 左クリックでパラメータのスナップショット A / B を瞬時に切替。右クリックで現在スロットを反対側へコピー。
-- **`SC` / `MIDI`**: サイドチェイン入力トラックおよび MIDI-to-FX ソースの指定（エフェクトのみ）。
-- **`PARAMS` / バイパス LED**: カスタム UI と生パラメータ一覧の切替、および緑 LED によるバイパス ON/OFF。
-- **ノブ操作**: 上下ドラッグで値変更、ダブルクリックでデフォルト値へリセット。
-
----
-
-## 一覧インデックス
-
-### Instruments（音源: 14 種）
-| デバイス | URI | カテゴリ | 概要 |
-|---|---|---|---|
-| [Sylph](#sylph) | `builtin://sylph` | Flagship Synth | デュアルオシレータ＋シリアル 4 段 FX＋キックパンチ搭載シンセ |
-| [Prism WT](#prism-wt) | `builtin://prism_wt` | Wavetable | デュアルウェーブテーブル＋ZDF デュアルフィルタ＋8 スロットモジュレーション |
-| [Nebula](#nebula) | `builtin://nebula` | Granular | グラニュラーシンセ＆ライブキャプチャクラウド |
-| [Resona](#resona) | `builtin://resona` | Physical | 16 モードモーダル共振／物理モデリング音源 |
-| [Harmonia](#harmonia) | `builtin://harmonia` | Additive | 128 パーシャル加算合成＆スペクトラルフィルタ |
-| [FilM](#film) | `builtin://film` | FM Synth | Sytrus 風 6 オペレータ FM / RM マトリクスシンセ |
-| [Acid Bass](#acid-bass) | `builtin://acid_bass` | Bassline | Roland TB-303 風モノフォニック・アシッドベース |
-| [3xOsc](#3xosc) | `builtin://3xosc` | Subtractive | 3 オシレータ軽量減算シンセ |
-| [Electric Piano](#electric-piano) | `builtin://epiano` | Keys | Rhodes 風タイン＆バーク・エレクトリックピアノ |
-| [Organ](#organ) | `builtin://organ` | Keys | 9 ドローバー式ハモンドオルガン |
-| [Sampler](#sampler) | `builtin://sampler` | Sampler | ワンショット／マルチサンプル WAV 再生＆フィルタ |
-| [Kizami](#kizami) | `builtin://kizami` | Slicer | 8 スライス自動検出ビートスライサー |
-| [Drum Machine](#drum-machine) | `builtin://drum_machine` | Drums | MPC 風パッドサンプラー（WAV ロード＆トリガー） |
-| [DR-8 Modules](#dr-8-analog-drum-modules) | `builtin://dr8_*` | Analog Drums | TR-808 風アナログドラム音源 9 モジュール（Kick〜Conga） |
-
-### Audio Effects（エフェクト: 26 種）
-| デバイス | URI | カテゴリ | 概要 |
-|---|---|---|---|
-| [EQ Eight](#eq-eight) | `builtin://eq` | EQ / Spectral | 8 バンドパラメトリック＋ダイナミック EQ＋ライブ FFT |
-| [Spectra](#spectra) | `builtin://spectra` | EQ / Spectral | リアルタイムスペクトラムアナライザ |
-| [Chroma](#chroma) | `builtin://chroma` | EQ / Spectral | クロマチックチューナー＆ピッチメータ |
-| [Compressor](#compressor) | `builtin://compressor` | Dynamics | ニー・サイドチェイン・アップワード対応コンプレッサ |
-| [Limiter](#limiter) | `builtin://limiter` | Dynamics | ルックアヘッド・ブリックウォールリミッタ |
-| [HOTT](#hott) | `builtin://hott` | Dynamics | Xfer OTT 風 3 バンド・アップワード/ダウンワードコンプ |
-| [Maxim](#maxim) | `builtin://maxim` | Dynamics | 3 バンド＋マスター・マスタリングマキシマイザ |
-| [Gator](#gator) | `builtin://gator` | Dynamics | ヒステリシス＆ダッキング対応ノイズゲート |
-| [Envelope Shaper](#envelope-shaper) | `builtin://envelope_shaper` | Dynamics | マルチポイントカーブ・エンベロープシェイパー |
-| [Flare](#flare) | `builtin://flare` | Distortion | 3 ステージ／マルチバンド・サチュレーション＆ディストーション |
-| [VeloFilter](#velofilter) | `builtin://velofilter` | Filter | 9 モード・エンベロープ/LFO モジュレーションフィルタ |
-| [Bitcrusher](#bitcrusher) | `builtin://bitcrusher` | Distortion | ビット深度＆サンプルレートリダクション |
-| [Delay](#delay) | `builtin://delay` | Time / Space | テンポ同期対応ステレオディレイ＆クロスフィードバック |
-| [Kasset](#kasset) | `builtin://kasset` | Time / Space | アナログテープ＆BBD エコー（ワウ・フラッター・サチュレーション） |
-| [Reverb](#reverb) | `builtin://reverb` | Time / Space | プリディレイ＆ダンピング付きアルゴリズミックリバーブ |
-| [AetherVerb](#aetherverb) | `builtin://aetherverb` | Time / Space | FDN＋コンボリューション・ハイブリッドシマーリバーブ |
-| [Convolver](#convolver) | `builtin://convolver` | Time / Space | FFT パーティション・インパルス応答コンボリューション |
-| [ChronoCut](#chronocut) | `builtin://chronocut` | Time / Glitch | Gross Beat 風 1〜2 小節タイム＆ボリュームグリッチ |
-| [DriftShift](#driftshift) | `builtin://driftshift` | Pitch / Time | リアルタイムピッチ＆フォルマントシフター |
-| [Phaser](#phaser) | `builtin://phaser` | Modulation | マルチステージフェイザー／フランジャー／ディスパサー |
-| [Chorus](#chorus) | `builtin://chorus` | Modulation | クアドラチャステレオ LFO コーラス |
-| [Vocodey](#vocodey) | `builtin://vocodey` | Modulation | 16 バンド・フォルマントボコーダ |
-| [Trim](#trim) | `builtin://trim` | Utility | ゲイン・パン・位相反転・モノラルチェック |
-| [Stereo Width](#stereo-width) | `builtin://stereo_width` | Utility | M/S ステレオ幅調整＆リサジュー・ベクタースコープ |
-| [Aux Send](#aux-send) | `builtin://aux` | Utility | トラック間プリ/ポストフェーダー Aux センド |
-| [Kumi](#kumi) | `builtin://kumi` | Modular Rack | 8 マクロ・3 チェーン（並列／直列／3 バンド LR4）モジュラーラック |
+- **Preset Selector (`<` / Preset Name / `>`)**: Browse factory presets, or open the dropdown to **`+ Save User Preset`** (stored as JSON in `~/.hibiki/presets/<device>/*.json`), load `★` user presets, or remove them via **`Delete User Preset`**.
+- **`A` / `B` Compare**: Left-click toggles between parameter snapshots A and B. Right-click copies the active slot into the alternate slot.
+- **`SC` / `MIDI`**: Select a sidechain audio source track or MIDI-to-FX source track (effects).
+- **`PARAMS` / Bypass LED**: Toggle between the custom device panel and the raw parameter grid; click the green LED to bypass/enable processing.
+- **Knobs**: Drag vertically to adjust; double-click to reset to default.
 
 ---
 
-## Instruments（音源）
+## Quick Index
+
+### Instruments (14)
+| Device | URI | Category | Summary |
+|---|---|---|---|
+| [Sylph](#sylph) | `builtin://sylph` | Flagship Synth | Dual-oscillator polysynth with 4-stage serial FX & kick punch |
+| [Prism WT](#prism-wt) | `builtin://prism_wt` | Wavetable | Dual wavetable synth with dual ZDF filters & 8-slot mod matrix |
+| [Nebula](#nebula) | `builtin://nebula` | Granular | Granular synthesizer & live-capture cloud processor |
+| [Resona](#resona) | `builtin://resona` | Physical | 16-mode modal resonator & physical string synthesizer |
+| [Harmonia](#harmonia) | `builtin://harmonia` | Additive | 128-partial additive synthesizer & spectral filter |
+| [FilM](#film) | `builtin://film` | FM Synth | Sytrus-inspired 6-operator FM / RM matrix synthesizer |
+| [Acid Bass](#acid-bass) | `builtin://acid_bass` | Bassline | Roland TB-303-style monophonic acid bassline synthesizer |
+| [3xOsc](#3xosc) | `builtin://3xosc` | Subtractive | Lightweight 3-oscillator subtractive synthesizer |
+| [Electric Piano](#electric-piano) | `builtin://epiano` | Keys | Rhodes-style tine & bark electric piano |
+| [Organ](#organ) | `builtin://organ` | Keys | 9-drawbar tonewheel Hammond organ |
+| [Sampler](#sampler) | `builtin://sampler` | Sampler | WAV one-shot / pitched sampler with ADSR & filter |
+| [Kizami](#kizami) | `builtin://kizami` | Slicer | 8-slice transient-detecting beat slicer |
+| [Drum Machine](#drum-machine) | `builtin://drum_machine` | Drums | MPC-style color-coded WAV pad sampler |
+| [DR-8 Modules](#dr-8-analog-drum-modules) | `builtin://dr8_*` | Analog Drums | 9 TR-808-style synthesized drum modules (Kick through Conga) |
+
+### Audio Effects (26)
+| Device | URI | Category | Summary |
+|---|---|---|---|
+| [EQ Eight](#eq-eight) | `builtin://eq` | EQ / Spectral | 8-band parametric + dynamic EQ with live FFT analyzer |
+| [Spectra](#spectra) | `builtin://spectra` | EQ / Spectral | Real-time FFT spectrum analyzer |
+| [Chroma](#chroma) | `builtin://chroma` | EQ / Spectral | Chromatic pitch tuner & cents meter |
+| [Compressor](#compressor) | `builtin://compressor` | Dynamics | Stereo compressor with knee, sidechain & upward compression |
+| [Limiter](#limiter) | `builtin://limiter` | Dynamics | Lookahead brickwall peak limiter |
+| [HOTT](#hott) | `builtin://hott` | Dynamics | Xfer OTT-inspired 3-band upward/downward multiband compressor |
+| [Maxim](#maxim) | `builtin://maxim` | Dynamics | 3-band + master mastering maximizer with 4-band metering |
+| [Gator](#gator) | `builtin://gator` | Dynamics | Noise gate with hysteresis, lookahead, SC filters & flip duck |
+| [Envelope Shaper](#envelope-shaper) | `builtin://envelope_shaper` | Dynamics | Tempo-synced 2–16 point curve envelope shaper |
+| [Flare](#flare) | `builtin://flare` | Distortion | 3-stage / multiband waveshaper & saturation with 1x–4x OS |
+| [VeloFilter](#velofilter) | `builtin://velofilter` | Filter | 9-mode modulated filter with tempo-synced LFO & envelope follower |
+| [Bitcrusher](#bitcrusher) | `builtin://bitcrusher` | Distortion | Bit-depth quantization & sample-rate reduction |
+| [Delay](#delay) | `builtin://delay` | Time / Space | Tempo-synced stereo delay with cross-feedback & filter |
+| [Kasset](#kasset) | `builtin://kasset` | Time / Space | Analog tape & BBD echo with saturation, wow & flutter |
+| [Reverb](#reverb) | `builtin://reverb` | Time / Space | Algorithmic stereo reverb with pre-delay & damping |
+| [AetherVerb](#aetherverb) | `builtin://aetherverb` | Time / Space | Hybrid FDN + convolution shimmer reverb with freeze & ducking |
+| [Convolver](#convolver) | `builtin://convolver` | Time / Space | Partitioned FFT impulse-response convolution reverb |
+| [ChronoCut](#chronocut) | `builtin://chronocut` | Time / Glitch | Gross Beat-style 1–2 bar time & volume glitch processor |
+| [DriftShift](#driftshift) | `builtin://driftshift` | Pitch / Time | Real-time pitch & formant shifter |
+| [Phaser](#phaser) | `builtin://phaser` | Modulation | Multi-stage stereo phaser / flanger / ring-mod / disperser |
+| [Chorus](#chorus) | `builtin://chorus` | Modulation | Quadrature L/R stereo LFO chorus |
+| [Vocodey](#vocodey) | `builtin://vocodey` | Modulation | 16-band formant filterbank vocoder with live spectrum |
+| [Trim](#trim) | `builtin://trim` | Utility | Precision gain, pan, L/R swap, phase invert & mono check |
+| [Stereo Width](#stereo-width) | `builtin://stereo_width` | Utility | Mid/Side stereo width control with Lissajous vectorscope |
+| [Aux Send](#aux-send) | `builtin://aux` | Utility | Pre/post-fader inline aux bus send |
+| [Kumi](#kumi) | `builtin://kumi` | Modular Rack | 8-macro, 3-chain (Parallel / Serial / 3-Band LR4) rack with auto-PDC |
+
+---
+
+## Instruments
 
 ### Sylph
 - **URI**: `builtin://sylph`
-- **概要**: デュアルオシレータ（Supersaw / Harmonic / Tri / Sub）、デュアル独立フィルタ、4 本の ADSR フェーダー、キックパンチ用ピッチエンベロープ、シリアル 4 段マスター FX（Distortion → Chorus → Delay → Reverb）を備えたフラッグシップ・ポリシンセ。6 種のファクトリパッチを内蔵。
-- **主な操作**: Osc A/B 波形・ユニゾン・デチューン、Filter A/B カットオフ/レゾナンス/ドライブ、中央 FX チェーンの ON/OFF 切替と編集、Sub/Kick Punch/LFO。
+- **Overview**: Flagship dual-oscillator polysynth featuring Supersaw / Harmonic / Tri / Sub oscillators, dual independent filters, four ADSR faders, a dedicated kick-punch pitch envelope, and a 4-stage serial master FX chain (Distortion → Chorus → Delay → Reverb). Includes 6 curated factory patches.
+- **Key Controls**: Osc A/B waveform, unison & detune; Filter A/B cutoff, resonance, drive & env; serial FX chain power switches & parameters; Sub / Kick Punch / LFO / Glide.
 
 ![Sylph](images/devices/sylph.png)
 
 ### Prism WT
 - **URI**: `builtin://prism_wt`
-- **概要**: 6 バンク（Basic / Analog / Digital / Vocal / FM / Custom）対応のデュアルウェーブテーブルシンセ。波形ワープ（Sync / Fold / Bend / PWM / FM）、デュアル ZDF フィルタ（Serial / Parallel / Split）、3 エンベロープ、8 スロットモジュレーションマトリクスを搭載。
-- **主な操作**: 各 Osc のバンク選択・Morph・Warp・W.Amt、Filter A/B ルーティング切替、Env 1〜3 タブ編集、ユニゾンボイス＆スプレッド。
+- **Overview**: Dual wavetable synthesizer with 6 banks (Basic, Analog, Digital, Vocal, FM, Custom), phase/amplitude warp modes (Sync, Fold, Bend, PWM, FM), dual ZDF filters (Serial / Parallel / Split), 3 envelopes, and an 8-slot modulation matrix.
+- **Key Controls**: Per-oscillator bank selector, Morph, Warp, Warp Amount & Level; Filter A/B routing & cutoff/res/drive; Env 1–3 tabs; unison voices, detune & spread.
 
 ![Prism WT](images/devices/prism_wt.png)
 
 ### Nebula
 - **URI**: `builtin://nebula`
-- **概要**: サンプルまたはリアルタイム入力（Live Capture）からグレイン雲を生成するグラニュラーシンセ。Classic / Loop / Cloud モードと 4 種の窓関数（Hann / Tukey / Tri / Perc）を切替可能。
-- **主な操作**: Position / Spray / Grain Size / Density / Pitch / Pitch Rand / Pan Spread / Filter Cutoff & Reso。
+- **Overview**: Granular synthesizer supporting both loaded samples and real-time Live Capture. Switch between Classic, Loop, and Cloud playback modes with 4 grain window shapes (Hann, Tukey, Tri, Perc).
+- **Key Controls**: Position, Spray, Grain Size, Density, Pitch, Pitch Randomization, Pan Spread, Filter Cutoff & Resonance.
 
 ![Nebula](images/devices/nebula.png)
 
 ### Resona
 - **URI**: `builtin://resona`
-- **概要**: 16 モードのモーダル共振器と物理弦モデルを切り替えられる物理モデリングシンセ。Mallet / Pick / Noise / Bow の励起方式と、Harm / Marimba / Bell / Plate の材質プリセットを装備。
-- **主な操作**: 励起レベル・硬さ・時間、Damping / Brightness / Decay / Inharmonicity / Spread。
+- **Overview**: Physical modeling synthesizer combining a 16-mode modal resonator bank and a physical string model, with selectable exciters (Mallet, Pick, Noise, Bow) and resonant materials (Harmonic, Marimba, Bell, Plate).
+- **Key Controls**: Exciter Level / Hardness / Time, Damping, Brightness, Decay, Inharmonicity, Spread, Width & Tune.
 
 ![Resona](images/devices/resona.png)
 
 ### Harmonia
 - **URI**: `builtin://harmonia`
-- **概要**: 最大 128 パーシャルのリアルタイム加算合成シンセ。スペクトラルフィルタカーブと倍音プリズム／偶奇バランス／スペクトラルブラーで複雑なパッドやメタリック音色を作成可能。
-- **主な操作**: Cutoff / Reso / Width / Slope / Tilt / Blur A&R / Prism / Harmonic Mix / Even-Odd。
+- **Overview**: Real-time 128-partial additive synthesizer with a continuous spectral filter envelope, harmonic prism stretching, even/odd partial balance, and spectral blur.
+- **Key Controls**: Cutoff, Resonance, Width, Slope, Tilt, Blur Attack/Release, Prism, Harmonic Mix & Even-Odd balance.
 
 ![Harmonia](images/devices/harmonia.png)
 
 ### FilM
 - **URI**: `builtin://film`
-- **概要**: 6 オペレータ＋3 フィルタ＋6×12 FM/RM モジュレーションマトリクスを備えた本格 FM シンセ（Sytrus インスパイア）。各オペレータ個別の波形・エンベロープ・比周波数と、マトリクス上のドラッグ操作による自由なアルゴリズム構築が可能。
-- **主な操作**: MAIN / OP1–6 / F1–3 タブ、FM/RM 切替、6×12 マトリクスダイアル、ADSR エンベロープ。
+- **Overview**: Sytrus-inspired 6-operator FM / RM synthesizer with 3 filters and a 6×12 modulation matrix. Each operator features independent waveform shaping, frequency ratio/offset, and articulation envelopes.
+- **Key Controls**: MAIN / OP1–6 / F1–3 tabs, FM/RM toggle, 6×12 bipolar modulation matrix dials, and ADSR envelope view.
 
 ![FilM](images/devices/film.png)
 
 ### Acid Bass
 - **URI**: `builtin://acid_bass`
-- **概要**: Roland TB-303 をモチーフにしたモノフォニック・アシッドベースシンセ。ブラッシュドシルバー筐体、赤 LED、Saw/Square 切替、レゾナントローパスフィルタ、オーバードライブ、12 鍵トリガーキーボード、Slide / Accent を搭載。
-- **主な操作**: Waveform (SAW/SQR)、Cutoff / Resonance / Env Mod / Decay / Accent / Overdrive / Volume、オクターブ切替と鍵盤試聴。
+- **Overview**: Roland TB-303-styled monophonic acid bassline synthesizer with brushed silver faceplate, red LEDs, Saw/Square switch, resonant diode-style lowpass filter, overdrive, 12-key audition keyboard, Slide, and Accent.
+- **Key Controls**: Waveform (SAW/SQR), Cutoff, Resonance, Env Mod, Decay, Accent, Overdrive, Volume, Octave & trigger keyboard.
 
 ![Acid Bass](images/devices/acid_bass.png)
 
 ### 3xOsc
 - **URI**: `builtin://3xosc`
-- **概要**: 3 基のオシレータ（Sine / Saw / Square / Triangle）を重ねる軽量・即戦力な減算シンセ。ベース、リード、サブレイヤーに最適。
-- **主な操作**: O1–O3 波形切替・Coarse / Fine / Vol / Pan、グローバル ADSR・Cutoff・Res・Vol。
+- **Overview**: Fast, lightweight 3-oscillator subtractive synthesizer (Sine, Saw, Square, Triangle) ideal for subs, leads, and classic layered synth tones.
+- **Key Controls**: O1–O3 waveform, Coarse, Fine, Volume & Pan; global ADSR, Cutoff, Resonance & Volume.
 
 ![3xOsc](images/devices/3xosc.png)
 
 ### Electric Piano
 - **URI**: `builtin://epiano`
-- **概要**: Rhodes 風エレクトリックピアノ音源。タイン（金属倍音）とバーク（打鍵時の歪み成分）をブレンドし、温かみのあるコードバッキングからベル系リードまで対応。
+- **Overview**: Rhodes-inspired electric piano blending metallic tine overtones with warm key-strike bark.
 
 ![Electric Piano](images/devices/epiano.png)
 
 ### Organ
 - **URI**: `builtin://organ`
-- **概要**: 9 本のドローバー（16'〜1'）を備えたトーンホイール式ハモンドオルガン音源。各ドローバーの上下ドラッグで倍音構成を直感的に調整可能。
+- **Overview**: 9-drawbar tonewheel Hammond organ (`16'` through `1'`). Drag each drawbar vertically to sculpt harmonic registrations.
 
 ![Organ](images/devices/organ.png)
 
 ### Sampler
 - **URI**: `builtin://sampler`
-- **概要**: WAV ファイルを読み込んでピッチ再生するサンプラー。Start / End マーカー、ADSR エンベロープ、フィルタ（Cutoff / Res）を装備。
-- **主な操作**: `LOAD WAV` ボタン、Start / End トリム、Atk / Dec / Rel、Cutoff / Res / Vol。
+- **Overview**: Pitched WAV sample player with visual Start (`S`) and End (`E`) trim flags, ADSR amplitude envelope, and resonant filter.
+- **Key Controls**: `LOAD WAV`, Start, End, Attack, Decay, Release, Cutoff, Resonance & Volume.
 
 ![Sampler](images/devices/sampler.png)
 
 ### Kizami
 - **URI**: `builtin://kizami`
-- **概要**: ループ素材を最大 8 スライス（S1〜S8）に分割して鍵盤へ自動マッピングするビートスライサー。スライスごとのピッチ・パン・LPF・チョーク・リバース再生に対応。
-- **主な操作**: `LOAD WAV` / `REV` / `ZONES`、波形上の `S1..S8` マーカー移動、Sens / MinMs / Warp / SlPitch / SlPan / SlLP / Choke。
+- **Overview**: Transient-detecting beat slicer supporting up to 8 interactive slices (`S1`–`S8`) mapped across the keyboard, with per-slice pitch, pan, LPF, choke groups, and reverse playback.
+- **Key Controls**: `LOAD WAV`, `REV`, `ZONES`, draggable `S1..S8` markers, Sensitivity, MinMs, Warp, Slice Pitch/Pan/LP & Choke.
 
 ![Kizami](images/devices/kizami.png)
 
 ### Drum Machine
 - **URI**: `builtin://drum_machine`
-- **概要**: MPC 風のカラーコード付きパッドサンプラー。各パッドに個別の WAV サンプルを読み込み、左クリックでトリガー、右クリックでサンプルロードが可能。MIDI ノート番号（C2〜G2 等）とトリガー LED を表示。
+- **Overview**: MPC-style color-coded pad sampler with per-pad WAV loading, MIDI note badges (`C2`–`G2`), and trigger flash LEDs. Left-click triggers a pad; right-click loads a `.wav` sample.
 
 ![Drum Machine](images/devices/drum_machine.png)
 
 ### DR-8 Analog Drum Modules
-- **URI**: `builtin://dr8_kick`, `dr8_snare`, `dr8_hat`, `dr8_tom`, `dr8_clap`, `dr8_cowbell`, `dr8_crash`, `dr8_rimshot`, `dr8_conga`
-- **概要**: TR-808 風のアナログドラム合成モジュール群（全 9 種）。ドラム種別ごとに TR-808 準拠のカラーコード（Kick=赤、Snare=朱、Hat=黄、Tom=橙 等）とワンショット波形オシロスコープ、`HIT` 試聴ボタンを備える。
+- **URI**: `builtin://dr8_kick`, `builtin://dr8_snare`, `builtin://dr8_hat`, `builtin://dr8_tom`, `builtin://dr8_clap`, `builtin://dr8_cowbell`, `builtin://dr8_crash`, `builtin://dr8_rimshot`, `builtin://dr8_conga`
+- **Overview**: Suite of 9 TR-808-inspired analog drum synthesizers, each color-coded to match classic TR-808 hardware accents (Kick crimson, Snare orange-red, Hi-Hat yellow, Tom orange, etc.) with a one-shot waveform scope and `HIT` audition button.
 
 ![DR-8 Kick](images/devices/dr8_kick.png)
 
 ---
 
-## Audio Effects（エフェクト）
+## Audio Effects
 
 ### EQ & Spectral
 
 #### EQ Eight
 - **URI**: `builtin://eq`
-- **概要**: 8 バンドのパラメトリック＋ダイナミック EQ。各バンドで Off / LP / HP / LS / HS / Bell を選択でき、背景にライブ入力/出力 FFT スペクトラムを表示。De-Esser 等のダイナミック動作（DynThr / DynRng）にも対応。
+- **Overview**: 8-band parametric + dynamic equalizer supporting Off, LP, HP, LS, HS, and Bell filters per band, with live input/output FFT spectrum overlay and per-band dynamic threshold/range (e.g., De-Esser).
 
 ![EQ Eight](images/devices/eq.png)
 
 #### Spectra
 - **URI**: `builtin://spectra`
-- **概要**: リアルタイム FFT スペクトラムアナライザ（ピークホールド・スムージング・スロープ調整対応）。
+- **Overview**: Real-time FFT spectrum analyzer with peak hold, smoothing, and tilt/slope controls.
 
 ![Spectra](images/devices/spectra.png)
 
 #### Chroma
 - **URI**: `builtin://chroma`
-- **概要**: 入力音の音名とセント偏差（±50 cents）を表示するクロマチックチューナー。
+- **Overview**: Chromatic pitch tuner displaying detected note name, octave, and ±50-cent deviation meter.
 
 ![Chroma](images/devices/chroma.png)
 
@@ -200,37 +200,37 @@ bazel run -c opt //gui_d:device_snapshots -- docs/images/devices
 
 #### Compressor
 - **URI**: `builtin://compressor`
-- **概要**: サイドチェイン入力およびアップワードコンプレッション（UpThr / UpRat）に対応したステレオコンプレッサ。トランスファーカーブ、スレッショルド基準線、ライブ動作点ドット、GR メーターを表示。
+- **Overview**: Stereo dynamics processor with soft knee, sidechain input, upward compression (`UpThr` / `UpRat`), live transfer-curve operating dot, and vertical gain-reduction meter.
 
 ![Compressor](images/devices/compressor.png)
 
 #### Limiter
 - **URI**: `builtin://limiter`
-- **概要**: ルックアヘッド対応のピークリミッタ。シーリング・リリース・ゲインリダクションをリアルタイム表示。
+- **Overview**: Lookahead brickwall peak limiter with ceiling, release, and real-time gain-reduction display.
 
 ![Limiter](images/devices/limiter.png)
 
 #### HOTT
 - **URI**: `builtin://hott`
-- **概要**: Xfer OTT に着想を得た 3 バンド（High / Mid / Low）アップワード＆ダウンワード・マルチバンドコンプレッサ。Soft Knee / RMS 切替、クロスオーバー周波数（HiFreq / LoFreq）、帯域別ゲインと全体 Amount / Time を装備。
+- **Overview**: Xfer OTT-inspired 3-band (High / Mid / Low) upward and downward multiband compressor with Soft Knee, RMS detection, crossover splits (`HiFreq` / `LoFreq`), per-band output gains, Time, and global Amount.
 
 ![HOTT](images/devices/hott.png)
 
 #### Maxim
 - **URI**: `builtin://maxim`
-- **概要**: 3 バンド（LOW / MID / HIGH）＋ MASTER ＋ XOVER タブを備えたマスタリング用マルチバンドマキシマイザ。トランスファーカーブ、シーリングライン、ライブ動作点ドット、右端に 4 バンド L/M/H/M 入力＆赤 GR ドロップダウンメーターを表示。
+- **Overview**: 3-band + Master mastering maximizer with dedicated `LOW` / `MID` / `HIGH` / `MASTER` / `XOVER` tabs, knee/ratio/ceiling transfer curve with live operating dot, and a 4-band real-time L/M/H/M input + red gain-reduction meter strip.
 
 ![Maxim](images/devices/maxim.png)
 
 #### Gator
 - **URI**: `builtin://gator`
-- **概要**: ヒステリシス（Thresh / Return）、フロア、ルックアヘッド、サイドチェイン HPF/LPF、フリップダッキングモードを備えた高機能ノイズゲート。
+- **Overview**: Hysteresis noise gate with independent Threshold/Return, Floor, Attack/Hold/Release, Lookahead, sidechain HPF/LPF, and Flip Duck mode.
 
 ![Gator](images/devices/gator.png)
 
 #### Envelope Shaper
 - **URI**: `builtin://envelope_shaper`
-- **概要**: 2〜16 ポイントの自由なカーブを描いて音量やフィルタを周期的に変調するエンベロープシェイパー（サイドチェインポンピングやゲートリズミック効果に最適）。
+- **Overview**: Tempo-synced 2–16 point multi-segment envelope shaper for rhythmic volume ducking, gating, or filter modulation.
 
 ![Envelope Shaper](images/devices/envelope_shaper.png)
 
@@ -240,19 +240,19 @@ bazel run -c opt //gui_d:device_snapshots -- docs/images/devices
 
 #### Flare
 - **URI**: `builtin://flare`
-- **概要**: 3 ステージのウェーブシェイパーを Single / Serial / Parallel / 3-Band / M-S / Feedback 構成で組み合わせ、1x/2x/4x オーバーサンプリングで歪ませるマルチバンド・ディストーション。
+- **Overview**: 3-stage waveshaper and multiband saturator supporting Single, Serial, Parallel, 3-Band, Mid/Side, and Feedback routing with 1x / 2x / 4x oversampling.
 
 ![Flare](images/devices/flare.png)
 
 #### VeloFilter
 - **URI**: `builtin://velofilter`
-- **概要**: 9 種類のフィルタトポロジ（LP12 / LP24 / HP12 / HP24 / BP12 / BP24 / Notch / Comb / Morph）にテンポ同期 LFO とエンベロープフォロワーを組み合わせたモジュレーションフィルタ。
+- **Overview**: 9-mode modulated filter (`LP12`, `LP24`, `HP12`, `HP24`, `BP12`, `BP24`, `Notch`, `Comb`, `Morph`) driven by a tempo-synced LFO and envelope follower.
 
 ![VeloFilter](images/devices/velofilter.png)
 
 #### Bitcrusher
 - **URI**: `builtin://bitcrusher`
-- **概要**: ビット量子化とダウンサンプリングによるローファイ・デジタルディストーション。量子化ステップカーブをリアルタイム描画。
+- **Overview**: Bit-depth quantization and sample-rate reduction effect with live staircase transfer visualization.
 
 ![Bitcrusher](images/devices/bitcrusher.png)
 
@@ -262,43 +262,43 @@ bazel run -c opt //gui_d:device_snapshots -- docs/images/devices
 
 #### Delay
 - **URI**: `builtin://delay`
-- **概要**: テンポ同期（SYNC）・独立 L/R ディレイタイム・フィードバック・HPF/LPF・クロスフィードバック（X-Talk）を備えたステレオディレイ。エコータップと減衰包絡線を可視化。
+- **Overview**: Tempo-synced (`SYNC`) stereo delay with independent L/R times, feedback, HPF/LPF tone shaping, cross-feedback (`X-Talk`), and stereo echo-tap decay visualization.
 
 ![Delay](images/devices/delay.png)
 
 #### Kasset
 - **URI**: `builtin://kasset`
-- **概要**: アナログテープエコー＆BBD ディレイ（Dual / Ping-Pong / M-S）。Tape Sat / Wow / Flutter / Diffuse / Ducking で温かみのある揺らぎと空間を演出。
+- **Overview**: Analog tape & BBD echo (`Dual`, `Ping-Pong`, `M-S`) featuring tape saturation, wow, flutter, diffusion, and ducking.
 
 ![Kasset](images/devices/kasset.png)
 
 #### Reverb
 - **URI**: `builtin://reverb`
-- **概要**: プリディレイ・ルームサイズ・高域ダンピング・HPF/LPF・ステレオ幅を備えたアルゴリズミックリバーブ。プリディレイ区間と初期反射・減衰テールを表示。
+- **Overview**: Algorithmic stereo reverb with pre-delay, room size, high-frequency damping, HPF/LPF, stereo width, and shaded decay-tail + early-reflection visualization.
 
 ![Reverb](images/devices/reverb.png)
 
 #### AetherVerb
 - **URI**: `builtin://aetherverb`
-- **概要**: FDN リバーブとコンボリューションを Serial / Parallel / Algo / Conv でブレンドし、Freeze・+12st Shimmer・PD Sync・Ducking を備えたハイブリッド空間エフェクト。
+- **Overview**: Hybrid FDN + convolution shimmer reverb (`Serial`, `Parallel`, `Algo`, `Conv`) with Freeze, `+12 st` shimmer pitch shift, tempo-synced pre-delay, and ducking.
 
 ![AetherVerb](images/devices/aetherverb.png)
 
 #### Convolver
 - **URI**: `builtin://convolver`
-- **概要**: FFT パーティション畳み込みによるインパルス応答（IR）リバーブ。
+- **Overview**: Partitioned FFT convolution reverb for realistic acoustic spaces and creative impulse responses.
 
 ![Convolver](images/devices/convolver.png)
 
 #### ChronoCut
 - **URI**: `builtin://chronocut`
-- **概要**: Gross Beat 風の 1〜2 小節テンポ同期タイム＆ボリュームグリッチエフェクト。12 種の即時スロット（Half-Time / 1/2 Stut / Reverse / Tape Stop / Scratch / 1/8 Glitch 等）とドラッグ可能な 9 点カーブを装備。
+- **Overview**: Gross Beat-inspired 1-bar / 2-bar time and volume glitch processor with 12 instant trigger slots (`Half-Time`, `1/2 Stut`, `Reverse`, `Tape Stop`, `Scratch`, `1/8 Glitch`, etc.) and an editable 9-point breakpoint curve.
 
 ![ChronoCut](images/devices/chronocut.png)
 
 #### DriftShift
 - **URI**: `builtin://driftshift`
-- **概要**: リアルタイム・ピッチシフト＆フォルマントシフト・エフェクト。
+- **Overview**: Real-time pitch and formant shifter effect.
 
 ![DriftShift](images/devices/driftshift.png)
 
@@ -308,19 +308,19 @@ bazel run -c opt //gui_d:device_snapshots -- docs/images/devices
 
 #### Phaser
 - **URI**: `builtin://phaser`
-- **概要**: 2〜12 ステージのオールパス・ステレオフェイザー（Phaser / Chorus / Flanger / RingMod / Disperser モード対応、テンポ同期・ステレオ位相差 L/R LFO 表示付き）。
+- **Overview**: 2–12 stage allpass stereo phaser supporting Phaser, Chorus, Flanger, RingMod, and Disperser modes with tempo sync and dual-channel L/R LFO display.
 
 ![Phaser](images/devices/phaser.png)
 
 #### Chorus
 - **URI**: `builtin://chorus`
-- **概要**: クアドラチャ（90° 位相差）L/R ステレオ LFO によるリッチなステレオコーラス。
+- **Overview**: Rich quadrature (90° phase-offset) L/R stereo LFO chorus.
 
 ![Chorus](images/devices/chorus.png)
 
 #### Vocodey
 - **URI**: `builtin://vocodey`
-- **概要**: 16 バンドのフォルマント・フィルタバンクボコーダ。サイドチェイン入力のモジュレータ音声でキャリアシンセを変調し、ライブ 16 バンドスペクトラムを表示。
+- **Overview**: 16-band formant filterbank vocoder with sidechain modulator input and live 16-band spectrum display.
 
 ![Vocodey](images/devices/vocodey.png)
 
@@ -330,37 +330,37 @@ bazel run -c opt //gui_d:device_snapshots -- docs/images/devices
 
 #### Trim
 - **URI**: `builtin://trim`
-- **概要**: 精密なゲイン調整・パン・L/R 反転・位相反転・モノラルサミングを行うユーティリティ。
+- **Overview**: Clean utility processor for gain staging, panning, L/R swap, phase inversion, and mono compatibility checking.
 
 ![Trim](images/devices/trim.png)
 
 #### Stereo Width
 - **URI**: `builtin://stereo_width`
-- **概要**: Mid/Side 方式のステレオ幅調整エフェクト。リサジュー・ベクタースコープ（ゴニオメータ）で広がりを視覚確認可能。
+- **Overview**: Mid/Side stereo width adjustment paired with a Lissajous goniometer vectorscope.
 
 ![Stereo Width](images/devices/stereo_width.png)
 
 #### Aux Send
 - **URI**: `builtin://aux`
-- **概要**: 任意のエフェクトスロット位置から別 Aux バストラックへ信号を分岐送信するルーティングユーティリティ。
+- **Overview**: Inline pre/post-fader auxiliary send utility for routing from any point in an FX chain to an Aux bus.
 
 ![Aux Send](images/devices/aux.png)
 
 #### Kumi
 - **URI**: `builtin://kumi`
-- **概要**: 8 個のマクロノブ（割当数バッジ表示）と 3 本のチェーン（Parallel / Serial / 3-Band LR4 Split）を束ねるモジュラーエフェクトラック。チェーンごとの Solo / Mute / Gain / Pan / Dry-Wet と自動 PDC 遅延補償（サンプル数表示）を搭載。
+- **Overview**: Modular effect rack combining 8 macro knobs (with active assignment count badges) and 3 independent chains routed in Parallel, Serial, or 3-Band LR4 Split mode, with per-chain Solo/Mute/Gain/Pan/Dry-Wet and automatic PDC latency readout.
 
 ![Kumi](images/devices/kumi.png)
 
 ---
 
-## Pre-Generator Native MIDI Effects（`engine/midi_fx/`）
+## Pre-Generator Native MIDI Effects (`engine/midi_fx/`)
 
-各チャンネルの音源直前にチェイン挿入できるネイティブ MIDI FX です（`PluginWrapper` 上部の **MIDI FX ストリップ**から `+ Add` で追加・編集）：
+Native MIDI FX can be chained ahead of any channel instrument via the **MIDI FX strip** (`+ Add`) at the top of `PluginWrapper`:
 
-| MIDI FX | URI | 機能 |
+| MIDI FX | URI | Features |
 |---|---|---|
-| **Arpeggiator** | `midi://arp` | Up / Down / Up-Down / Random、オクターブ幅、テンポ同期レート、ゲート長 |
-| **Scale Quantizer** | `midi://scale` | ルート音＋スケール指定によるノートスナップまたはスケール外フィルタ |
-| **Chord Generator** | `midi://chord` | 最大 6 音のインターバル（±24 st）、ストラム遅延（0–100 ms）、転回形 |
-| **Velocity / Humanizer** | `midi://velocity` | ベロシティカーブ、圧縮、Min/Max クランプ、ランダムジッター、タイミング揺らぎ |
+| **Arpeggiator** | `midi://arp` | Up / Down / Up-Down / Random modes, octave range, tempo-synced rate, gate length |
+| **Scale Quantizer** | `midi://scale` | Root note + scale selection with Snap or Filter mode |
+| **Chord Generator** | `midi://chord` | Up to 6 semitone intervals (±24 st), strum delay (0–100 ms), inversions |
+| **Velocity / Humanizer** | `midi://velocity` | Velocity curve, compression, Min/Max clamp, random jitter & timing humanization |

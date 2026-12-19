@@ -303,6 +303,22 @@ unittest {
       }
     }
 
+    // Populate realistic live DSP telemetry so telemetry render paths are exercised
+    slot.hasMetering = true;
+    slot.meterInDb = -14.0f;
+    slot.meterOutDb = -10.5f;
+    slot.meterGrDb = -4.2f;
+    slot.meterLowInDb = -12.0f;
+    slot.meterMidInDb = -15.0f;
+    slot.meterHighInDb = -18.0f;
+    slot.meterLowGrDb = -3.0f;
+    slot.meterMidGrDb = -2.5f;
+    slot.meterHighGrDb = -1.5f;
+    slot.specOutDb = new float[32];
+    foreach (si; 0 .. 32) {
+      slot.specOutDb[si] = -42.0f + cast(float)(si % 8) * 4.5f;
+    }
+
     const auto kind = resolveBuiltinDeviceKind(&slot);
     if (uri != "builtin://unknown_generic") {
       assert(kind != BuiltinDeviceKind.GENERIC, "Expected custom BuiltinDeviceKind for URI: " ~ uri);

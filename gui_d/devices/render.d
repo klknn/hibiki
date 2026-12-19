@@ -554,27 +554,50 @@ void drawBuiltinDevicePanel(DrawBuf buf, Rect bodyRc,
         }
         drawThickLine(buf, curveRc.left + pad, cy, curveRc.right - pad, cy,
             dpf(1.2f), pal.accentRed);
+        if (plug.hasMetering && plug.meterInDb > -60.0f) {
+          const float inN = normalizeDb(plug.meterInDb, -60.0f, 0.0f);
+          const float outN = normalizeDb(plug.meterOutDb, -60.0f, 0.0f);
+          const float dx = curveRc.left + pad + inN * cw;
+          const float dy = curveRc.bottom - pad - outN * ch;
+          drawFilledCircle(buf, dx, dy, dpf(6.0f), (col & 0x00FFFFFF) | 0xB0000000);
+          drawFilledCircle(buf, dx, dy, dpf(3.6f), pal.accentCyan, 0x000D1117);
+        }
         drawVCenteredText(buf, valFnt, curveRc.left + dp(8),
             Rect(curveRc.left + dp(4), curveRc.top + dp(2),
               curveRc.right - dp(4), curveRc.top + dp(15)),
             toUTF32(format("%s BAND · CEIL %.1f dB",
               MNAMES[ui.maximBandTab], (ceilN - 1.0f) * 12.0f)), col);
       }
-      // 4-band real-time L / M / H / MST meter strip (matching Swing MaximDevicePanel)
+      // 4-band real-time L / M / H / MST meter strip + GR drop-down (matching Swing MaximDevicePanel)
       if (meterRc.width > dp(24)) {
         drawThemeCard(buf, meterRc, 0x000D1117, pal.borderSubtle, pal, 2.0f, true);
         const int mw = (meterRc.width - dp(6)) / 4;
+        const float[4] bandInDb = [
+          plug.meterLowInDb, plug.meterMidInDb, plug.meterHighInDb,
+          plug.meterOutDb
+        ];
+        const float[4] bandGrDb = [
+          plug.meterLowGrDb, plug.meterMidGrDb, plug.meterHighGrDb, plug
+            .meterGrDb
+        ];
         foreach (bi; 0 .. 4) {
           const int bx = meterRc.left + dp(3) + bi * mw;
           Rect bRc = Rect(bx + dp(1), meterRc.top + dp(4), bx + mw - dp(1), meterRc
               .bottom - dp(14));
           buf.fillRect(bRc, 0x00151A22);
-          const float lvl = (plug.hasMetering && bi == 3) ? normalizeDb(
-              plug.meterOutDb, -60.0f, 0.0f) : (0.35f + 0.12f * bi);
+          const float lvl = plug.hasMetering ? normalizeDb(bandInDb[bi],
+              -60.0f, 0.0f) : (0.35f + 0.12f * bi);
           const int fh = cast(int)(clamp01(lvl) * bRc.height);
           if (fh > 0) {
             buf.fillRect(Rect(bRc.left, bRc.bottom - fh, bRc.right, bRc.bottom),
                 (MCOLS[bi] & 0x00FFFFFF) | 0x38000000);
+          }
+          if (plug.hasMetering && bandGrDb[bi] < -0.1f) {
+            const float grNorm = clamp01(-bandGrDb[bi] / 24.0f);
+            const int grH = cast(int)(grNorm * bRc.height);
+            if (grH > 0) {
+              buf.fillRect(Rect(bRc.left, bRc.top, bRc.right, bRc.top + grH), 0x44EF4444);
+            }
           }
           drawCenteredText(buf, valFnt, Rect(bx, meterRc.bottom - dp(13),
               bx + mw, meterRc.bottom - dp(1)), toUTF32(MNAMES[bi][0 .. 1]), MCOLS[bi]);
@@ -818,10 +841,22 @@ void drawBuiltinDevicePanel(DrawBuf buf, Rect bodyRc,
         enum int BANDS = 16;
         const int slotW = sw / BANDS;
         const int barW = slotW > dp(4) ? slotW - dp(3) : dp(2);
+        const bool hasLiveSpec = (plug.specOutDb.length >= BANDS);
+        const bool hasLiveTele = (!hasLiveSpec && plug.telemetry.hasTelemetry &&
+            plug.telemetry.spectrumBins.length >= BANDS);
         foreach (bi; 0 .. BANDS) {
           const float frac = cast(float)bi / cast(float)(BANDS - 1);
-          const float formant = 0.25f + 0.65f * (
-              0.5f + 0.5f * sinf(frac * 9.5f + bw * 4.0f)) * (0.55f + 0.45f * wet);
+          float formant;
+          if (hasLiveSpec) {
+            const size_t idx = (bi * plug.specOutDb.length) / BANDS;
+            formant = normalizeDb(plug.specOutDb[idx], -60.0f, 0.0f);
+          } else if (hasLiveTele) {
+            const size_t idx = (bi * plug.telemetry.spectrumBins.length) / BANDS;
+            formant = clamp01(plug.telemetry.spectrumBins[idx]);
+          } else {
+            formant = 0.25f + 0.65f * (0.5f + 0.5f * sinf(frac * 9.5f + bw * 4.0f)) * (
+                0.55f + 0.45f * wet);
+          }
           const int bh = cast(int)(clamp01(formant) * sh);
           const int bx = c.left + pad + bi * slotW + dp(1);
           const uint bCol = lerpColorRgb(pal.accentCyan, pal.accentOrange, frac);

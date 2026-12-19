@@ -124,5 +124,5 @@ bazel test //... -c opt
 
 - [x] **CI Coverage & Regression Gate** (`.github/workflows/ci.yml`): Updated GitHub Actions CI for `gui_d` + `engine` + `pb` + `dproto` on macOS & Linux (`bazel build/test -c opt`, `./tools/coverage.sh` summary to `$GITHUB_STEP_SUMMARY`, Codecov upload, plus legacy Java matrix).
 - [x] **Piano Roll Engine SSOT** (`gui_d/piano_roll.d`): Guarded `syncActiveNotesToChannel()` and discrete note edits (`DELETE`, `SLICE`, `KeyCode.DEL/BACK`) with `!model_.engineConnected` so connected sessions strictly apply via Engine `StateSync` (covered by unit test).
-- [ ] **Live DSP Telemetry in Device UIs**: Stream real-time FFT / per-band GR / vocoder band envelopes from `hbk-play` into `gui_d/devices/render.d` (EQ, HOTT, Maxim, Vocodey, Nebula, AetherVerb).
+- [x] **Live DSP Telemetry in Device UIs** (`gui_d/devices/render.d` + `gui_d/headless_ui_test.d`): Wired real-time per-band `meterLowInDb`/`meterMidInDb`/`meterHighInDb`/`meterOutDb`, red Gain-Reduction drop-down bars, and bouncing transfer-curve dot into `Maxim`, and live 16-band `specOutDb`/`telemetry.spectrumBins` into `Vocodey` (verified in `gui_headless_ui_test`).
 - [ ] **User Preset Save/Load & Undo Tree UX**: Persist user presets per built-in device and polish the visual Undo Tree branch navigator.

@@ -131,13 +131,13 @@ TimelineMetrics computeTimelineMetrics(Rect rc, const(TransportModel)* model) no
   m.clipAutoToggleRc = Rect(clipAutoX0, rc.top + dp(4), clipAutoX0 + dp(64), m
       .contentTop - dp(4));
   const int specX0 = m.clipAutoToggleRc.right + dp(4);
-  m.specToggleRc = Rect(specX0, rc.top + dp(4), specX0 + dp(48), m.contentTop - dp(
+  m.specToggleRc = Rect(specX0, rc.top + dp(4), specX0 + dp(28), m.contentTop - dp(
       4));
   const int frzModeX0 = m.specToggleRc.right + dp(6);
-  m.freezeModeToggleRc = Rect(frzModeX0, rc.top + dp(4), frzModeX0 + dp(68), m
+  m.freezeModeToggleRc = Rect(frzModeX0, rc.top + dp(4), frzModeX0 + dp(52), m
       .contentTop - dp(4));
   const int bncModeX0 = m.freezeModeToggleRc.right + dp(4);
-  m.bounceModeToggleRc = Rect(bncModeX0, rc.top + dp(4), bncModeX0 + dp(68), m
+  m.bounceModeToggleRc = Rect(bncModeX0, rc.top + dp(4), bncModeX0 + dp(52), m
       .contentTop - dp(4));
   m.zoomOutRc = Rect(rc.right - dp(54), rc.top + dp(4), rc.right - dp(30), m
       .contentTop - dp(4));
@@ -232,36 +232,49 @@ void drawTimelineCanvas(DrawBuf buf, Rect rc, const(TransportModel)* model,
   drawCenteredText(buf, getDawFont(9, fnt, FontWeight.Bold),
       m.clipAutoToggleRc, "CLIP AUTO"d, showClipAuto ? pal.bgLcd : pal.fgText);
 
-  // Audio clip Waveform / Spectrogram / Hybrid view mode toggle
+  // Audio clip Waveform / Spectrogram / Hybrid view mode icon toggle
   const int audDisp = model ? (model.audioDisplayMode % 3) : 0;
   if (m.specToggleRc.right + dp(6) < m.zoomOutRc.left) {
-    static immutable dstring[3] DISP_LBL = ["WAVE"d, "SPEC"d, "BOTH"d];
     const uint specBg = (audDisp == 0) ? pal.bgControl : (audDisp == 1 ?
         pal.accentOrange : pal.accentCyan);
     drawThemeCard(buf, m.specToggleRc, specBg, COLOR_TRANSPARENT, pal, 1.5f,
         audDisp != 0 && pal.retroBevel);
-    drawCenteredText(buf, getDawFont(9, fnt, FontWeight.Bold), m.specToggleRc,
-        DISP_LBL[audDisp], audDisp != 0 ? pal.bgLcd : pal.fgText);
+    drawDawIcon(buf, Rect(m.specToggleRc.left + dp(3),
+        m.specToggleRc.top + dp(2), m.specToggleRc.right - dp(3), m.specToggleRc
+        .bottom - dp(2)), DawIcon.SPECTROGRAM, audDisp != 0 ? pal.bgLcd : pal
+        .fgText);
   }
 
-  // Track Freeze Mode selector (POST / PRE / TAIL)
+  // Track Freeze Mode selector (❄️ + POST / PRE / TAIL)
   const int frzMode = model ? (model.freezeMode % 3) : 0;
   if (m.freezeModeToggleRc.right + dp(6) < m.zoomOutRc.left) {
-    static immutable dstring[3] FRZ_LBL = ["FRZ:POST"d, "FRZ:PRE"d, "FRZ:TAIL"d];
+    static immutable dstring[3] FRZ_LBL = ["POST"d, "PRE"d, "TAIL"d];
     const uint fBg = (frzMode == 0) ? pal.bgControl : ((pal.accentCyan & 0x00FFFFFF) | 0x90000000);
     drawThemeCard(buf, m.freezeModeToggleRc, fBg, COLOR_TRANSPARENT, pal, 1.5f, false);
+    drawDawIcon(buf, Rect(m.freezeModeToggleRc.left + dp(3),
+        m.freezeModeToggleRc.top + dp(2), m.freezeModeToggleRc.left + dp(18),
+        m.freezeModeToggleRc.bottom - dp(2)), DawIcon.FREEZE, frzMode == 0 ?
+        pal.accentCyan : pal.fgText);
     drawCenteredText(buf, getDawFont(8, fnt, FontWeight.Bold),
-        m.freezeModeToggleRc, FRZ_LBL[frzMode], pal.fgText);
+        Rect(m.freezeModeToggleRc.left + dp(17), m.freezeModeToggleRc.top,
+          m.freezeModeToggleRc.right - dp(2), m.freezeModeToggleRc.bottom),
+        FRZ_LBL[frzMode], pal.fgText);
   }
 
-  // Track Bounce-in-Place Mode selector (NEW / RPL / NRM)
+  // Track Bounce-in-Place Mode selector (⬇ + NEW / RPL / NRM)
   const int bncMode = model ? (model.bounceMode % 3) : 0;
   if (m.bounceModeToggleRc.right + dp(6) < m.zoomOutRc.left) {
-    static immutable dstring[3] BNC_LBL = ["BNC:NEW"d, "BNC:RPL"d, "BNC:NRM"d];
+    static immutable dstring[3] BNC_LBL = ["NEW"d, "RPL"d, "NRM"d];
     const uint bBg = (bncMode == 0) ? pal.bgControl : ((pal.accentAmber & 0x00FFFFFF) | 0x90000000);
     drawThemeCard(buf, m.bounceModeToggleRc, bBg, COLOR_TRANSPARENT, pal, 1.5f, false);
+    drawDawIcon(buf, Rect(m.bounceModeToggleRc.left + dp(3),
+        m.bounceModeToggleRc.top + dp(2), m.bounceModeToggleRc.left + dp(18),
+        m.bounceModeToggleRc.bottom - dp(2)), DawIcon.BOUNCE, bncMode == 0 ?
+        pal.accentAmber : pal.fgText);
     drawCenteredText(buf, getDawFont(8, fnt, FontWeight.Bold),
-        m.bounceModeToggleRc, BNC_LBL[bncMode], pal.fgText);
+        Rect(m.bounceModeToggleRc.left + dp(17), m.bounceModeToggleRc.top,
+          m.bounceModeToggleRc.right - dp(2), m.bounceModeToggleRc.bottom),
+        BNC_LBL[bncMode], pal.fgText);
   }
 
   // Unified Zoom -/+ strip on right
@@ -542,31 +555,35 @@ void drawTimelineCanvas(DrawBuf buf, Rect rc, const(TransportModel)* model,
         : pal.accentGreen), COLOR_TRANSPARENT, pal, 1.5f, false);
 
     if (frozen) {
-      Rect frzBadge = Rect(hdrRc.right - dp(46), hdrRc.top + dp(8),
-          hdrRc.right - dp(23), hdrRc.top + dp(20));
+      Rect frzBadge = Rect(hdrRc.right - dp(38), hdrRc.top + dp(7),
+          hdrRc.right - dp(23), hdrRc.top + dp(21));
       drawThemeCard(buf, frzBadge, (pal.accentCyan & 0x00FFFFFF) | 0x40000000,
           pal.accentCyan, pal, 1.5f, false);
-      drawCenteredText(buf, smallFnt, frzBadge, "FRZ"d, pal.accentCyan);
+      drawDawIcon(buf, Rect(frzBadge.left + dp(1), frzBadge.top + dp(1),
+          frzBadge.right - dp(1), frzBadge.bottom - dp(1)), DawIcon.FREEZE, pal
+          .accentCyan);
     }
 
     drawVCenteredText(buf, uiFnt, hdrRc.left + dp(10), Rect(hdrRc.left,
         hdrRc.top + dp(2), hdrRc.right, hdrRc.top + dp(28)),
         toUTF32(truncateLabel(title,
-          frozen ? 9 : 12)), (muted || frozen) ? pal.fgDim : pal.fgText);
+          frozen ? 10 : 12)), (muted || frozen) ? pal.fgDim : pal.fgText);
 
-    // Compact FRZ (Freeze/Unfreeze) & BNC (Bounce in Place) header buttons
+    // Compact ❄️ (Freeze/Unfreeze) & ⬇ (Bounce in Place) icon buttons
     if (hdrRc.height >= dp(36)) {
-      FontRef tinyBtnFnt = getDawFont(8, fnt, FontWeight.Bold);
       Rect frzBtnRc = Rect(hdrRc.left + dp(10), hdrRc.bottom - dp(17),
           hdrRc.left + dp(40), hdrRc.bottom - dp(4));
       Rect bncBtnRc = Rect(hdrRc.left + dp(44), hdrRc.bottom - dp(17),
           hdrRc.left + dp(74), hdrRc.bottom - dp(4));
       drawThemeCard(buf, frzBtnRc, frozen ? pal.accentCyan : pal.bgControl,
           COLOR_TRANSPARENT, pal, 1.5f, false);
-      drawCenteredText(buf, tinyBtnFnt, frzBtnRc, "FRZ"d, frozen ? pal.bgLcd : pal
-          .fgMuted);
+      drawDawIcon(buf, Rect(frzBtnRc.left + dp(8), frzBtnRc.top + dp(1),
+          frzBtnRc.right - dp(8), frzBtnRc.bottom - dp(1)), DawIcon.FREEZE,
+          frozen ? pal.bgLcd : pal.accentCyan);
       drawThemeCard(buf, bncBtnRc, pal.bgControl, COLOR_TRANSPARENT, pal, 1.5f, false);
-      drawCenteredText(buf, tinyBtnFnt, bncBtnRc, "BNC"d, pal.fgMuted);
+      drawDawIcon(buf, Rect(bncBtnRc.left + dp(8), bncBtnRc.top + dp(1),
+          bncBtnRc.right - dp(8), bncBtnRc.bottom - dp(1)), DawIcon.BOUNCE, pal
+          .fgMuted);
     }
 
     // Subtle low-contrast lane seam (zero gap between lanes)

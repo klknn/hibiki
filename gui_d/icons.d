@@ -50,6 +50,9 @@ enum DawIcon {
   GRAPH_EDITOR,
   FX_RACK,
   WINDOW_MENU,
+  FREEZE,
+  BOUNCE,
+  SPECTROGRAM,
 }
 
 private struct SvgPt {
@@ -654,6 +657,34 @@ void drawDawIcon(DrawBuf buf, Rect box, DawIcon icon, uint color,
 
   case DawIcon.WINDOW_MENU:
     drawSvgPath(buf, sq, "M 3.5,5.5 L 12.5,5.5 L 8.0,11.2 Z", color);
+    break;
+
+  case DawIcon.FREEZE:
+    // Crisp 6-pointed snowflake crystal with symmetric chevron branches
+    drawSvgPath(buf, sq,
+        "M 8,1.6 V 14.4 M 2.45,4.8 L 13.55,11.2 M 13.55,4.8 L 2.45,11.2",
+        color, 1.35f);
+    // Chevron branches on all 6 tips
+    drawSvgPath(buf, sq,
+        "M 6.0,3.4 L 8.0,4.8 L 10.0,3.4 M 6.0,12.6 L 8.0,11.2 L 10.0,12.6 " ~
+        "M 3.4,7.4 L 5.1,6.4 L 5.0,4.4 M 12.6,8.6 L 10.9,9.6 L 11.0,11.6 " ~
+        "M 11.0,4.4 L 10.9,6.4 L 12.6,7.4 M 5.0,11.6 L 5.1,9.6 L 3.4,8.6",
+        color, 1.15f);
+    drawFilledCircle(buf, ox + 8.0f * sc, oy + 8.0f * sc, 1.35f * sc, color);
+    break;
+
+  case DawIcon.BOUNCE:
+    // Downward audio render arrow into stereo tray
+    drawSvgPath(buf, sq,
+        "M 8,2.2 V 10.2 M 4.6,7.0 L 8,10.5 L 11.4,7.0", color, 1.55f);
+    drawSvgPath(buf, sq, "M 2.6,11.2 V 13.4 H 13.4 V 11.2", color, 1.45f);
+    break;
+
+  case DawIcon.SPECTROGRAM:
+    // 4-band spectrum / harmonic bars
+    drawSvgPath(buf, sq,
+        "M 2.2,9.2 H 4.2 V 13.5 H 2.2 Z M 5.4,4.2 H 7.4 V 13.5 H 5.4 Z " ~
+        "M 8.6,6.4 H 10.6 V 13.5 H 8.6 Z M 11.8,2.8 H 13.8 V 13.5 H 11.8 Z", color);
     break;
   }
 }

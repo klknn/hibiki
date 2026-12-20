@@ -58,6 +58,7 @@ cc_test(
     deps = [
         ":commands",
         "//engine:test_utils",
+        "//engine/core:audio_file",
         "//engine/core:track",
         "//engine/ipc",
         "//engine/plugin:mock_plugin",

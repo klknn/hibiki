@@ -5,6 +5,7 @@
 
 #include "absl/status/statusor.h"
 #include "absl/strings/str_cat.h"
+#include "engine/core/audio_analysis.hpp"
 #include "engine/core/audio_file.hpp"
 
 namespace hibiki {
@@ -52,6 +53,19 @@ absl::StatusOr<Clip> LoadClip(const std::string& path, bool is_loop,
         }
         clip.waveform_summary[i] = max_val;
       }
+
+      // Generate compact 64x16 log-frequency spectrogram summary for Timeline
+      // view.
+      constexpr int kSpecCols = 64;
+      constexpr int kSpecBins = 16;
+      clip.spectrogram_summary.resize(kSpecCols * kSpecBins, 0.0f);
+      const size_t total_frames =
+          clip.audio_data.size() /
+          static_cast<size_t>(std::max(1, clip.num_channels));
+      d_compute_spectrogram_summary(
+          clip.audio_data.data(), total_frames, std::max(1, clip.num_channels),
+          clip.sample_rate > 100.0 ? clip.sample_rate : 44100.0,
+          clip.spectrogram_summary.data(), kSpecCols, kSpecBins);
     }
   } else {
     auto events = hibiki::parseMidi(path);

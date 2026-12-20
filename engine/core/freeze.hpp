@@ -22,6 +22,9 @@ struct FreezeOptions {
   float tail_threshold_db = -80.0f;
   float max_tail_sec = 8.0f;
   int block_size = 512;
+  // When true (FREEZE_PRE_FX), freezes only the generator/source audio (slot 0)
+  // while keeping insert effects (slot >= 1) live and editable on the track.
+  bool pre_fx = false;
 };
 
 struct StemExportOptions {

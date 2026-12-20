@@ -112,6 +112,8 @@ message TrackCmd {
   string cache_dir = 25;  // Optional cache/output directory override
   hibiki.pb.core.FadeCurveType fade_curve = 26;  // Fade/crossfade curve shape
   float clip_gain_db = 27;                       // Clip gain [-24, +24] dB
+  hibiki.pb.core.FreezeMode freeze_mode = 28;    // Track freeze mode
+  hibiki.pb.core.BounceMode bounce_mode = 29;    // Bounce-in-place mode
 }
 
 message PluginCmd {

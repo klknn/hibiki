@@ -342,6 +342,43 @@ int main(string[] args) {
     const string tlPath = buildPath(outDir, "timeline_audio_features.png");
     saveColorDrawBufPng(tlBuf, tlW, tlH, tlPath);
     writefln("Saved %s (%dx%d)", tlPath, tlW, tlH);
+
+    // Also render Spectrogram + Hybrid mode showcase with real harmonic sweep data
+    float[] makeSpec(double sweepStart, double sweepEnd, bool harmonic) {
+      float[] s;
+      s.length = 64 * 16;
+      foreach (c; 0 .. 64) {
+        const double u = cast(double)c / 63.0;
+        const double center = sweepStart + (sweepEnd - sweepStart) * u;
+        foreach (b; 0 .. 16) {
+          const double d1 = fabs(cast(double)b - center);
+          double val = (d1 < 2.2) ? (1.0 - d1 / 2.2) : 0.08;
+          if (harmonic) {
+            const double d2 = fabs(cast(double)b - (center + 4.5));
+            if (d2 < 1.8)
+              val = val + 0.65 * (1.0 - d2 / 1.8);
+            if (b <= 2)
+              val = val + 0.35 * fabs(sin(u * 18.0));
+          }
+          if (val > 1.0)
+            val = 1.0;
+          s[c * 16 + b] = cast(float)val;
+        }
+      }
+      return s;
+    }
+
+    tlModel.tracks[t1].clips[0].spectrogram = makeSpec(2.0, 11.0, true);
+    tlModel.tracks[t1].clips[1].spectrogram = makeSpec(11.0, 4.0, true);
+    tlModel.tracks[t2].clips[0].spectrogram = makeSpec(4.5, 9.5, true);
+    tlModel.audioDisplayMode = 2; // BOTH (Spectrogram + Waveform Hybrid)
+    tlModel.freezeMode = 1; // FRZ:PRE
+    tlModel.bounceMode = 2; // BNC:NRM
+    tlBuf.fill(0x161A20);
+    tl.onDraw(tlBuf);
+    const string specPath = buildPath(outDir, "timeline_spectrogram_mode.png");
+    saveColorDrawBufPng(tlBuf, tlW, tlH, specPath);
+    writefln("Saved %s (%dx%d)", specPath, tlW, tlH);
   }
   return 0;
 }

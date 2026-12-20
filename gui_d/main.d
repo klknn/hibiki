@@ -1693,8 +1693,11 @@ extern (C) int UIAppMain(string[] args) {
   };
   playlistCanvas.onTrackFreezeToggle = (int trackIdx, bool freeze) {
     if (freeze) {
-      client.sendRequest(makeFreezeTrackRequest(trackIdx, 1.0f));
-      model.hintText = format("Freezing Track %d...", trackIdx);
+      client.sendRequest(makeFreezeTrackRequest(trackIdx, 1.0f, "", model
+          .freezeMode));
+      static immutable string[3] fNames = ["Post-FX", "Pre-FX", "With Tail"];
+      model.hintText = format("Freezing Track %d (%s)...", trackIdx, fNames[model
+          .freezeMode % 3]);
     } else {
       client.sendRequest(makeUnfreezeTrackRequest(trackIdx));
       model.hintText = format("Unfreezing Track %d...", trackIdx);
@@ -1702,8 +1705,11 @@ extern (C) int UIAppMain(string[] args) {
     refreshUi(true);
   };
   playlistCanvas.onTrackBounceInPlace = (int trackIdx) {
-    client.sendRequest(makeBounceTrackInPlaceRequest(trackIdx, 1.0f));
-    model.hintText = format("Bouncing Track %d in place...", trackIdx);
+    client.sendRequest(makeBounceTrackInPlaceRequest(trackIdx, 1.0f, "", model
+        .bounceMode));
+    static immutable string[3] bNames = ["New Track", "Replace", "Normalize"];
+    model.hintText = format("Bouncing Track %d (%s)...", trackIdx, bNames[model
+        .bounceMode % 3]);
     refreshUi(true);
   };
   playlistCanvas.onTempoMapChanged = (const(TempoEventState)[] te, const(TimeSigEventState)[] tse) {

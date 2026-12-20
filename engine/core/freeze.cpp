@@ -157,6 +157,13 @@ absl::Status FreezeTrack(ProjectState& state, int track_idx,
   off_track->aux_sends.clear();
   off_track->freeze_state.is_frozen = false;
   off_track->freeze_state.frozen_audio_data.clear();
+  if (opts.pre_fx) {
+    // Bypass insert effects (slot >= 1) during offline render so only the
+    // generator / source audio is captured into the frozen stem.
+    for (size_t pi = 1; pi < off_track->plugins.size(); ++pi) {
+      off_track->plugin_bypass[static_cast<int>(pi)] = true;
+    }
+  }
   std::fill(std::begin(off_track->eq_filter_state),
             std::end(off_track->eq_filter_state), 0.0);
 
@@ -271,10 +278,14 @@ absl::Status FreezeTrack(ProjectState& state, int track_idx,
     return save_status;
   }
 
-  // Save pre-freeze plugin bypass flags and suspend/bypass all plugins on this
-  // track so CPU usage drops to 0 while frozen.
+  // Save pre-freeze plugin bypass flags and suspend/bypass frozen plugins.
+  // In PRE_FX mode, bypass only slot 0 (generator) while keeping insert FX
+  // (slot >= 1) active so the user can keep editing EQ/Comp/Reverb live.
   track->freeze_state.pre_freeze_plugin_bypass = track->plugin_bypass;
-  for (size_t pi = 0; pi < track->plugins.size(); ++pi) {
+  const size_t bypass_end = opts.pre_fx
+                                ? std::min<size_t>(1, track->plugins.size())
+                                : track->plugins.size();
+  for (size_t pi = 0; pi < bypass_end; ++pi) {
     track->plugin_bypass[static_cast<int>(pi)] = true;
   }
 

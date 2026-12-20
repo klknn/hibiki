@@ -58,6 +58,11 @@ size_t d_extract_melody_to_midi(const float* src_interleaved, size_t src_frames,
                                 double min_note_sec,
                                 ExtractedMidiNotePod* out_notes,
                                 size_t max_out);
+
+void d_compute_spectrogram_summary(const float* src_interleaved,
+                                   size_t src_frames, int num_channels,
+                                   double sample_rate, float* out_grid,
+                                   int num_cols, int num_bins);
 }
 
 }  // namespace hibiki

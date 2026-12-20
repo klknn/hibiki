@@ -807,7 +807,10 @@ Request makeTrackStereoSepRequest(int trackIdx, float stereoSep) @safe {
   return req;
 }
 
-Request makeFreezeTrackRequest(int trackIdx, float tailSec = 0.0f, string cacheDir = "") @safe {
+Request makeFreezeTrackRequest(int trackIdx, float tailSec = 0.0f,
+    string cacheDir = "", int freezeMode = 0) @safe {
+  import pb.core : PbFreezeMode = FreezeMode;
+
   Request req;
   TrackCmd cmd;
   cmd.action = TrackCmd.Action.ACTION_FREEZE_TRACK;
@@ -816,6 +819,7 @@ Request makeFreezeTrackRequest(int trackIdx, float tailSec = 0.0f, string cacheD
   cmd.target = target;
   cmd.bounce_tail_sec = tailSec;
   cmd.cache_dir = cacheDir;
+  cmd.freeze_mode = cast(PbFreezeMode)freezeMode;
   req.track.set(cmd);
   return req;
 }
@@ -831,7 +835,10 @@ Request makeUnfreezeTrackRequest(int trackIdx) @safe {
   return req;
 }
 
-Request makeBounceTrackInPlaceRequest(int trackIdx, float tailSec = 0.0f, string cacheDir = "") @safe {
+Request makeBounceTrackInPlaceRequest(int trackIdx, float tailSec = 0.0f,
+    string cacheDir = "", int bounceMode = 0) @safe {
+  import pb.core : PbBounceMode = BounceMode;
+
   Request req;
   TrackCmd cmd;
   cmd.action = TrackCmd.Action.ACTION_BOUNCE_TRACK_IN_PLACE;
@@ -840,6 +847,7 @@ Request makeBounceTrackInPlaceRequest(int trackIdx, float tailSec = 0.0f, string
   cmd.target = target;
   cmd.bounce_tail_sec = tailSec;
   cmd.cache_dir = cacheDir;
+  cmd.bounce_mode = cast(PbBounceMode)bounceMode;
   req.track.set(cmd);
   return req;
 }

@@ -148,6 +148,9 @@ static void SerializeClipMidiEvents(const Clip& clip,
   for (float val : clip.waveform_summary) {
     proto_clip->add_waveform_summary(val);
   }
+  for (float val : clip.spectrogram_summary) {
+    proto_clip->add_spectrogram_summary(val);
+  }
   for (const auto& pt : clip.automation_points) {
     *proto_clip->add_automation_points() = pt;
   }
@@ -822,6 +825,8 @@ std::unique_ptr<Clip> BuildClipFromProto(
     clip->is_loop = clip_data.is_loop();
     clip->waveform_summary.assign(clip_data.waveform_summary().begin(),
                                   clip_data.waveform_summary().end());
+    clip->spectrogram_summary.assign(clip_data.spectrogram_summary().begin(),
+                                     clip_data.spectrogram_summary().end());
   }
   return clip;
 }

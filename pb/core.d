@@ -27,6 +27,18 @@ enum FadeCurveType : int {
   FADE_CURVE_LOG_EXP = 3,
 }
 
+enum FreezeMode : int {
+  FREEZE_POST_FX = 0,
+  FREEZE_PRE_FX = 1,
+  FREEZE_WITH_TAIL = 2,
+}
+
+enum BounceMode : int {
+  BOUNCE_NEW_TRACK = 0,
+  BOUNCE_REPLACE_IN_PLACE = 1,
+  BOUNCE_NORMALIZE = 2,
+}
+
 enum TrackType : int {
   TRACK_NORMAL = 0,
   TRACK_GROUP = 1,
@@ -145,6 +157,7 @@ struct Clip {
   @ProtoField(9) float[] waveform_summary;
   @ProtoField(10) AutomationPoint[] automation_points;
   @ProtoField(11) float trim_start_beats = 0.0f;
+  @ProtoField(12) float[] spectrogram_summary;
 }
 
 struct WarpMarker {

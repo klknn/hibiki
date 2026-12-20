@@ -3,6 +3,7 @@
 #include <gtest/gtest.h>
 
 #include "engine/commands/dispatcher.hpp"
+#include "engine/core/audio_file.hpp"
 #include "engine/core/clip.hpp"
 #include "engine/core/track.hpp"
 #include "engine/ipc/ipc.hpp"
@@ -3071,6 +3072,116 @@ TEST_F(CommandsTest, AudioToMidiConvertsMelodyClipToUndoableMidiTrack) {
   // Undo removes the newly created MIDI track cleanly.
   ASSERT_TRUE(hibiki::undoProjectTransaction(state, history));
   EXPECT_EQ(state.tracks.find(2), state.tracks.end());
+}
+
+TEST_F(CommandsTest, FreezePreFxAndBounceModesReplaceAndNormalize) {
+  state.sample_rate = 44100.0;
+  state.bpm = 120.0;
+
+  auto* track = hibiki::GetOrCreateTrack(state, 1);
+  track->name = "Lead";
+  track->track_id = state.allocEntityId();
+  // Slot 0 = generator, Slot 1 = insert FX
+  track->plugins.push_back(std::make_unique<hibiki::MockPlugin>());
+  track->plugin_ids.push_back(state.allocEntityId());
+  track->plugins.push_back(std::make_unique<hibiki::MockPlugin>());
+  track->plugin_ids.push_back(state.allocEntityId());
+
+  const std::string cache_dir =
+      (std::filesystem::temp_directory_path() / "hibiki_freeze_modes_test")
+          .string();
+  std::filesystem::create_directories(cache_dir);
+  const std::string src_wav =
+      (std::filesystem::path(cache_dir) / "quiet_tone.wav").string();
+  const size_t frames = 22050;
+  std::vector<float> quiet_pcm(frames * 2, 0.0f);
+  for (size_t s = 0; s < frames; ++s) {
+    float v = static_cast<float>(
+        0.25 * std::sin(2.0 * 3.14159265 * 440.0 * s / 44100.0));
+    quiet_pcm[s * 2] = v;
+    quiet_pcm[s * 2 + 1] = v;
+  }
+  ASSERT_TRUE(hibiki::SaveWavFloat32(src_wav, quiet_pcm, 2, 44100).ok());
+  auto loaded = hibiki::LoadClip(src_wav, false, 44100.0);
+  ASSERT_TRUE(loaded.ok());
+
+  auto tc = std::make_unique<hibiki::TimelineClip>();
+  tc->clip_id = state.allocEntityId();
+  tc->clip = std::make_unique<hibiki::Clip>(std::move(*loaded));
+  tc->start_time_sec = 0.0;
+  tc->duration_sec = 0.5;
+  track->timeline_clips.push_back(std::move(tc));
+
+  // 1. FREEZE_PRE_FX: slot 0 bypassed, insert slot 1 stays live!
+  {
+    hibiki::pb::commands::TrackCmd cmd;
+    cmd.set_action(hibiki::pb::commands::TrackCmd::ACTION_FREEZE_TRACK);
+    cmd.mutable_target()->set_track_index(1);
+    cmd.set_freeze_mode(hibiki::pb::core::FREEZE_PRE_FX);
+    cmd.set_cache_dir(cache_dir);
+    hibiki::handleTrackCmd(cmd, state, history);
+  }
+  ASSERT_TRUE(track->freeze_state.is_frozen);
+  EXPECT_TRUE(track->plugin_bypass[0]);
+  EXPECT_FALSE(track->plugin_bypass[1]);
+
+  // Unfreeze restores live state.
+  {
+    hibiki::pb::commands::TrackCmd cmd;
+    cmd.set_action(hibiki::pb::commands::TrackCmd::ACTION_UNFREEZE_TRACK);
+    cmd.mutable_target()->set_track_index(1);
+    hibiki::handleTrackCmd(cmd, state, history);
+  }
+  EXPECT_FALSE(track->freeze_state.is_frozen);
+  EXPECT_FALSE(track->plugin_bypass[0]);
+
+  // Bypass stub MockPlugins (which zero their output buffers) before testing
+  // Bounce audio normalization so the quiet sine clip renders through cleanly.
+  track->plugin_bypass[0] = true;
+  track->plugin_bypass[1] = true;
+
+  // 2. BOUNCE_NORMALIZE: creates track 2 normalized to ~0.944 with spectrogram
+  // summary!
+  {
+    hibiki::pb::commands::TrackCmd cmd;
+    cmd.set_action(
+        hibiki::pb::commands::TrackCmd::ACTION_BOUNCE_TRACK_IN_PLACE);
+    cmd.mutable_target()->set_track_index(1);
+    cmd.set_bounce_mode(hibiki::pb::core::BOUNCE_NORMALIZE);
+    cmd.set_cache_dir(cache_dir);
+    hibiki::handleTrackCmd(cmd, state, history);
+  }
+  ASSERT_NE(state.tracks.find(2), state.tracks.end());
+  ASSERT_EQ(state.tracks[2]->timeline_clips.size(), 1u);
+  const auto& norm_clip = *state.tracks[2]->timeline_clips[0]->clip;
+  float peak = 0.0f;
+  for (float s : norm_clip.audio_data) peak = std::max(peak, std::abs(s));
+  EXPECT_NEAR(peak, 0.94406f, 0.02f);
+  EXPECT_EQ(norm_clip.spectrogram_summary.size(), 64u * 16u);
+
+  // Undo normalize bounce before testing REPLACE_IN_PLACE.
+  ASSERT_TRUE(hibiki::undoProjectTransaction(state, history));
+  EXPECT_EQ(state.tracks.find(2), state.tracks.end());
+
+  // 3. BOUNCE_REPLACE_IN_PLACE: replaces clips on track 1 directly & bypasses
+  // FX (undoable).
+  track->plugin_bypass[0] = false;
+  track->plugin_bypass[1] = false;
+  {
+    hibiki::pb::commands::TrackCmd cmd;
+    cmd.set_action(
+        hibiki::pb::commands::TrackCmd::ACTION_BOUNCE_TRACK_IN_PLACE);
+    cmd.mutable_target()->set_track_index(1);
+    cmd.set_bounce_mode(hibiki::pb::core::BOUNCE_REPLACE_IN_PLACE);
+    cmd.set_cache_dir(cache_dir);
+    hibiki::handleTrackCmd(cmd, state, history);
+  }
+  EXPECT_EQ(state.tracks.find(2), state.tracks.end());
+  ASSERT_EQ(track->timeline_clips.size(), 1u);
+  EXPECT_TRUE(track->plugin_bypass[0]);
+  EXPECT_TRUE(track->plugin_bypass[1]);
+  ASSERT_TRUE(hibiki::undoProjectTransaction(state, history));
+  EXPECT_FALSE(track->plugin_bypass[0]);
 }
 
 }  // namespace hibiki

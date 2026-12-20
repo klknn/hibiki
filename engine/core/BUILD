@@ -246,6 +246,7 @@ cc_library(
     srcs = ["clip.cpp"],
     hdrs = ["clip.hpp"],
     deps = [
+        ":audio_analysis",
         ":audio_file",
         ":midi",
         "//pb:core_cc_proto",

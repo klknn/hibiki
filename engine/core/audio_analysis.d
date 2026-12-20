@@ -1,6 +1,6 @@
 module engine.core.audio_analysis;
 
-import core.stdc.math : exp, fabs, floor, log, log2, pow, round, sin, sqrt;
+import core.stdc.math : cos, exp, fabs, floor, log, log2, pow, round, sin, sqrt;
 import core.stdc.stdlib : calloc, free, malloc;
 
 private enum double PI = 3.14159265358979323846;
@@ -772,6 +772,135 @@ size_t extractMelodyToMidi(const(float)* srcInterleaved, size_t srcFrames,
   return written;
 }
 
+/// Compact in-place radix-2 FFT for `@nogc` spectrogram summary computation.
+private void analysisFftRadix2(double* re, double* im, size_t n) @nogc nothrow {
+  size_t j = 0;
+  for (size_t i = 1; i < n; ++i) {
+    size_t bit = n >> 1;
+    while (j & bit) {
+      j ^= bit;
+      bit >>= 1;
+    }
+    j ^= bit;
+    if (i < j) {
+      double tr = re[i];
+      re[i] = re[j];
+      re[j] = tr;
+      double ti = im[i];
+      im[i] = im[j];
+      im[j] = ti;
+    }
+  }
+  for (size_t len = 2; len <= n; len <<= 1) {
+    double ang = -2.0 * PI / cast(double)len;
+    double wlenRe = cos(ang);
+    double wlenIm = sin(ang);
+    for (size_t i = 0; i < n; i += len) {
+      double wRe = 1.0;
+      double wIm = 0.0;
+      size_t half = len >> 1;
+      for (size_t k = 0; k < half; ++k) {
+        double uRe = re[i + k];
+        double uIm = im[i + k];
+        double vRe = re[i + k + half] * wRe - im[i + k + half] * wIm;
+        double vIm = re[i + k + half] * wIm + im[i + k + half] * wRe;
+        re[i + k] = uRe + vRe;
+        im[i + k] = uIm + vIm;
+        re[i + k + half] = uRe - vRe;
+        im[i + k + half] = uIm - vIm;
+        double nxtRe = wRe * wlenRe - wIm * wlenIm;
+        wIm = wRe * wlenIm + wIm * wlenRe;
+        wRe = nxtRe;
+      }
+    }
+  }
+}
+
+/// Computes a compact log-frequency STFT spectrogram summary (`numCols * numBins`
+/// row-major by column: `outGrid[col * numBins + bin]`, normalized `[0.0 .. 1.0]`,
+/// bin 0 = lowest frequency ~60 Hz, bin `numBins - 1` = highest ~14 kHz).
+void computeSpectrogramSummary(const(float)* srcInterleaved, size_t srcFrames,
+    int numChannels, double sampleRate, float* outGrid, int numCols, int numBins) @nogc nothrow {
+  if (outGrid is null || numCols <= 0 || numBins <= 0)
+    return;
+  const size_t totalOut = cast(size_t)numCols * cast(size_t)numBins;
+  for (size_t i = 0; i < totalOut; ++i)
+    outGrid[i] = 0.0f;
+
+  if (srcInterleaved is null || srcFrames == 0 || numChannels <= 0 || sampleRate <= 100.0) {
+    return;
+  }
+
+  enum size_t FFT_N = 512;
+  enum size_t HALF_N = FFT_N / 2;
+  double[FFT_N] win;
+  for (size_t n = 0; n < FFT_N; ++n) {
+    win[n] = 0.5 * (1.0 - cos(2.0 * PI * cast(double)n / cast(double)FFT_N));
+  }
+
+  const double fMin = 60.0;
+  double fMax = sampleRate * 0.45;
+  if (fMax > 14000.0)
+    fMax = 14000.0;
+  if (fMax <= fMin * 2.0)
+    fMax = fMin * 4.0;
+  const double logRatio = log(fMax / fMin);
+  const double invCh = 1.0 / cast(double)numChannels;
+
+  double[FFT_N] re;
+  double[FFT_N] im;
+
+  for (int col = 0; col < numCols; ++col) {
+    size_t center = (numCols > 1) ? cast(size_t)((cast(double)col / cast(double)(
+        numCols - 1)) * cast(double)(srcFrames > 1 ? srcFrames - 1 : 0)) : 0;
+    long startF = cast(long)center - cast(long)(FFT_N / 2);
+
+    for (size_t n = 0; n < FFT_N; ++n) {
+      long idx = startF + cast(long)n;
+      double mono = 0.0;
+      if (idx >= 0 && idx < cast(long)srcFrames) {
+        size_t base = cast(size_t)idx * cast(size_t)numChannels;
+        for (int c = 0; c < numChannels; ++c) {
+          mono += cast(double)srcInterleaved[base + cast(size_t)c];
+        }
+        mono *= invCh;
+      }
+      re[n] = mono * win[n];
+      im[n] = 0.0;
+    }
+
+    analysisFftRadix2(re.ptr, im.ptr, FFT_N);
+
+    for (int b = 0; b < numBins; ++b) {
+      double f0 = fMin * exp(logRatio * cast(double)b / cast(double)numBins);
+      double f1 = fMin * exp(logRatio * cast(double)(b + 1) / cast(double)numBins);
+      size_t k0 = cast(size_t)floor(f0 * cast(double)FFT_N / sampleRate);
+      size_t k1 = cast(size_t)floor(f1 * cast(double)FFT_N / sampleRate);
+      if (k0 < 1)
+        k0 = 1;
+      if (k1 <= k0)
+        k1 = k0 + 1;
+      if (k1 > HALF_N)
+        k1 = HALF_N;
+
+      double peakMag = 0.0;
+      for (size_t k = k0; k < k1; ++k) {
+        double mag = sqrt(re[k] * re[k] + im[k] * im[k]) / (cast(double)FFT_N * 0.25);
+        if (mag > peakMag)
+          peakMag = mag;
+      }
+      // Map [-60 dB .. 0 dB] -> [0.0 .. 1.0]
+      double db = 20.0 * log(peakMag + 1e-6) / log(10.0);
+      double norm = (db + 60.0) / 60.0;
+      if (norm < 0.0)
+        norm = 0.0;
+      if (norm > 1.0)
+        norm = 1.0;
+      outGrid[cast(size_t)col * cast(size_t)numBins + cast(size_t)b] = cast(float)norm;
+    }
+  }
+}
+
 extern (C) @nogc nothrow {
   size_t d_detect_audio_onsets(const(float)* srcInterleaved, size_t srcFrames,
       int numChannels, double sampleRate,
@@ -808,6 +937,13 @@ extern (C) @nogc nothrow {
       double minNoteSec, ExtractedMidiNote* outNotes, size_t maxOut) {
     return extractMelodyToMidi(srcInterleaved, srcFrames, numChannels,
         sampleRate, minNoteSec, outNotes, maxOut);
+  }
+
+  void d_compute_spectrogram_summary(const(float)* srcInterleaved,
+      size_t srcFrames,
+      int numChannels, double sampleRate, float* outGrid, int numCols, int numBins) {
+    computeSpectrogramSummary(srcInterleaved, srcFrames, numChannels,
+        sampleRate, outGrid, numCols, numBins);
   }
 }
 
@@ -945,5 +1081,35 @@ version (unittest) {
     foreach (idx; 0 .. 4) {
       assert(melNotes[idx].pitch == expectedMelody[idx]);
     }
+
+    // 8. Spectrogram summary: low 200 Hz tone lights up low bins; 6000 Hz lights up high bins.
+    for (size_t i = 0; i < 4096 * 2; ++i)
+      buf[i] = 0.0f;
+    for (size_t s = 0; s < 2048; ++s) {
+      float v = cast(float)(0.8 * sin(2.0 * PI * 200.0 * s / SR));
+      buf[s * 2] = v;
+      buf[s * 2 + 1] = v;
+    }
+    for (size_t s = 2048; s < 4096; ++s) {
+      float v = cast(float)(0.8 * sin(2.0 * PI * 6000.0 * s / SR));
+      buf[s * 2] = v;
+      buf[s * 2 + 1] = v;
+    }
+    float[16 * 16] specGrid;
+    computeSpectrogramSummary(buf, 4096, 2, SR, specGrid.ptr, 16, 16);
+    // Column 4 (in 200 Hz half): low bins [0..5] stronger than high bins [10..15]
+    float lowSumL = 0.0f, highSumL = 0.0f;
+    foreach (b; 0 .. 6)
+      lowSumL += specGrid[4 * 16 + b];
+    foreach (b; 10 .. 16)
+      highSumL += specGrid[4 * 16 + b];
+    assert(lowSumL > highSumL + 0.4f);
+    // Column 12 (in 6000 Hz half): high bins [10..15] stronger than low bins [0..5]
+    float lowSumR = 0.0f, highSumR = 0.0f;
+    foreach (b; 0 .. 6)
+      lowSumR += specGrid[12 * 16 + b];
+    foreach (b; 10 .. 16)
+      highSumR += specGrid[12 * 16 + b];
+    assert(highSumR > lowSumR + 0.4f);
   }
 }

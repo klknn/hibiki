@@ -124,6 +124,8 @@ message Clip {
   repeated AutomationPoint automation_points =
       10;                       // Present when type=AUTOMATION
   float trim_start_beats = 11;  // Head-trim offset into clip content
+  repeated float spectrogram_summary =
+      12;  // Compact 64x16 log-freq STFT magnitudes [0..1] for Timeline view
 }
 
 // Non-destructive audio clip time-stretching / warp mode.
@@ -141,6 +143,20 @@ enum FadeCurveType {
   FADE_CURVE_LINEAR = 1;       // Linear amplitude ramp
   FADE_CURVE_S_CURVE = 2;      // Smooth cosine S-curve
   FADE_CURVE_LOG_EXP = 3;      // Exponential -60 dB taper
+}
+
+// Track Freeze rendering mode.
+enum FreezeMode {
+  FREEZE_POST_FX = 0;    // Freeze generator + all insert FX (max CPU savings)
+  FREEZE_PRE_FX = 1;     // Freeze generator/audio only; keep insert FX live
+  FREEZE_WITH_TAIL = 2;  // Post-FX with automatic reverb/delay tail capture
+}
+
+// Bounce-in-Place mode.
+enum BounceMode {
+  BOUNCE_NEW_TRACK = 0;         // Mute source clips & create new bounced track
+  BOUNCE_REPLACE_IN_PLACE = 1;  // Replace clips directly on track & bypass FX
+  BOUNCE_NORMALIZE = 2;         // New bounced track normalized to -0.5 dBFS
 }
 
 // Piecewise anchor mapping a source audio sample position to a musical beat

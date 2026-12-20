@@ -1579,7 +1579,15 @@ void handleTrackCmd(const pb::commands::TrackCmd& cmd, ProjectState& state,
       if (!cmd.cache_dir().empty()) {
         fopts.cache_dir = cmd.cache_dir();
       }
-      if (cmd.bounce_tail_sec() > 0.0f) {
+      if (cmd.freeze_mode() == pb::core::FREEZE_PRE_FX) {
+        fopts.pre_fx = true;
+      } else if (cmd.freeze_mode() == pb::core::FREEZE_WITH_TAIL) {
+        fopts.auto_tail_detect = true;
+        fopts.tail_sec = std::max(cmd.bounce_tail_sec(), 0.5f);
+        fopts.max_tail_sec = 8.0f;
+      }
+      if (cmd.bounce_tail_sec() > 0.0f &&
+          cmd.freeze_mode() != pb::core::FREEZE_WITH_TAIL) {
         fopts.tail_sec = cmd.bounce_tail_sec();
         fopts.auto_tail_detect = false;
       }
@@ -1649,6 +1657,58 @@ void handleTrackCmd(const pb::commands::TrackCmd& cmd, ProjectState& state,
         LOG(ERROR) << "BounceTrackInPlace failed to load WAV: "
                    << clip_result.status().message();
         sendAck("BOUNCE_TRACK_IN_PLACE", false);
+        break;
+      }
+
+      const auto bmode = cmd.bounce_mode();
+      // BOUNCE_NORMALIZE: scale bounced audio peak to -0.5 dBFS (~0.94406).
+      if (bmode == pb::core::BOUNCE_NORMALIZE &&
+          !clip_result->audio_data.empty()) {
+        float peak = 0.0f;
+        for (float s : clip_result->audio_data) {
+          peak = std::max(peak, std::abs(s));
+        }
+        if (peak > 1e-6f) {
+          const float scale = 0.94406088f / peak;
+          for (float& s : clip_result->audio_data) {
+            s *= scale;
+          }
+          for (float& w : clip_result->waveform_summary) {
+            w = std::min(1.0f, w * scale);
+          }
+        }
+      }
+
+      if (bmode == pb::core::BOUNCE_REPLACE_IN_PLACE) {
+        // Replace clips directly on the source track & bypass plugins
+        // (undoable).
+        pb::core::Track old_trk_proto = BuildTrackProto(tidx, *src_track);
+        src_track->timeline_clips.clear();
+        for (size_t pi = 0; pi < src_track->plugins.size(); ++pi) {
+          src_track->plugin_bypass[static_cast<int>(pi)] = true;
+        }
+        auto rep_tc = std::make_unique<TimelineClip>();
+        rep_tc->clip_id = state.allocEntityId();
+        rep_tc->clip = std::make_unique<Clip>(std::move(*clip_result));
+        rep_tc->start_time_sec = 0.0;
+        rep_tc->duration_sec = rep_tc->clip->duration_sec;
+        src_track->timeline_clips.push_back(std::move(rep_tc));
+
+        pb::history::UndoTransaction tx;
+        tx.set_label("Bounce Track (Replace In Place)");
+        tx.set_timestamp_ms(currentTimestampMs());
+        auto* trk_op = tx.add_ops()->mutable_track_entity();
+        trk_op->set_track_index(static_cast<uint32_t>(tidx));
+        trk_op->set_track_id(src_track->track_id);
+        trk_op->set_existed_before(true);
+        trk_op->set_exists_after(true);
+        trk_op->set_lane_index(-1);
+        *trk_op->mutable_old_track() = std::move(old_trk_proto);
+        *trk_op->mutable_new_track() = BuildTrackProto(tidx, *src_track);
+        history.pushTransaction(std::move(tx));
+
+        commitTrackDiff(state, tidx);
+        sendAck("BOUNCE_TRACK_IN_PLACE", true);
         break;
       }
 

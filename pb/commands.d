@@ -101,6 +101,10 @@ struct TrackCmd {
   @ProtoField(26) pb.core.FadeCurveType fade_curve = pb.core.FadeCurveType
     .FADE_CURVE_EQUAL_POWER;
   @ProtoField(27) float clip_gain_db = 0.0f;
+  @ProtoField(28) pb.core.FreezeMode freeze_mode = pb.core.FreezeMode
+    .FREEZE_POST_FX;
+  @ProtoField(29) pb.core.BounceMode bounce_mode = pb.core.BounceMode
+    .BOUNCE_NEW_TRACK;
 }
 
 struct PluginCmd {

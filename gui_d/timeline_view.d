@@ -90,6 +90,9 @@ struct TimelineMetrics {
   Rect[8] toolBtns;
   Rect tempoToggleRc;
   Rect clipAutoToggleRc;
+  Rect specToggleRc;
+  Rect freezeModeToggleRc;
+  Rect bounceModeToggleRc;
   Rect zoomOutRc;
   Rect zoomInRc;
 }
@@ -126,6 +129,15 @@ TimelineMetrics computeTimelineMetrics(Rect rc, const(TransportModel)* model) no
       .contentTop - dp(4));
   const int clipAutoX0 = m.tempoToggleRc.right + dp(4);
   m.clipAutoToggleRc = Rect(clipAutoX0, rc.top + dp(4), clipAutoX0 + dp(64), m
+      .contentTop - dp(4));
+  const int specX0 = m.clipAutoToggleRc.right + dp(4);
+  m.specToggleRc = Rect(specX0, rc.top + dp(4), specX0 + dp(48), m.contentTop - dp(
+      4));
+  const int frzModeX0 = m.specToggleRc.right + dp(6);
+  m.freezeModeToggleRc = Rect(frzModeX0, rc.top + dp(4), frzModeX0 + dp(68), m
+      .contentTop - dp(4));
+  const int bncModeX0 = m.freezeModeToggleRc.right + dp(4);
+  m.bounceModeToggleRc = Rect(bncModeX0, rc.top + dp(4), bncModeX0 + dp(68), m
       .contentTop - dp(4));
   m.zoomOutRc = Rect(rc.right - dp(54), rc.top + dp(4), rc.right - dp(30), m
       .contentTop - dp(4));
@@ -219,6 +231,38 @@ void drawTimelineCanvas(DrawBuf buf, Rect rc, const(TransportModel)* model,
         .retroBevel);
   drawCenteredText(buf, getDawFont(9, fnt, FontWeight.Bold),
       m.clipAutoToggleRc, "CLIP AUTO"d, showClipAuto ? pal.bgLcd : pal.fgText);
+
+  // Audio clip Waveform / Spectrogram / Hybrid view mode toggle
+  const int audDisp = model ? (model.audioDisplayMode % 3) : 0;
+  if (m.specToggleRc.right + dp(6) < m.zoomOutRc.left) {
+    static immutable dstring[3] DISP_LBL = ["WAVE"d, "SPEC"d, "BOTH"d];
+    const uint specBg = (audDisp == 0) ? pal.bgControl : (audDisp == 1 ?
+        pal.accentOrange : pal.accentCyan);
+    drawThemeCard(buf, m.specToggleRc, specBg, COLOR_TRANSPARENT, pal, 1.5f,
+        audDisp != 0 && pal.retroBevel);
+    drawCenteredText(buf, getDawFont(9, fnt, FontWeight.Bold), m.specToggleRc,
+        DISP_LBL[audDisp], audDisp != 0 ? pal.bgLcd : pal.fgText);
+  }
+
+  // Track Freeze Mode selector (POST / PRE / TAIL)
+  const int frzMode = model ? (model.freezeMode % 3) : 0;
+  if (m.freezeModeToggleRc.right + dp(6) < m.zoomOutRc.left) {
+    static immutable dstring[3] FRZ_LBL = ["FRZ:POST"d, "FRZ:PRE"d, "FRZ:TAIL"d];
+    const uint fBg = (frzMode == 0) ? pal.bgControl : ((pal.accentCyan & 0x00FFFFFF) | 0x90000000);
+    drawThemeCard(buf, m.freezeModeToggleRc, fBg, COLOR_TRANSPARENT, pal, 1.5f, false);
+    drawCenteredText(buf, getDawFont(8, fnt, FontWeight.Bold),
+        m.freezeModeToggleRc, FRZ_LBL[frzMode], pal.fgText);
+  }
+
+  // Track Bounce-in-Place Mode selector (NEW / RPL / NRM)
+  const int bncMode = model ? (model.bounceMode % 3) : 0;
+  if (m.bounceModeToggleRc.right + dp(6) < m.zoomOutRc.left) {
+    static immutable dstring[3] BNC_LBL = ["BNC:NEW"d, "BNC:RPL"d, "BNC:NRM"d];
+    const uint bBg = (bncMode == 0) ? pal.bgControl : ((pal.accentAmber & 0x00FFFFFF) | 0x90000000);
+    drawThemeCard(buf, m.bounceModeToggleRc, bBg, COLOR_TRANSPARENT, pal, 1.5f, false);
+    drawCenteredText(buf, getDawFont(8, fnt, FontWeight.Bold),
+        m.bounceModeToggleRc, BNC_LBL[bncMode], pal.fgText);
+  }
 
   // Unified Zoom -/+ strip on right
   Rect zoomStripRc = Rect(m.zoomOutRc.left, m.zoomOutRc.top, m.zoomInRc.right, m
@@ -809,6 +853,70 @@ private void drawAudioClipCrossfadeOverlays(DrawBuf buf, Rect arrRc, int topY,
   }
 }
 
+/// Magma/Inferno-inspired color LUT for audio clip spectrogram rendering.
+private uint spectrogramHeatColor(float v) @safe pure nothrow {
+  if (v < 0.0f)
+    v = 0.0f;
+  if (v > 1.0f)
+    v = 1.0f;
+  // 5-stop perceptual gradient: Deep Indigo -> Violet -> Crimson -> Orange -> Bright Gold
+  static immutable ubyte[3][5] STOPS = [
+    [14, 17, 34], [82, 24, 124], [186, 48, 86], [244, 134, 38], [255, 236, 132],
+  ];
+  const float scaled = v * 4.0f;
+  int idx = cast(int)scaled;
+  if (idx >= 4)
+    idx = 3;
+  const float frac = scaled - cast(float)idx;
+  const uint r = cast(uint)(STOPS[idx][0] + (STOPS[idx + 1][0] - STOPS[idx][0]) * frac);
+  const uint g = cast(uint)(STOPS[idx][1] + (STOPS[idx + 1][1] - STOPS[idx][1]) * frac);
+  const uint b = cast(uint)(STOPS[idx][2] + (STOPS[idx + 1][2] - STOPS[idx][2]) * frac);
+  return (r << 16) | (g << 8) | b;
+}
+
+/// Renders a log-frequency spectrogram heatmap inside an audio clip body.
+/// Uses real 64x16 STFT magnitudes when present, or synthesizes a harmonic preview from `waveform`.
+private void drawClipSpectrogram(DrawBuf buf, Rect rc, ref const(TimelineClipState) clip) {
+  if (rc.width < dp(4) || rc.height < dp(4))
+    return;
+  enum int BINS = 16;
+  const bool hasRealSpec = (clip.spectrogram.length >= BINS && clip.spectrogram
+      .length % BINS == 0);
+  const int cols = hasRealSpec ? cast(int)(clip.spectrogram.length / BINS) : (
+      clip.waveform.length > 0 ?
+      cast(int)(clip.waveform.length < 64 ? clip.waveform.length : 64) : 32);
+  if (cols <= 0)
+    return;
+
+  foreach (c; 0 .. cols) {
+    const int x0 = rc.left + (c * rc.width) / cols;
+    const int x1 = rc.left + ((c + 1) * rc.width) / cols;
+    if (x1 <= x0)
+      continue;
+    foreach (b; 0 .. BINS) {
+      float mag = 0.0f;
+      if (hasRealSpec) {
+        mag = clip.spectrogram[cast(size_t)c * BINS + cast(size_t)b];
+      } else if (clip.waveform.length > 0) {
+        const size_t wi = (cast(size_t)c * clip.waveform.length) / cast(size_t)cols;
+        const float amp = clip.waveform[wi < clip.waveform.length ? wi : ($ - 1)];
+        // Natural pink-noise spectral roll-off preview when STFT cache isn't loaded yet
+        const float rolloff = 1.0f - 0.58f * (cast(float)b / cast(float)(BINS - 1));
+        const float ripple = 0.75f + 0.25f * cast(float)(((c * 5 + b * 3) % 7) / 6.0f);
+        mag = amp * rolloff * ripple;
+      }
+      if (clip.muted)
+        mag *= 0.35f;
+      // Bin 0 = low frequency (bottom), bin BINS-1 = high frequency (top)
+      const int y1 = rc.bottom - (b * rc.height) / BINS;
+      const int y0 = rc.bottom - ((b + 1) * rc.height) / BINS;
+      if (y1 > y0) {
+        buf.fillRect(Rect(x0, y0, x1, y1), spectrogramHeatColor(mag));
+      }
+    }
+  }
+}
+
 private void drawPlaylistClip(DrawBuf buf, Rect arrRc, int topY, int botY,
     ref const(TimelineClipState) clip,
     const ref FlPalette pal, double pixelsPerSec, double scrollSec, FontRef fnt,
@@ -912,12 +1020,20 @@ private void drawPlaylistClip(DrawBuf buf, Rect arrRc, int topY, int botY,
   if (bodyBot - bodyTop < dp(6) || bodyW < dp(8))
     return;
 
-  if (clip.kind == PlaylistClipKind.AUDIO && clip.waveform.length > 0) {
-    const uint waveCoreCol = clip.muted ? pal.fgDim : pal.accentCyan;
-    const uint waveBodyCol = (waveCoreCol & 0x00FFFFFF) | 0x8C000000;
-    const uint waveAxisCol = (pal.fgDim & 0x00FFFFFF) | 0x90000000;
-    drawDetailedWaveform(buf, Rect(cx0 + padX, bodyTop, cx0 + padX + bodyW,
-        bodyBot), clip.waveform, waveCoreCol, waveBodyCol, waveAxisCol);
+  if (clip.kind == PlaylistClipKind.AUDIO && (clip.waveform.length > 0 || clip
+      .spectrogram.length > 0)) {
+    Rect waveRc = Rect(cx0 + padX, bodyTop, cx0 + padX + bodyW, bodyBot);
+    const int dispMode = model ? (model.audioDisplayMode % 3) : 0;
+    if (dispMode == 1 || dispMode == 2) {
+      drawClipSpectrogram(buf, waveRc, clip);
+    }
+    if ((dispMode == 0 || dispMode == 2) && clip.waveform.length > 0) {
+      const uint waveCoreCol = clip.muted ? pal.fgDim : pal.accentCyan;
+      const uint waveBodyCol = (dispMode == 2) ? ((waveCoreCol & 0x00FFFFFF) | 0xB8000000) : (
+          (waveCoreCol & 0x00FFFFFF) | 0x8C000000);
+      const uint waveAxisCol = (pal.fgDim & 0x00FFFFFF) | 0x90000000;
+      drawDetailedWaveform(buf, waveRc, clip.waveform, waveCoreCol, waveBodyCol, waveAxisCol);
+    }
     // Draw interactive Warp Markers along the top of warped audio clips
     if (clip.warpMode != 0 && clip.warpMarkers.length > 0) {
       const double bpm = (model && model.bpm > 0.0) ? model.bpm : 120.0;
@@ -1265,6 +1381,38 @@ class TimelineCanvasWidget : Widget {
           invalidate();
           return true;
         }
+        if (m.specToggleRc.right + dp(6) < m.zoomOutRc.left &&
+            m.specToggleRc.isPointInside(event.x, event.y)) {
+          model_.audioDisplayMode = (model_.audioDisplayMode + 1) % 3;
+          static immutable string[3] M_NAMES = [
+            "Waveform", "Spectrogram", "Hybrid (Spectrogram + Waveform)"
+          ];
+          model_.hintText = "Audio Clip View: " ~ M_NAMES[model_.audioDisplayMode];
+          invalidate();
+          return true;
+        }
+        if (m.freezeModeToggleRc.right + dp(6) < m.zoomOutRc.left &&
+            m.freezeModeToggleRc.isPointInside(event.x, event.y)) {
+          model_.freezeMode = (model_.freezeMode + 1) % 3;
+          static immutable string[3] F_NAMES = [
+            "Post-FX (Full CPU Save)", "Pre-FX (Keep Insert FX Live)",
+            "With Tail (Auto Reverb/Delay Tail)"
+          ];
+          model_.hintText = "Track Freeze Mode: " ~ F_NAMES[model_.freezeMode];
+          invalidate();
+          return true;
+        }
+        if (m.bounceModeToggleRc.right + dp(6) < m.zoomOutRc.left &&
+            m.bounceModeToggleRc.isPointInside(event.x, event.y)) {
+          model_.bounceMode = (model_.bounceMode + 1) % 3;
+          static immutable string[3] B_NAMES = [
+            "New Track (Mute Source)", "Replace In Place (Bypass FX)",
+            "Normalize (-0.5 dBFS)"
+          ];
+          model_.hintText = "Bounce-in-Place Mode: " ~ B_NAMES[model_.bounceMode];
+          invalidate();
+          return true;
+        }
         if (m.zoomOutRc.isPointInside(event.x, event.y)) {
           pixelsPerSec = (pixelsPerSec > 20.0) ? pixelsPerSec * 0.8 : 20.0;
           invalidate();
@@ -1498,14 +1646,29 @@ class TimelineCanvasWidget : Widget {
                 onTrackMuteToggle(trk.index, nextMute);
             }
           } else if (frzBtnRc.isPointInside(event.x, event.y)) {
-            const bool nextFrz = !trk.isFrozen;
-            if (!model_.engineConnected)
-              trk.isFrozen = nextFrz;
-            if (onTrackFreezeToggle !is null)
-              onTrackFreezeToggle(trk.index, nextFrz);
+            if (event.button == MouseButton.Right || (event.flags & MouseFlag.Alt) != 0) {
+              model_.freezeMode = (model_.freezeMode + 1) % 3;
+              static immutable string[3] F_NAMES = [
+                "Post-FX", "Pre-FX", "With Tail"
+              ];
+              model_.hintText = "Freeze Mode: " ~ F_NAMES[model_.freezeMode];
+            } else {
+              const bool nextFrz = !trk.isFrozen;
+              if (!model_.engineConnected)
+                trk.isFrozen = nextFrz;
+              if (onTrackFreezeToggle !is null)
+                onTrackFreezeToggle(trk.index, nextFrz);
+            }
           } else if (bncBtnRc.isPointInside(event.x, event.y)) {
-            if (onTrackBounceInPlace !is null)
+            if (event.button == MouseButton.Right || (event.flags & MouseFlag.Alt) != 0) {
+              model_.bounceMode = (model_.bounceMode + 1) % 3;
+              static immutable string[3] B_NAMES = [
+                "New Track", "Replace In Place", "Normalize"
+              ];
+              model_.hintText = "Bounce Mode: " ~ B_NAMES[model_.bounceMode];
+            } else if (onTrackBounceInPlace !is null) {
               onTrackBounceInPlace(trk.index);
+            }
           } else {
             model_.selectedTrack = trk.index;
           }
@@ -2769,6 +2932,36 @@ unittest {
       ];
     }
     auto caBuf = new ColorDrawBuf(1000, 500);
+    drawTimelineCanvas(caBuf, Rect(0, 0, 1000, 500), &tModel);
+
+    // Spectrogram display mode toggle + FreezeMode / BounceMode toolbar & right-click cycling
+    assert(tModel.audioDisplayMode == 0);
+    tlW.onMouseEvent(new MouseEvent(MouseAction.ButtonDown, MouseButton.Left,
+        MouseFlag.LButton, cast(short)m1.specToggleRc.middlex, cast(short)m1
+        .specToggleRc.middley));
+    assert(tModel.audioDisplayMode == 1, "Expected SPEC toggle to switch to Spectrogram mode");
+    tlW.onMouseEvent(new MouseEvent(MouseAction.ButtonDown, MouseButton.Left,
+        MouseFlag.LButton, cast(short)m1.specToggleRc.middlex, cast(short)m1
+        .specToggleRc.middley));
+    assert(tModel.audioDisplayMode == 2, "Expected second SPEC toggle to switch to Hybrid mode");
+
+    assert(tModel.freezeMode == 0);
+    tlW.onMouseEvent(new MouseEvent(MouseAction.ButtonDown, MouseButton.Left,
+        MouseFlag.LButton, cast(short)m1.freezeModeToggleRc.middlex,
+        cast(short)m1.freezeModeToggleRc.middley));
+    assert(tModel.freezeMode == 1, "Expected FRZ mode button to switch to PRE-FX");
+    tlW.onMouseEvent(new MouseEvent(MouseAction.ButtonDown, MouseButton.Right,
+        MouseFlag.RButton, frzX, cast(short)hdrY));
+    assert(tModel.freezeMode == 2, "Expected right-click FRZ button to switch to WITH-TAIL");
+
+    assert(tModel.bounceMode == 0);
+    tlW.onMouseEvent(new MouseEvent(MouseAction.ButtonDown, MouseButton.Left,
+        MouseFlag.LButton, cast(short)m1.bounceModeToggleRc.middlex,
+        cast(short)m1.bounceModeToggleRc.middley));
+    assert(tModel.bounceMode == 1, "Expected BNC mode button to switch to REPLACE");
+    tlW.onMouseEvent(new MouseEvent(MouseAction.ButtonDown, MouseButton.Right,
+        MouseFlag.RButton, bncX, cast(short)hdrY));
+    assert(tModel.bounceMode == 2, "Expected right-click BNC button to switch to NORMALIZE");
     drawTimelineCanvas(caBuf, Rect(0, 0, 1000, 500), &tModel);
   }
 }

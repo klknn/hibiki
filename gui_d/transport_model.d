@@ -157,6 +157,7 @@ struct TimelineClipState {
   double trimStartBeats = 0.0;
   bool muted = false;
   float[] waveform;
+  float[] spectrogram; // 64 cols x 16 log-freq STFT bins [0..1]
   AutomationPoint[] autoPoints;
   // Phase 4: Non-destructive audio clip time-stretching / warp state
   int warpMode = 0; // 0=OFF, 1=RESAMPLE, 2=BEATS_TRANSIENT, 3=TONAL_STRETCH, 4=COMPLEX
@@ -506,6 +507,9 @@ struct TransportModel {
   GlobalModifierState[] globalModifiers;
   bool showGlobalModDrawer = false;
   bool showClipAutoOverlay = false;
+  int audioDisplayMode = 0; // 0=WAVEFORM, 1=SPECTROGRAM, 2=HYBRID (BOTH)
+  int freezeMode = 0; // 0=POST_FX, 1=PRE_FX, 2=WITH_TAIL
+  int bounceMode = 0; // 0=NEW_TRACK, 1=REPLACE_IN_PLACE, 2=NORMALIZE
 
   static ulong deviceTelemetryKey(int trackIdx, int pluginIdx) pure nothrow @safe {
     return (cast(ulong)cast(uint)trackIdx << 32) | cast(ulong)cast(uint)pluginIdx;
@@ -1414,6 +1418,7 @@ struct TransportModel {
     c.muted = tc.muted;
     c.path = tc.clip.path.idup;
     c.waveform = tc.clip.waveform_summary.dup;
+    c.spectrogram = tc.clip.spectrogram_summary.dup;
     c.warpMode = cast(int)tc.warp_mode;
     c.originalBpm = tc.original_bpm;
     c.pitchSemitones = tc.pitch_semitones;

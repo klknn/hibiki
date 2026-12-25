@@ -3660,6 +3660,25 @@ void RenderProjectAudioBlock(ProjectState& state, HostProcessContext& context,
     ws.mixBufferL[i] *= global_master_vol;
     ws.mixBufferR[i] *= global_master_vol;
   }
+
+  // Update Master ITU-R BS.1770-4 K-weighted LUFS & True Peak meter.
+  if (state.master_lufs) {
+    const double sr = opts.sample_rate > 100.0f
+                          ? static_cast<double>(opts.sample_rate)
+                          : 48000.0;
+    if (std::abs(state.master_lufs_sr - sr) > 1.0) {
+      state.master_lufs->init(sr);
+      state.master_lufs_sr = sr;
+    }
+    state.master_lufs->processDouble(ws.mixBufferL.data(), ws.mixBufferR.data(),
+                                     bs);
+    const auto snap = state.master_lufs->snapshot();
+    state.master_lufs_m.store(snap.lufs_m, std::memory_order_relaxed);
+    state.master_lufs_s.store(snap.lufs_s, std::memory_order_relaxed);
+    state.master_lufs_i.store(snap.lufs_i, std::memory_order_relaxed);
+    state.master_true_peak_db.store(snap.true_peak_db,
+                                    std::memory_order_relaxed);
+  }
 }
 
 void BounceProject(ProjectState& live_state, const std::string& path) {

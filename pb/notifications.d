@@ -151,6 +151,9 @@ struct TrackLevel {
 
 struct TrackLevels {
   @ProtoField(1) TrackLevel[] levels;
+  @ProtoField(2) float master_lufs_s = -70.0f;
+  @ProtoField(3) float master_lufs_i = -70.0f;
+  @ProtoField(4) float master_true_peak_db = -96.0f;
 }
 
 struct ClipWaveform {

@@ -81,6 +81,23 @@ cc_library(
     deps = [":audio_analysis_d"],
 )
 
+d_library(
+    name = "loudness_d",
+    srcs = ["loudness.d"],
+    betterc = True,
+)
+
+d_test(
+    name = "loudness_d_test",
+    srcs = ["loudness.d"],
+)
+
+cc_library(
+    name = "loudness",
+    hdrs = ["loudness.hpp"],
+    deps = [":loudness_d"],
+)
+
 cc_test(
     name = "time_stretch_test",
     srcs = ["time_stretch_test.cpp"],
@@ -286,6 +303,7 @@ cc_library(
     hdrs = ["project.hpp"],
     deps = [
         ":audio_file",
+        ":loudness",
         ":status",
         ":tempo_sequence",
         ":track",

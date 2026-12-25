@@ -185,9 +185,12 @@ message TrackLevel {
   float peak_r = 3;
 }
 
-// Batch of track levels.
+// Batch of track levels + Master BS.1770 loudness telemetry.
 message TrackLevels {
   repeated TrackLevel levels = 1;
+  float master_lufs_s = 2;        // Short-term (3s) LUFS
+  float master_lufs_i = 3;        // Integrated LUFS
+  float master_true_peak_db = 4;  // True Peak (dBTP)
 }
 
 // Downsampled waveform data for a session clip.

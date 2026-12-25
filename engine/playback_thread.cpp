@@ -293,6 +293,10 @@ void sendNotificationTick(ProjectState& state) {
       level->set_peak_r(pair.second.second);
     }
   }
+  tl->set_master_lufs_s(state.master_lufs_s.load(std::memory_order_relaxed));
+  tl->set_master_lufs_i(state.master_lufs_i.load(std::memory_order_relaxed));
+  tl->set_master_true_peak_db(
+      state.master_true_peak_db.load(std::memory_order_relaxed));
   std::string data;
   notification.SerializeToString(&data);
   sendNotification(reinterpret_cast<const uint8_t*>(data.data()), data.size());

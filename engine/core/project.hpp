@@ -9,6 +9,7 @@
 #include "absl/status/status.h"
 #include "engine/audio/graph.hpp"
 #include "engine/audio/ring_buffer.hpp"
+#include "engine/core/loudness.hpp"
 #include "engine/core/tempo_sequence.hpp"
 #include "engine/core/track.hpp"
 #include "engine/plugin/iplugin.hpp"
@@ -106,6 +107,14 @@ struct ProjectState {
   // Global transport/mixer/telemetry state
   std::atomic<bool> metronome_enabled{false};
   std::atomic<float> master_volume{0.82f};
+  // ITU-R BS.1770-4 Master Loudness & True-Peak meter (updated per audio block)
+  std::unique_ptr<LufsMeterHandle> master_lufs =
+      std::make_unique<LufsMeterHandle>(48000.0);
+  double master_lufs_sr = 48000.0;
+  std::atomic<float> master_lufs_m{-70.0f};
+  std::atomic<float> master_lufs_s{-70.0f};
+  std::atomic<float> master_lufs_i{-70.0f};
+  std::atomic<float> master_true_peak_db{-96.0f};
   std::atomic<float> master_pitch{0.0f};
   int cpu_percent = 0;
   std::vector<float> oscilloscope;

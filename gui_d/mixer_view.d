@@ -355,9 +355,27 @@ void drawMixerCanvas(DrawBuf buf, Rect rc, const(TransportModel)* model,
   drawCenteredText(buf, hdrFnt, Rect(m.curRc.left, m.curRc.top + dp(4),
       m.curRc.right, m.curRc.top + dp(22)), "C"d, pal.accentOrange);
   if (m.curRc.height > dp(60)) {
+    const int lufsH = m.curRc.height > dp(120) ? dp(32) : 0;
     drawLevelMeter(buf, Rect(m.curRc.left + dp(8), m.curRc.top + dp(28),
-        m.curRc.right - dp(8), m.curRc.bottom - dp(12)), selTrk ? selTrk.peakL
-        : 0.0f, selTrk ? selTrk.peakR : 0.0f, pal, 24);
+        m.curRc.right - dp(8), m.curRc.bottom - dp(10) - lufsH), selTrk ?
+        selTrk.peakL : 0.0f, selTrk ? selTrk.peakR : 0.0f, pal, 24);
+    if (lufsH > 0) {
+      Rect lcdRc = Rect(m.curRc.left + dp(3), m.curRc.bottom - lufsH - dp(4),
+          m.curRc.right - dp(3), m.curRc.bottom - dp(4));
+      drawThemeCard(buf, lcdRc, pal.bgLcd, pal.borderSubtle, pal, 1.5f, false);
+      const float lufsS = model ? model.masterLufsS : -70.0f;
+      const float tpDb = model ? model.masterTruePeakDb : -96.0f;
+      dstring luStr = (lufsS <= -69.5f) ? "--.-"d : to!dstring(format("%.1f", lufsS));
+      dstring tpStr = (tpDb <= -95.0f) ? "TP --"d : to!dstring(format("%.1f", tpDb));
+      const uint luCol = (lufsS > -8.0f) ? pal.accentOrange : (lufsS > -16.0f ?
+          pal.accentGreen : pal.accentCyan);
+      const uint tpCol = (tpDb > -0.3f) ? pal.accentRed : pal.fgDim;
+      FontRef tinyF = getDawFont(8, fnt, FontWeight.Bold);
+      drawCenteredText(buf, tinyF, Rect(lcdRc.left, lcdRc.top + dp(2),
+          lcdRc.right, lcdRc.top + dp(15)), luStr, luCol);
+      drawCenteredText(buf, tinyF, Rect(lcdRc.left, lcdRc.top + dp(15),
+          lcdRc.right, lcdRc.bottom - dp(2)), tpStr, tpCol);
+    }
   }
 
   drawMixerStrip(buf, m.masterRc, masterTrk, 0, true, selIns == 0, pal, hdrFnt, lblFnt,

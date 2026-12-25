@@ -510,6 +510,9 @@ struct TransportModel {
   int audioDisplayMode = 0; // 0=WAVEFORM, 1=SPECTROGRAM, 2=HYBRID (BOTH)
   int freezeMode = 0; // 0=POST_FX, 1=PRE_FX, 2=WITH_TAIL
   int bounceMode = 0; // 0=NEW_TRACK, 1=REPLACE_IN_PLACE, 2=NORMALIZE
+  float masterLufsS = -70.0f;
+  float masterLufsI = -70.0f;
+  float masterTruePeakDb = -96.0f;
 
   static ulong deviceTelemetryKey(int trackIdx, int pluginIdx) pure nothrow @safe {
     return (cast(ulong)cast(uint)trackIdx << 32) | cast(ulong)cast(uint)pluginIdx;
@@ -2233,6 +2236,12 @@ struct TransportModel {
         const idx = ensureTrackIndex(lvl.track_index);
         tracks[idx].peakL = lvl.peak_l;
         tracks[idx].peakR = lvl.peak_r;
+      }
+      if (notif.track_levels.value.master_lufs_s != 0.0f ||
+          notif.track_levels.value.master_lufs_i != 0.0f) {
+        masterLufsS = notif.track_levels.value.master_lufs_s;
+        masterLufsI = notif.track_levels.value.master_lufs_i;
+        masterTruePeakDb = notif.track_levels.value.master_true_peak_db;
       }
     }
     if (notif.track_info.hasValue) {

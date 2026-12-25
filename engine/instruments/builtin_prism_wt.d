@@ -164,6 +164,7 @@ extern (C++,"hibiki") {
     ulong voice_counter = 0;
     uint rng_state = 0x7A31C9E5u;
     double sample_rate = 44100.0;
+    float pitch_bend_semis = 0.0f;
   }
 
   extern (D) private __gshared float* g_builtin_banks = null;
@@ -812,6 +813,12 @@ extern (C++,"hibiki") {
     }
   }
 
+  void d_prism_wt_set_pitch_bend(PrismWtDspState* state, float semis) nothrow @nogc {
+    if (state is null)
+      return;
+    state.pitch_bend_semis = clampVal(semis, -24.0f, 24.0f);
+  }
+
   void d_prism_wt_process(PrismWtDspState* state, float* out_l, float* out_r,
       int num_samples,
       double sample_rate, const PrismWtMidiEvent* events, int num_events) nothrow @nogc @trusted {
@@ -973,12 +980,16 @@ extern (C++,"hibiki") {
           }
         }
 
+        const float pbMult = (state.pitch_bend_semis != 0.0f) ? powf(2.0f,
+            state.pitch_bend_semis / 12.0f) : 1.0f;
         const float oscAPos = clampVal(oscAPosBase + modAcc[1], 0.0f, 1.0f);
         const float oscAWarp = clampVal(oscAWarpBase + modAcc[2], 0.0f, 1.0f);
-        const float oscAFreqBase = v.base_freq * oscAPitchMult * powf(2.0f, modAcc[3]);
+        const float oscAFreqBase = v.base_freq * pbMult * oscAPitchMult * powf(2.0f,
+            modAcc[3]);
         const float oscBPos = clampVal(oscBPosBase + modAcc[4], 0.0f, 1.0f);
         const float oscBWarp = clampVal(oscBWarpBase + modAcc[5], 0.0f, 1.0f);
-        const float oscBFreqBase = v.base_freq * oscBPitchMult * powf(2.0f, modAcc[6]);
+        const float oscBFreqBase = v.base_freq * pbMult * oscBPitchMult * powf(2.0f,
+            modAcc[6]);
 
         float aL = 0.0f;
         float aR = 0.0f;

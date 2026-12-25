@@ -221,6 +221,7 @@ hibiki::pb::core::Plugin BuildPluginProto(const Track& track, size_t pi) {
   if (sc_it != track.plugin_sidechain.end() &&
       sc_it->second.source_track_index >= 0) {
     ps.set_sidechain_track_index(sc_it->second.source_track_index);
+    ps.set_sidechain_pre_fader(sc_it->second.pre_fader);
   }
   auto ms_it = track.plugin_midi_source.find(static_cast<int>(pi));
   if (ms_it != track.plugin_midi_source.end() && ms_it->second >= 0) {
@@ -400,6 +401,7 @@ hibiki::pb::core::Track BuildTrackProto(int idx, const Track& track) {
     if (sc_it != track.plugin_sidechain.end() &&
         sc_it->second.source_track_index >= 0) {
       ps->set_sidechain_track_index(sc_it->second.source_track_index);
+      ps->set_sidechain_pre_fader(sc_it->second.pre_fader);
     }
     auto ms_it = track.plugin_midi_source.find(static_cast<int>(pi));
     if (ms_it != track.plugin_midi_source.end() && ms_it->second >= 0) {
@@ -1007,7 +1009,8 @@ bool RestoreSinglePluginFromProto(ProjectState& state, Track& track,
   track.plugin_mix[ipidx] = std::clamp(mix, 0.0f, 1.0f);
   if (plugin_data.has_sidechain_track_index() &&
       plugin_data.sidechain_track_index() >= 0) {
-    track.plugin_sidechain[ipidx] = {plugin_data.sidechain_track_index()};
+    track.plugin_sidechain[ipidx] = {plugin_data.sidechain_track_index(),
+                                     plugin_data.sidechain_pre_fader()};
   } else {
     track.plugin_sidechain.erase(ipidx);
   }
@@ -1216,7 +1219,8 @@ static void LoadTracksFromProto(ProjectState& state,
         }
         // Restore sidechain route
         if (plugin_data.has_sidechain_track_index()) {
-          track->plugin_sidechain[pidx] = {plugin_data.sidechain_track_index()};
+          track->plugin_sidechain[pidx] = {plugin_data.sidechain_track_index(),
+                                           plugin_data.sidechain_pre_fader()};
         }
         // Restore MIDI-to-FX source route
         if (plugin_data.has_midi_source_track_index() &&
@@ -1859,6 +1863,36 @@ void SyncProjectToGui(const ProjectState& state) {
   state_sync.set_is_full_snapshot(true);
   *state_sync.mutable_full_snapshot() = BuildProjectSnapshot(state);
   hibiki::sendStateSync(state_sync);
+}
+
+static void fillMidiNoteEventFromClipEvent(const MidiEvent& me,
+                                           int sample_offset,
+                                           MidiNoteEvent& e) {
+  e.sampleOffset = sample_offset;
+  e.channel = me.channel;
+  const uint8_t hi = me.type & 0xF0;
+  if (hi == 0xE0) {
+    e.kind = MidiEventKind::PITCH_BEND;
+    int val14 = (static_cast<int>(me.note) & 0x7F) |
+                ((static_cast<int>(me.velocity) & 0x7F) << 7);
+    e.pitchBend = std::clamp((static_cast<float>(val14) - 8192.0f) / 8192.0f,
+                             -1.0f, 1.0f);
+    e.isNoteOn = false;
+    e.pitch = 0;
+    e.velocity = 0.0f;
+  } else if (hi == 0xB0) {
+    e.kind = MidiEventKind::CONTROL_CHANGE;
+    e.ccNumber = me.note & 0x7F;
+    e.ccValue = static_cast<float>(me.velocity & 0x7F) / 127.0f;
+    e.isNoteOn = false;
+    e.pitch = 0;
+    e.velocity = 0.0f;
+  } else {
+    e.kind = MidiEventKind::NOTE;
+    e.pitch = me.note;
+    e.isNoteOn = isNoteOn(me);
+    e.velocity = e.isNoteOn ? me.velocity / 127.0f : 0.0f;
+  }
 }
 
 void CollectPatternBlockMidiEvents(const SequencerPattern& pat, int ch_idx,
@@ -2593,7 +2627,34 @@ void RenderProjectAudioBlock(ProjectState& state, HostProcessContext& context,
         double end_beats = (cur_playhead + time_per_block) * bps;
         std::map<int, std::vector<ParamAutomationEvent>> per_plugin_events;
         for (const auto& lane : track->automation_lanes) {
-          if (!lane.clips.empty() && lane.plugin_idx >= 0 &&
+          if (lane.clips.empty()) continue;
+          // Track-level automation target (Volume / Pan / Mute / EQ / Aux
+          // Sends)
+          if (lane.plugin_idx == kTrackAutomationPluginIdx) {
+            float val = std::clamp(
+                GetAutomationValue(lane, current_beats, cur_bpm), 0.0f, 1.0f);
+            if (lane.param_id == TRACK_AUTO_VOLUME) {
+              track->volume = val * 2.0f;
+            } else if (lane.param_id == TRACK_AUTO_PAN) {
+              track->pan = val * 2.0f - 1.0f;
+            } else if (lane.param_id == TRACK_AUTO_MUTE) {
+              track->muted = (val >= 0.5f);
+            } else if (lane.param_id == TRACK_AUTO_EQ_LOW) {
+              track->eq_low = val;
+            } else if (lane.param_id == TRACK_AUTO_EQ_MID) {
+              track->eq_mid = val;
+            } else if (lane.param_id == TRACK_AUTO_EQ_HIGH) {
+              track->eq_high = val;
+            } else if (lane.param_id >= TRACK_AUTO_AUX_SEND_0) {
+              size_t aux_i =
+                  static_cast<size_t>(lane.param_id - TRACK_AUTO_AUX_SEND_0);
+              if (aux_i < track->aux_sends.size()) {
+                track->aux_sends[aux_i].level = val;
+              }
+            }
+            continue;
+          }
+          if (lane.plugin_idx >= 0 &&
               lane.plugin_idx < static_cast<int>(track->plugins.size()) &&
               track->plugins[lane.plugin_idx]) {
             float start_val = GetAutomationValue(lane, current_beats, cur_bpm);
@@ -3005,7 +3066,10 @@ void RenderProjectAudioBlock(ProjectState& state, HostProcessContext& context,
         if (sc_it != track->plugin_sidechain.end() &&
             sc_it->second.source_track_index >= 0) {
           auto src_it = state.tracks.find(sc_it->second.source_track_index);
-          if (src_it != state.tracks.end() && src_it->second->rt_sc_valid) {
+          const bool sc_allowed =
+              (src_it != state.tracks.end() && src_it->second->rt_sc_valid &&
+               (sc_it->second.pre_fader || !src_it->second->muted));
+          if (sc_allowed) {
             const int src_out_lat = src_it->second->rt_arrival_latency_samples +
                                     src_it->second->rt_self_latency_samples;
             int cur_plug_arrival = track->rt_arrival_latency_samples;
@@ -3255,13 +3319,9 @@ void RenderProjectAudioBlock(ProjectState& state, HostProcessContext& context,
             if (clip->is_loop && loop_beats > 0) {
               event_sec = (me.beats - current_beats) / bps;
             }
-            e.sampleOffset =
-                std::max(0, static_cast<int>(event_sec * sample_rate));
-            if (e.sampleOffset >= bs) e.sampleOffset = bs - 1;
-            e.channel = me.channel;
-            e.pitch = me.note;
-            e.isNoteOn = isNoteOn(me);
-            e.velocity = e.isNoteOn ? me.velocity / 127.0f : 0.0f;
+            int off = std::max(0, static_cast<int>(event_sec * sample_rate));
+            if (off >= bs) off = bs - 1;
+            fillMidiNoteEventFromClipEvent(me, off, e);
             ws.clipMidiEvents.push_back(e);
           }
         }
@@ -3329,13 +3389,10 @@ void RenderProjectAudioBlock(ProjectState& state, HostProcessContext& context,
                 event_local_sec = rel_beat / bps - local_in_content;
                 if (event_local_sec < 0) event_local_sec += loop_length_sec;
               }
-              e.sampleOffset =
+              int off =
                   std::max(0, static_cast<int>(event_local_sec * sample_rate));
-              if (e.sampleOffset >= bs) e.sampleOffset = bs - 1;
-              e.channel = me.channel;
-              e.pitch = me.note;
-              e.isNoteOn = isNoteOn(me);
-              e.velocity = e.isNoteOn ? me.velocity / 127.0f : 0.0f;
+              if (off >= bs) off = bs - 1;
+              fillMidiNoteEventFromClipEvent(me, off, e);
               ws.timelineMidiEvents.push_back(e);
             }
           }

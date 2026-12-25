@@ -3746,4 +3746,100 @@ TEST_F(ProjectTest, ClipFadeCurvesGainAndReverseRenderAndRoundTrip) {
   EXPECT_NEAR(boosted_s0 / ws.mixBufferL[0], 2.0, 0.01);
 }
 
+TEST_F(ProjectTest, TrackAutoHoldCurvePitchBendAndGhostSidechain) {
+  hibiki::ProjectState state;
+  state.bpm = 120.0;
+  state.sample_rate = 48000.0;
+  state.playback_mode = hibiki::SequencerPlaybackMode::SONG;
+
+  // 1. Verify Hold / Step automation curve holds p0 flat until p1.
+  std::vector<hibiki::pb::core::AutomationPoint> hpts(2);
+  hpts[0].set_time_beats(0.0f);
+  hpts[0].set_value(0.2f);
+  hpts[0].set_hold(true);
+  hpts[1].set_time_beats(4.0f);
+  hpts[1].set_value(0.9f);
+  EXPECT_FLOAT_EQ(hibiki::EvaluateAutomationPoints(hpts, 2.0), 0.2f);
+  EXPECT_FLOAT_EQ(hibiki::EvaluateAutomationPoints(hpts, 3.99), 0.2f);
+  EXPECT_FLOAT_EQ(hibiki::EvaluateAutomationPoints(hpts, 4.0), 0.9f);
+
+  // 2. Track-level automation (Volume, Pan, Mute, AuxSend) + MIDI Pitch Bend
+  auto* trk0 = hibiki::GetOrCreateTrack(state, 0);
+  trk0->track_id = state.allocEntityId();
+  ASSERT_GE(trk0->LoadPlugin("builtin://3xosc", 0, 48000.0).index, 0);
+  trk0->aux_sends.push_back({1, 0.0f, false});
+
+  // MIDI clip with Note On C4 (60) + Pitch Bend +1.0 (0x7F, 0x7F -> +12
+  // semitones)
+  auto mc = std::make_unique<hibiki::Clip>();
+  mc->type = hibiki::Clip::Type::MIDI;
+  mc->duration_beats = 4.0;
+  mc->midi_events.push_back({0.0, 0x90, 0, 60, 110});
+  mc->midi_events.push_back({0.0, 0xE0, 0, 0x7F, 0x7F});  // Full up bend
+  auto mtc = std::make_unique<hibiki::TimelineClip>();
+  mtc->clip_id = state.allocEntityId();
+  mtc->clip = std::move(mc);
+  mtc->start_time_sec = 0.0;
+  mtc->duration_beats = 4.0;
+  trk0->timeline_clips.push_back(std::move(mtc));
+
+  // Track-level Volume automation: 0.75 -> volume 1.5, Pan 1.0 -> +1.0, Aux0 ->
+  // 0.8
+  auto addTrackAuto = [&](uint32_t param, float val) {
+    hibiki::AutomationLane lane;
+    lane.plugin_idx = hibiki::kTrackAutomationPluginIdx;
+    lane.param_id = param;
+    auto ac = std::make_unique<hibiki::Clip>();
+    ac->type = hibiki::Clip::Type::AUTOMATION;
+    ac->duration_beats = 4.0;
+    hibiki::pb::core::AutomationPoint pt;
+    pt.set_time_beats(0.0f);
+    pt.set_value(val);
+    pt.set_hold(true);
+    ac->automation_points.push_back(pt);
+    auto atc = std::make_unique<hibiki::TimelineClip>();
+    atc->clip_id = state.allocEntityId();
+    atc->clip = std::move(ac);
+    atc->start_time_sec = 0.0;
+    atc->duration_beats = 4.0;
+    lane.clips.push_back(std::move(atc));
+    trk0->automation_lanes.push_back(std::move(lane));
+  };
+  addTrackAuto(hibiki::TRACK_AUTO_VOLUME, 0.75f);
+  addTrackAuto(hibiki::TRACK_AUTO_PAN, 1.0f);
+  addTrackAuto(hibiki::TRACK_AUTO_AUX_SEND_0, 0.8f);
+
+  // 3. Pre-fader Ghost Sidechain round-trip check
+  auto* trk1 = hibiki::GetOrCreateTrack(state, 1);
+  trk1->track_id = state.allocEntityId();
+  ASSERT_GE(trk1->LoadPlugin("builtin://compressor", 0, 48000.0).index, 0);
+  trk1->plugin_sidechain[0] = {0, true};  // pre_fader = true (Ghost Kick!)
+
+  auto snap = hibiki::CaptureProjectState(state);
+  hibiki::ProjectState restored;
+  restored.sample_rate = 48000.0;
+  ASSERT_THAT(hibiki::ApplyProjectState(restored, snap), IsOk());
+  ASSERT_TRUE(restored.tracks[1]->plugin_sidechain.count(0) == 1);
+  EXPECT_EQ(restored.tracks[1]->plugin_sidechain[0].source_track_index, 0);
+  EXPECT_TRUE(restored.tracks[1]->plugin_sidechain[0].pre_fader);
+
+  // Render a block on `state` and verify track automation updated live fields!
+  const int bs = 512;
+  hibiki::RenderProjectWorkspace ws;
+  ws.reserve(bs);
+  hibiki::HostProcessContext ctx{};
+  ctx.sampleRate = 48000.0;
+  ctx.tempo = 120.0;
+  hibiki::RenderBlockOptions opts;
+  opts.cur_bpm = 120.0;
+  opts.sample_rate = 48000.0f;
+  opts.cur_playing = true;
+  opts.cur_playhead_sec = 0.0;
+  hibiki::RenderProjectAudioBlock(state, ctx, ws, bs, opts);
+
+  EXPECT_NEAR(trk0->volume, 1.5f, 1e-4f);
+  EXPECT_NEAR(trk0->pan, 1.0f, 1e-4f);
+  EXPECT_NEAR(trk0->aux_sends[0].level, 0.8f, 1e-4f);
+}
+
 }  // namespace hibiki

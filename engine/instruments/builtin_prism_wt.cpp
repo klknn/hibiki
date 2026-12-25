@@ -29,6 +29,7 @@ float d_prism_wt_get_parameter(const PrismWtDspState* state, uint32_t id);
 bool d_prism_wt_load_custom_table(PrismWtDspState* state, int osc_index,
                                   const float* samples, int num_samples,
                                   int frame_size);
+void d_prism_wt_set_pitch_bend(PrismWtDspState* state, float semis);
 void d_prism_wt_process(PrismWtDspState* state, float* out_l, float* out_r,
                         int num_samples, double sample_rate,
                         const PrismWtMidiEvent* events, int num_events);
@@ -63,6 +64,11 @@ void BuiltinPrismWT::process(float** /*inputs*/, float** outputs,
   std::vector<PrismWtMidiEvent> d_events;
   d_events.reserve(events.size());
   for (const auto& ev : events) {
+    if (ev.kind == MidiEventKind::PITCH_BEND) {
+      d_prism_wt_set_pitch_bend(impl_->state, ev.pitchBend * 12.0f);
+      continue;
+    }
+    if (ev.kind != MidiEventKind::NOTE) continue;
     PrismWtMidiEvent dev;
     dev.sample_offset = ev.sampleOffset;
     dev.pitch = ev.pitch;

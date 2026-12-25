@@ -27,6 +27,7 @@ message AutomationPoint {
                          //   0 = linear
                          //  >0 = ease-in  (slow departure, fast arrival)
                          //  <0 = ease-out (fast departure, slow arrival)
+  bool hold = 4;         // Step/Hold mode: hold `value` flat until next point
 }
 
 // A single MIDI note-on/note-off event pair.
@@ -75,6 +76,8 @@ message Plugin {
   uint64 plugin_id = 11;  // Stable monotonically allocated plugin ID
   optional int32 midi_source_track_index =
       12;  // Source track for MIDI-to-FX (0-based, absent/-1 = own track)
+  bool sidechain_pre_fader =
+      13;  // true = tap sidechain pre-fader (allows muted Ghost Kick trigger)
 }
 
 message PadEffectState {

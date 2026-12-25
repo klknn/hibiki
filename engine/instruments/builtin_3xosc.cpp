@@ -26,6 +26,7 @@ void d_3xosc_process(ThreeXOscDspState& state, float* out_l, float* out_r,
                      int num_samples, double sample_rate,
                      const ThreeXOscMidiEvent* events, int num_events);
 
+extern "C" void d_3xosc_set_pitch_bend(ThreeXOscDspState* state, float semis);
 extern "C" void d_3xosc_process_with_param_events(
     ThreeXOscDspState* state, float* out_l, float* out_r, int num_samples,
     double sample_rate, const ThreeXOscMidiEvent* events, int num_events,
@@ -66,6 +67,11 @@ void Builtin3xOsc::process(float** /*inputs*/, float** outputs, int num_samples,
   std::vector<ThreeXOscMidiEvent> midi_events;
   midi_events.reserve(events.size());
   for (const auto& ev : events) {
+    if (ev.kind == MidiEventKind::PITCH_BEND) {
+      d_3xosc_set_pitch_bend(impl_->state, ev.pitchBend * 12.0f);
+      continue;
+    }
+    if (ev.kind != MidiEventKind::NOTE) continue;
     ThreeXOscMidiEvent mev;
     mev.pitch = ev.pitch;
     mev.velocity = ev.velocity;

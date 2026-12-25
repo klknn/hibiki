@@ -79,6 +79,7 @@ struct AutomationPoint {
   @ProtoField(1) float time_beats = 0.0f;
   @ProtoField(2) float value = 0.0f;
   @ProtoField(3) float tension = 0.0f;
+  @ProtoField(4) bool hold = false;
 }
 
 struct MidiEvent {
@@ -119,6 +120,7 @@ struct Plugin {
   @ProtoField(10) ProtoOptional!(DrumMachineState) drum_machine_state;
   @ProtoField(11) ulong plugin_id = 0;
   @ProtoField(12) ProtoOptional!(int) midi_source_track_index;
+  @ProtoField(13) bool sidechain_pre_fader = false;
 }
 
 struct PadEffectState {

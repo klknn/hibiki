@@ -72,6 +72,7 @@ extern (C++,"hibiki") {
     bool enabled = true;
     ParamRamp volume_ramp;
     ParamRamp cutoff_ramp;
+    float pitch_bend_semis = 0.0f;
 
     void reset() nothrow @nogc @safe {
       foreach (i; 0 .. kTotal3xOscParams) {
@@ -285,6 +286,16 @@ extern (C++,"hibiki") {
   }
 }
 
+extern (C) void d_3xosc_set_pitch_bend(ThreeXOscDspState* state, float semis) nothrow @nogc {
+  if (state is null)
+    return;
+  if (semis < -24.0f)
+    semis = -24.0f;
+  if (semis > 24.0f)
+    semis = 24.0f;
+  state.pitch_bend_semis = semis;
+}
+
 extern (C) void d_3xosc_process_with_param_events(ThreeXOscDspState* statePtr,
     float* out_l, float* out_r, int num_samples,
     double sample_rate,
@@ -367,7 +378,7 @@ extern (C) void d_3xosc_process_with_param_events(ThreeXOscDspState* statePtr,
         int coarse = cast(int)((state.params[base + ThreeXOscParamId.P_COARSE] - 0.5f) * 48.0f);
         float fine = (state.params[base + ThreeXOscParamId.P_FINE] - 0.5f) * 200.0f;
 
-        float freq = v.base_freq * pow(2.0f, (coarse + fine / 100.0f) / 12.0f);
+        float freq = v.base_freq * pow(2.0f, (coarse + state.pitch_bend_semis + fine / 100.0f) / 12.0f);
         float sample = d_3xosc_generate_osc(d_3xosc_norm_to_waveform(
             state.params[base + ThreeXOscParamId.P_WAVEFORM]), v.phase[o]);
 

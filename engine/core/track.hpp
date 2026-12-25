@@ -72,7 +72,22 @@ struct TimelineClip {
   std::vector<ClipAutomationLane> clip_automation_lanes;
 };
 
-// Automation lane targeting a single plugin parameter
+// Special plugin_idx sentinel for Track-level automation lanes
+// (Volume/Pan/Mute/EQ/Aux).
+constexpr int kTrackAutomationPluginIdx = -1;
+
+enum TrackAutoParam : uint32_t {
+  TRACK_AUTO_VOLUME = 0,       // [0..1] -> track volume [0..2] (0.5 = 1.0)
+  TRACK_AUTO_PAN = 1,          // [0..1] -> track pan [-1..+1] (0.5 = center)
+  TRACK_AUTO_MUTE = 2,         // >= 0.5 -> muted
+  TRACK_AUTO_EQ_LOW = 3,       // [0..1] -> 3-band EQ low
+  TRACK_AUTO_EQ_MID = 4,       // [0..1] -> 3-band EQ mid
+  TRACK_AUTO_EQ_HIGH = 5,      // [0..1] -> 3-band EQ high
+  TRACK_AUTO_AUX_SEND_0 = 10,  // [0..1] -> aux_sends[param_id - 10].level
+};
+
+// Automation lane targeting a single plugin parameter (or track parameter when
+// `plugin_idx == kTrackAutomationPluginIdx`).
 struct AutomationLane {
   int plugin_idx = 0;
   uint64_t plugin_id = 0;  // Stable plugin ID (0 = legacy index lookup)
@@ -111,6 +126,7 @@ inline float EvaluateAutomationPoints(
   }
   const auto& p0 = points[lo];
   const auto& p1 = points[hi];
+  if (p0.hold()) return p0.value();
   const double denom = p1.time_beats() - p0.time_beats();
   if (denom <= 1e-9) return p1.value();
   float segment_t = static_cast<float>((local_beats - p0.time_beats()) / denom);
@@ -241,6 +257,8 @@ class Track {
   // Sidechain routing: per-plugin source track index (-1 = no sidechain)
   struct SidechainRoute {
     int source_track_index = -1;  // -1 = disabled
+    bool pre_fader =
+        false;  // true = tap pre-fader (works when source is muted!)
   };
   std::map<int, SidechainRoute> plugin_sidechain;  // key = plugin_index
   // MIDI-to-FX routing: per-plugin MIDI source track index (absent/-1 = own

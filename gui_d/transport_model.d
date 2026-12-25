@@ -92,6 +92,7 @@ enum ChannelFilterMode {
 struct AutomationPoint {
   double normTime = 0.0; // [0..1] across clip duration
   float value = 0.5f; // [0..1]
+  bool hold = false; // true = stepped / hold curve until next point
 }
 
 /// Playlist time marker (e.g., Intro, Drop, Break).
@@ -126,17 +127,18 @@ struct ModDestState {
   string paramName;
 }
 
-/// DAW-wide Global Modifier (`LFO`, `EnvelopeFollower`, `StepModulator`, `RandomSmooth`).
+/// DAW-wide Global Modifier (`LFO`, `EnvelopeFollower`, `StepModulator`, `RandomSmooth`, `Macro`).
 struct GlobalModifierState {
   ulong modifierId = 0;
   string name = "LFO 1";
-  int type = 0; // 0=LFO, 1=EnvelopeFollower, 2=StepModulator, 3=RandomSmooth
+  int type = 0; // 0=LFO, 1=EnvelopeFollower, 2=StepModulator, 3=RandomSmooth, 4=Macro
   bool enabled = true;
   int lfoShape = 0;
   float rateHz = 1.0f;
   bool syncToTempo = false;
   int sourceTrackIndex = 0;
   ModDestState[] destinations;
+  float macroValue = 0.5f;
 }
 
 /// Timeline / Playlist clip state for a track.
@@ -1751,7 +1753,7 @@ struct TransportModel {
             v = 0.0f;
           else if (v > 1.0f)
             v = 1.0f;
-          ac.autoPoints ~= AutomationPoint(nt, v);
+          ac.autoPoints ~= AutomationPoint(nt, v, pt.hold);
         }
         t.clips ~= ac;
       }
@@ -1937,6 +1939,7 @@ struct TransportModel {
       st.rateHz = gm.rate_hz > 0.0f ? gm.rate_hz : 1.0f;
       st.syncToTempo = gm.sync_to_tempo;
       st.sourceTrackIndex = gm.source_track_index;
+      st.macroValue = gm.macro_value;
       foreach (const ref dst; gm.destinations) {
         st.destinations ~= ModDestState(dst.track_index, dst.plugin_index,
             dst.param_id, dst.depth, dst.bipolar, dst.param_name.idup);
@@ -2731,7 +2734,7 @@ struct TransportModel {
                 v = 0.0f;
               else if (v > 1.0f)
                 v = 1.0f;
-              ac.autoPoints ~= AutomationPoint(nt, v);
+              ac.autoPoints ~= AutomationPoint(nt, v, pt.hold);
             }
             nonAuto ~= ac;
           }

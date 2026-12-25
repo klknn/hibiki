@@ -741,10 +741,12 @@ cc_test(
     srcs = ["factory_presets_test.cpp"],
     linkstatic = True,
     deps = [
+        ":builtin_film",
         ":builtin_harmonia",
         ":builtin_nebula",
         ":builtin_prism_wt",
         ":builtin_resona",
+        ":builtin_sylph",
         "@googletest//:gtest_main",
     ],
 )

@@ -242,7 +242,8 @@ Request makeGlobalModifierRemoveRequest(ulong modifierId) @safe {
 }
 
 Request makeGlobalModifierConfigureRequest(ulong modifierId, int modType,
-    float rateHz, bool syncToTempo, bool enabled = true, int lfoShape = 0) @safe {
+    float rateHz,
+    bool syncToTempo, bool enabled = true, int lfoShape = 0, float macroValue = 0.0f) @safe {
   import pb.core : GlobalModulator, LfoShape, ModulatorType;
 
   Request req;
@@ -256,6 +257,7 @@ Request makeGlobalModifierConfigureRequest(ulong modifierId, int modType,
   gm.lfo_shape = cast(LfoShape)lfoShape;
   gm.rate_hz = rateHz;
   gm.sync_to_tempo = syncToTempo;
+  gm.macro_value = macroValue;
   cmd.global_modulator = gm;
   req.modulation.set(cmd);
   return req;

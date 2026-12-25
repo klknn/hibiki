@@ -1039,4 +1039,133 @@ void BuiltinFilm::rebuildMultiPointEnv(int env_idx) {
   }
 }
 
+int BuiltinFilm::getProgramCount() const { return 8; }
+
+std::string BuiltinFilm::getProgramName(int index) const {
+  static const char* kNames[8] = {
+      "Init FM",         "FM Growl Bass",      "Complextro Metal Pluck",
+      "DX Crystal Bell", "Reese FM Sub",       "Glitch Zap Lead",
+      "Electric Piano",  "Harmonic Glass Pad",
+  };
+  if (index < 0 || index >= 8) return "";
+  return kNames[index];
+}
+
+int BuiltinFilm::getCurrentProgram() const { return current_program_; }
+
+bool BuiltinFilm::setProgram(int index) {
+  if (index < 0 || index >= 8) return false;
+  current_program_ = index;
+  // Reset all parameters to defaults
+  for (int i = 0; i < kTotalParams; ++i) {
+    params_[i] = static_cast<float>(getDefaultValue(i));
+  }
+  const int kOutCol = kNumOps + 3 + 2;  // direct master out column in matrix
+  // Clear matrix routing before applying patch
+  for (int r = 0; r < kNumOps; ++r) {
+    for (int c = 0; c < kMatrixCols; ++c) {
+      params_[matrixIdx(r, c)] = 0.0f;
+    }
+  }
+  switch (index) {
+    case 0:  // Init FM: clean Op1 carrier + subtle Op2 modulator
+      params_[opBase(0) + OP_LEVEL] = 0.90f;
+      params_[opBase(1) + OP_LEVEL] = 0.45f;
+      params_[opBase(1) + OP_RATIO] = 0.25f;
+      params_[matrixIdx(1, 0)] = 0.35f;
+      params_[matrixIdx(0, kOutCol)] = 0.85f;
+      break;
+    case 1:  // FM Growl Bass: heavy Op2->Op1 + Op3->Op2 feedback crunch
+      params_[opBase(0) + OP_LEVEL] = 0.95f;
+      params_[opBase(0) + OP_RATIO] = 0.125f;
+      params_[opBase(0) + OP_FEEDBACK] = 0.35f;
+      params_[opBase(1) + OP_WAVEFORM] = 0.25f;  // Saw
+      params_[opBase(1) + OP_LEVEL] = 0.85f;
+      params_[opBase(1) + OP_RATIO] = 0.375f;
+      params_[opBase(2) + OP_LEVEL] = 0.70f;
+      params_[opBase(2) + OP_RATIO] = 0.75f;
+      params_[matrixIdx(2, 1)] = 0.65f;
+      params_[matrixIdx(1, 0)] = 0.80f;
+      params_[matrixIdx(0, kOutCol)] = 0.90f;
+      break;
+    case 2:  // Complextro Metal Pluck: short snappy decay + inharmonic ratio
+      params_[opBase(0) + OP_LEVEL] = 0.90f;
+      params_[opBase(0) + OP_ENV_A] = 0.005f;
+      params_[opBase(0) + OP_ENV_D] = 0.22f;
+      params_[opBase(0) + OP_ENV_S] = 0.15f;
+      params_[opBase(1) + OP_LEVEL] = 0.80f;
+      params_[opBase(1) + OP_RATIO] = 0.62f;
+      params_[opBase(1) + OP_ENV_D] = 0.15f;
+      params_[opBase(1) + OP_ENV_S] = 0.05f;
+      params_[matrixIdx(1, 0)] = 0.75f;
+      params_[matrixIdx(0, kOutCol)] = 0.88f;
+      break;
+    case 3:  // DX Crystal Bell: classic 1:3.5 bell shimmer
+      params_[opBase(0) + OP_LEVEL] = 0.85f;
+      params_[opBase(0) + OP_ENV_D] = 0.55f;
+      params_[opBase(0) + OP_ENV_S] = 0.20f;
+      params_[opBase(0) + OP_ENV_R] = 0.60f;
+      params_[opBase(1) + OP_LEVEL] = 0.75f;
+      params_[opBase(1) + OP_RATIO] = 0.55f;
+      params_[opBase(1) + OP_ENV_D] = 0.35f;
+      params_[opBase(1) + OP_ENV_S] = 0.05f;
+      params_[matrixIdx(1, 0)] = 0.68f;
+      params_[matrixIdx(0, kOutCol)] = 0.85f;
+      break;
+    case 4:  // Reese FM Sub: detuned dual carrier with unison spread
+      params_[opBase(0) + OP_LEVEL] = 0.90f;
+      params_[opBase(0) + OP_RATIO] = 0.125f;
+      params_[opBase(1) + OP_LEVEL] = 0.85f;
+      params_[opBase(1) + OP_RATIO] = 0.125f;
+      params_[opBase(1) + OP_FINE] = 0.58f;
+      params_[opBase(2) + OP_LEVEL] = 0.45f;
+      params_[opBase(2) + OP_RATIO] = 0.25f;
+      params_[matrixIdx(2, 0)] = 0.40f;
+      params_[matrixIdx(0, kOutCol)] = 0.85f;
+      params_[matrixIdx(1, kOutCol)] = 0.75f;
+      params_[G_UNISON_VOICES] = 0.50f;
+      params_[G_UNISON_DETUNE] = 0.38f;
+      params_[G_UNISON_SPREAD] = 0.75f;
+      break;
+    case 5:  // Glitch Zap Lead: pitch-enveloped laser FM lead
+      params_[opBase(0) + OP_WAVEFORM] = 0.25f;
+      params_[opBase(0) + OP_LEVEL] = 0.90f;
+      params_[opBase(0) + OP_PITCH_ENV_D] = 0.12f;
+      params_[opBase(0) + OP_PITCH_DEPTH] = 0.82f;
+      params_[opBase(1) + OP_LEVEL] = 0.72f;
+      params_[opBase(1) + OP_RATIO] = 0.50f;
+      params_[matrixIdx(1, 0)] = 0.62f;
+      params_[matrixIdx(0, kOutCol)] = 0.88f;
+      break;
+    case 6:  // Electric Piano: warm DX tine + body
+      params_[opBase(0) + OP_LEVEL] = 0.88f;
+      params_[opBase(0) + OP_ENV_D] = 0.50f;
+      params_[opBase(0) + OP_ENV_S] = 0.35f;
+      params_[opBase(1) + OP_LEVEL] = 0.60f;
+      params_[opBase(1) + OP_RATIO] = 0.875f;
+      params_[opBase(1) + OP_ENV_D] = 0.18f;
+      params_[opBase(1) + OP_ENV_S] = 0.02f;
+      params_[matrixIdx(1, 0)] = 0.45f;
+      params_[matrixIdx(0, kOutCol)] = 0.85f;
+      break;
+    case 7:  // Harmonic Glass Pad: slow unison FM pad
+      params_[opBase(0) + OP_LEVEL] = 0.80f;
+      params_[opBase(0) + OP_ENV_A] = 0.25f;
+      params_[opBase(0) + OP_ENV_S] = 0.85f;
+      params_[opBase(0) + OP_ENV_R] = 0.55f;
+      params_[opBase(1) + OP_LEVEL] = 0.55f;
+      params_[opBase(1) + OP_RATIO] = 0.375f;
+      params_[matrixIdx(1, 0)] = 0.42f;
+      params_[matrixIdx(0, kOutCol)] = 0.82f;
+      params_[G_UNISON_VOICES] = 0.65f;
+      params_[G_UNISON_DETUNE] = 0.32f;
+      params_[G_UNISON_SPREAD] = 0.90f;
+      break;
+  }
+  params_[G_MASTER_VOL] = 0.82f;
+  params_[G_ENABLE] = 1.0f;
+  enabled_ = true;
+  return true;
+}
+
 }  // namespace hibiki

@@ -506,7 +506,7 @@ extern (C) int UIAppMain(string[] args) {
               cast(float)cl.startTimeSec, durBeats));
           PbAutoPoint[] pbPts;
           foreach (const ref ap; cl.autoPoints) {
-            pbPts ~= PbAutoPoint(ap.normTime * durBeats, ap.value, 0.0f);
+            pbPts ~= PbAutoPoint(ap.normTime * durBeats, ap.value, 0.0f, ap.hold);
           }
           client.sendRequest(makeAutomationUpdatePointsRequest(trk.index, 0, autoClipIdx,
               pbPts));
@@ -1529,7 +1529,7 @@ extern (C) int UIAppMain(string[] args) {
           cast(float)startSec, autoDurBeats, clip.name));
       PbAutoPoint[] pbPts;
       foreach (const ref ap; clip.autoPoints) {
-        pbPts ~= PbAutoPoint(ap.normTime * autoDurBeats, ap.value, 0.0f);
+        pbPts ~= PbAutoPoint(ap.normTime * autoDurBeats, ap.value, 0.0f, ap.hold);
       }
       client.sendRequest(makeAutomationUpdatePointsRequest(trackIdx,
           foundLaneIdx, autoClipIdx, pbPts));
@@ -1735,7 +1735,7 @@ extern (C) int UIAppMain(string[] args) {
     const float durBeats = cast(float)(durSec * (model.bpm / 60.0));
     PbAutoPoint[] pbPts;
     foreach (const ref ap; pts) {
-      pbPts ~= PbAutoPoint(ap.normTime * durBeats, ap.value, 0.0f);
+      pbPts ~= PbAutoPoint(ap.normTime * durBeats, ap.value, 0.0f, ap.hold);
     }
     client.sendRequest(makeAutomationUpdatePointsRequest(trackIdx, laneIdx, autoClipIdx,
         pbPts));
@@ -1886,9 +1886,9 @@ extern (C) int UIAppMain(string[] args) {
     refreshUi();
   };
   mixerCanvas.onConfigureGlobalModifier = (ulong modifierId, int modType,
-      float rateHz, bool syncToTempo) {
+      float rateHz, bool syncToTempo, float macroValue) {
     client.sendRequest(makeGlobalModifierConfigureRequest(modifierId, modType,
-        rateHz, syncToTempo));
+        rateHz, syncToTempo, true, 0, macroValue));
     refreshUi();
   };
   mixerCanvas.onAssignGlobalModifierDest = (ulong modifierId, int trackIdx,

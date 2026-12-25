@@ -120,6 +120,10 @@ class BuiltinSylph : public IPlugin {
   const std::string& getPath() const override;
   int getPluginIndex() const override;
   bool isInstrument() const override;
+  int getProgramCount() const override;
+  std::string getProgramName(int index) const override;
+  int getCurrentProgram() const override;
+  bool setProgram(int index) override;
 
   /// Applies one of the built-in factory presets (0..kNumPresets-1).
   void applyPreset(int preset_index);

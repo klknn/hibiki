@@ -45,6 +45,8 @@ struct GlobalModifierD {
   float step_values[kMaxSteps] = {0.0f};
   float step_smooth = 0.0f;
 
+  float macro_value = 0.0f;
+
   int32_t num_destinations = 0;
   ModulationDestD destinations[kMaxDestinations];
 
@@ -151,7 +153,8 @@ struct GlobalModulator {
     LFO = 0,
     ENVELOPE_FOLLOWER = 1,
     STEP_MODULATOR = 2,
-    RANDOM_SMOOTH = 3
+    RANDOM_SMOOTH = 3,
+    MACRO = 4
   };
 
   enum class LfoShape {
@@ -187,6 +190,9 @@ struct GlobalModulator {
   std::vector<float> step_values = std::vector<float>(16, 0.5f);
   float step_smooth = 0.0f;
 
+  // Macro knob value [0.0, 1.0] when type == Type::MACRO
+  float macro_value = 0.0f;
+
   // Multi-destination cross-track routings
   std::vector<ModulationDestination> destinations;
 
@@ -209,6 +215,7 @@ struct GlobalModulator {
     rt_state.env_use_rms = env_use_rms;
     rt_state.num_steps = std::clamp(num_steps, 1, GlobalModifierD::kMaxSteps);
     rt_state.step_smooth = step_smooth;
+    rt_state.macro_value = std::clamp(macro_value, 0.0f, 1.0f);
     for (int i = 0; i < GlobalModifierD::kMaxSteps; ++i) {
       rt_state.step_values[i] =
           (i < static_cast<int>(step_values.size())) ? step_values[i] : 0.0f;

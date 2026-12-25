@@ -6,10 +6,12 @@
 #include <string>
 #include <vector>
 
+#include "engine/instruments/builtin_film.hpp"
 #include "engine/instruments/builtin_harmonia.hpp"
 #include "engine/instruments/builtin_nebula.hpp"
 #include "engine/instruments/builtin_prism_wt.hpp"
 #include "engine/instruments/builtin_resona.hpp"
+#include "engine/instruments/builtin_sylph.hpp"
 
 namespace hibiki {
 namespace {
@@ -104,6 +106,16 @@ TEST(SynthFactoryPresetsTest, ResonaAllPresetsFiniteAndNonSilent) {
 TEST(SynthFactoryPresetsTest, HarmoniaAllPresetsFiniteAndNonSilent) {
   BuiltinHarmonia synth;
   verifyAllSynthPresets(synth, "Harmonia");
+}
+
+TEST(SynthFactoryPresetsTest, SylphAllPresetsFiniteAndNonSilent) {
+  BuiltinSylph synth;
+  verifyAllSynthPresets(synth, "Sylph");
+}
+
+TEST(SynthFactoryPresetsTest, FilmAllPresetsFiniteAndNonSilent) {
+  BuiltinFilm synth;
+  verifyAllSynthPresets(synth, "FilM");
 }
 
 }  // namespace

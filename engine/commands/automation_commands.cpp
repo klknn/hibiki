@@ -119,6 +119,7 @@ void handleAutomationCmd(const pb::commands::AutomationCmd& cmd,
               p.set_time_beats(pt.time_beats());
               p.set_value(std::max(0.0f, std::min(1.0f, pt.value())));
               p.set_tension(std::max(-1.0f, std::min(1.0f, pt.tension())));
+              p.set_hold(pt.hold());
               points_dest.push_back(p);
             }
             std::sort(points_dest.begin(), points_dest.end(),

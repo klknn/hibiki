@@ -31,6 +31,7 @@ void d_sylph_process(SylphDspState& state, float* out_l, float* out_r,
 struct BuiltinSylph::Impl {
   SylphDspState* state = nullptr;
   double sample_rate = 44100.0;
+  int current_program = 0;
 
   Impl() : state(d_sylph_create()) {}
   ~Impl() { d_sylph_destroy(state); }
@@ -119,6 +120,65 @@ void BuiltinSylph::applyPreset(int preset_index) {
   if (impl_->state) {
     d_sylph_apply_preset(*impl_->state, preset_index);
   }
+}
+
+int BuiltinSylph::getProgramCount() const { return 8; }
+
+std::string BuiltinSylph::getProgramName(int index) const {
+  static const char* kNames[8] = {
+      "Trance Anthem Lead", "Hard EDM Kick",       "Tight 909 Punch",
+      "Euphoric Pluck",     "Hive Supersaw Pad",   "Rolling Psy Bass",
+      "Complextro Growl",   "Electro Stutter Saw",
+  };
+  if (index < 0 || index >= 8) return "";
+  return kNames[index];
+}
+
+int BuiltinSylph::getCurrentProgram() const { return impl_->current_program; }
+
+bool BuiltinSylph::setProgram(int index) {
+  if (index < 0 || index >= 8) return false;
+  impl_->current_program = index;
+  if (index < kNumPresets) {
+    applyPreset(index);
+    return true;
+  }
+  // Curated Complextro / Electro patches built on top of base voice
+  applyPreset(0);
+  if (index == 6) {
+    // Complextro Growl: aggressive distorted unison + resonant LP24 + LFO cut
+    setParameterValue(P_OSC1_OCT, 0.25);
+    setParameterValue(P_OSC1_UNISON, 0.67);
+    setParameterValue(P_OSC1_DETUNE, 0.52);
+    setParameterValue(P_OSC2_WAVE, 0.50);
+    setParameterValue(P_OSC2_OCT, 0.25);
+    setParameterValue(P_FILTA_CUT, 0.42);
+    setParameterValue(P_FILTA_RES, 0.58);
+    setParameterValue(P_FILTA_DRIVE, 0.72);
+    setParameterValue(P_SUB_VOL, 0.78);
+    setParameterValue(P_LFO_RATE, 0.62);
+    setParameterValue(P_LFO_CUT, 0.55);
+    setParameterValue(P_DIST_ON, 1.0);
+    setParameterValue(P_DIST_DRIVE, 0.75);
+    setParameterValue(P_DIST_MIX, 0.65);
+    setParameterValue(P_REVERB_ON, 0.0);
+  } else if (index == 7) {
+    // Electro Stutter Saw: tight snappy supersaw stab with bright bite
+    setParameterValue(P_OSC1_UNISON, 1.0);
+    setParameterValue(P_OSC1_DETUNE, 0.44);
+    setParameterValue(P_FILTA_CUT, 0.82);
+    setParameterValue(P_FILTA_RES, 0.30);
+    setParameterValue(P_AMPA_A, 0.01);
+    setParameterValue(P_AMPA_D, 0.32);
+    setParameterValue(P_AMPA_S, 0.62);
+    setParameterValue(P_AMPA_R, 0.14);
+    setParameterValue(P_DIST_ON, 1.0);
+    setParameterValue(P_DIST_DRIVE, 0.48);
+    setParameterValue(P_DIST_MIX, 0.40);
+    setParameterValue(P_CHORUS_ON, 1.0);
+    setParameterValue(P_CHORUS_MIX, 0.45);
+  }
+  return true;
 }
 
 const std::string& BuiltinSylph::getName() const { return kSylphName; }

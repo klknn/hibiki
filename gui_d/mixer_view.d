@@ -73,7 +73,7 @@ struct MixerMetrics {
   int slotH;
   int modDrawerH;
   Rect modDrawerRc;
-  Rect[4] modAddBtns;
+  Rect[5] modAddBtns;
 }
 
 MixerMetrics computeMixerMetrics(Rect rc, const(TransportModel)* model) nothrow @safe {
@@ -88,7 +88,7 @@ MixerMetrics computeMixerMetrics(Rect rc, const(TransportModel)* model) nothrow 
   m.bodyBot = rc.bottom - dp(4) - m.modDrawerH;
   m.modDrawerRc = Rect(rc.left + dp(4), m.bodyBot + dp(2), rc.right - dp(4), rc
       .bottom - dp(4));
-  foreach (i; 0 .. 4) {
+  foreach (i; 0 .. 5) {
     const int bx = m.modDrawerRc.left + dp(122) + cast(int)i * dp(44);
     m.modAddBtns[i] = Rect(bx, m.modDrawerRc.top + dp(3), bx + dp(40), m
         .modDrawerRc.top + dp(19));
@@ -538,15 +538,17 @@ void drawMixerCanvas(DrawBuf buf, Rect rc, const(TransportModel)* model,
     drawVCenteredText(buf, hdrFnt, dRc.left + dp(8), Rect(dRc.left,
         dRc.top + dp(2), dRc.left + dp(120), dRc.top + dp(20)), "GLOBAL MODIFIERS"d,
         pal.accentCyan);
-    static immutable string[4] ADD_LBLS = ["+LFO", "+ENV", "+STEP", "+RND"];
-    foreach (i; 0 .. 4) {
+    static immutable string[5] ADD_LBLS = [
+      "+LFO", "+ENV", "+STEP", "+RND", "+MAC"
+    ];
+    foreach (i; 0 .. 5) {
       drawThemeCard(buf, m.modAddBtns[i], pal.bgControl, COLOR_TRANSPARENT, pal, 1.5f,
           false);
-      drawCenteredText(buf, smallFnt, m.modAddBtns[i], toUTF32(ADD_LBLS[i]), pal
-          .accentOrange);
+      drawCenteredText(buf, smallFnt, m.modAddBtns[i], toUTF32(ADD_LBLS[i]),
+          i == 4 ? pal.accentCyan : pal.accentOrange);
     }
 
-    static immutable string[4] TYPE_TAGS = ["LFO", "ENV", "STEP", "RND"];
+    static immutable string[5] TYPE_TAGS = ["LFO", "ENV", "STEP", "RND", "MAC"];
     const int cardW = dp(138);
     const int cardGap = dp(4);
     const int cardTop = dRc.top + dp(23);
@@ -556,9 +558,10 @@ void drawMixerCanvas(DrawBuf buf, Rect rc, const(TransportModel)* model,
       if (cx0 + cardW > dRc.right - dp(4))
         break;
       Rect cRc = Rect(cx0, cardTop, cx0 + cardW, cardBot);
-      drawThemeCard(buf, cRc, pal.bgControl, gm.enabled ? pal.accentCyan
-          : pal.borderSubtle, pal, 1.5f, false);
-      const string tag = (gm.type >= 0 && gm.type < 4) ? TYPE_TAGS[gm.type] : "MOD";
+      const uint cardBorder = gm.enabled ? (gm.type == 4 ? pal.accentAmber
+          : pal.accentCyan) : pal.borderSubtle;
+      drawThemeCard(buf, cRc, pal.bgControl, cardBorder, pal, 1.5f, false);
+      const string tag = (gm.type >= 0 && gm.type < 5) ? TYPE_TAGS[gm.type] : "MOD";
       drawVCenteredText(buf, smallFnt, cRc.left + dp(5), Rect(cRc.left,
           cRc.top + dp(2), cRc.right - dp(20), cRc.top + dp(18)),
           toUTF32(format("[%s] %s",
@@ -571,9 +574,22 @@ void drawMixerCanvas(DrawBuf buf, Rect rc, const(TransportModel)* model,
       const string dstTxt = gm.destinations.length > 0 ?
         format("-> T%d:P%d (%d)", gm.destinations[0].trackIndex,
             gm.destinations[0].paramId, gm.destinations.length) : "Unassigned";
-      drawVCenteredText(buf, smallFnt, cRc.left + dp(5), Rect(cRc.left,
-          cRc.top + dp(19), cRc.right - dp(4), cRc.top + dp(35)),
-          toUTF32(format("%.1fHz  %s", gm.rateHz, dstTxt)), pal.fgMuted);
+      if (gm.type == 4) {
+        // Macro Knob card: rotary knob + % value + destination summary
+        const int kCx = cRc.left + dp(18);
+        const int kCy = cRc.top + dp(30);
+        drawRotaryKnob(buf, kCx, kCy, dp(10), gm.macroValue, pal.bgLcd,
+            pal.accentAmber, pal.bgControl, pal.borderStrong, false);
+        drawVCenteredText(buf, smallFnt, cRc.left + dp(34),
+            Rect(cRc.left + dp(34), cRc.top + dp(19), cRc.right - dp(4), cRc.top + dp(
+              38)), toUTF32(format("%d%% %s",
+              cast(int)(gm.macroValue * 100.0f + 0.5f),
+              truncateLabel(dstTxt, 11))), pal.accentAmber);
+      } else {
+        drawVCenteredText(buf, smallFnt, cRc.left + dp(5), Rect(cRc.left,
+            cRc.top + dp(19), cRc.right - dp(4), cRc.top + dp(35)),
+            toUTF32(format("%.1fHz  %s", gm.rateHz, dstTxt)), pal.fgMuted);
+      }
 
       Rect rMinus = Rect(cRc.left + dp(4), cRc.bottom - dp(18),
           cRc.left + dp(34), cRc.bottom - dp(3));
@@ -582,9 +598,11 @@ void drawMixerCanvas(DrawBuf buf, Rect rc, const(TransportModel)* model,
       Rect dstBtn = Rect(cRc.left + dp(74), cRc.bottom - dp(18),
           cRc.right - dp(4), cRc.bottom - dp(3));
       drawThemeCard(buf, rMinus, pal.bgLcd, COLOR_TRANSPARENT, pal, 1.0f, false);
-      drawCenteredText(buf, smallFnt, rMinus, "-Hz"d, pal.fgText);
+      drawCenteredText(buf, smallFnt, rMinus, gm.type == 4 ? "-10"d : "-Hz"d, pal
+          .fgText);
       drawThemeCard(buf, rPlus, pal.bgLcd, COLOR_TRANSPARENT, pal, 1.0f, false);
-      drawCenteredText(buf, smallFnt, rPlus, "+Hz"d, pal.fgText);
+      drawCenteredText(buf, smallFnt, rPlus, gm.type == 4 ? "+10"d : "+Hz"d, pal
+          .fgText);
       drawThemeCard(buf, dstBtn, pal.accentOrange, COLOR_TRANSPARENT, pal, 1.0f, false);
       drawCenteredText(buf, smallFnt, dstBtn, "+DST"d, pal.bgLcd);
     }
@@ -629,7 +647,7 @@ class MixerCanvasWidget : Widget {
   void delegate(int trackIdx, int outputTrackIdx) onRouteChange;
   void delegate(string name, int modType, float rateHz) onAddGlobalModifier;
   void delegate(ulong modifierId) onRemoveGlobalModifier;
-  void delegate(ulong modifierId, int modType, float rateHz, bool syncToTempo) onConfigureGlobalModifier;
+  void delegate(ulong modifierId, int modType, float rateHz, bool syncToTempo, float macroValue) onConfigureGlobalModifier;
   void delegate(ulong modifierId, int trackIdx, int pluginIdx, uint paramId, float depth) onAssignGlobalModifierDest;
 
   this(string id, TransportModel* model) {
@@ -703,10 +721,10 @@ class MixerCanvasWidget : Widget {
 
       // 1b. Collapsible Global Modifiers Drawer clicks
       if (m.modDrawerH > 0 && m.modDrawerRc.isPointInside(event.x, event.y)) {
-        static immutable string[4] DEF_NAMES = [
-          "LFO", "EnvFollow", "StepMod", "RandSmooth"
+        static immutable string[5] DEF_NAMES = [
+          "LFO", "EnvFollow", "StepMod", "RandSmooth", "Macro"
         ];
-        foreach (i; 0 .. 4) {
+        foreach (i; 0 .. 5) {
           if (m.modAddBtns[i].isPointInside(event.x, event.y)) {
             const string nm = format("%s %d", DEF_NAMES[i],
                 cast(int)model_.globalModifiers.length + 1);
@@ -714,7 +732,7 @@ class MixerCanvasWidget : Widget {
               const ulong nextId = cast(ulong)model_.globalModifiers.length + 1;
               model_.globalModifiers ~= GlobalModifierState(nextId, nm,
                   cast(int)i,
-                  true, 0, 1.0f, false, model_.selectedMixerInsert, null);
+                  true, 0, 1.0f, false, model_.selectedMixerInsert, null, 0.5f);
             }
             if (onAddGlobalModifier !is null)
               onAddGlobalModifier(nm, cast(int)i, 1.0f);
@@ -748,21 +766,45 @@ class MixerCanvasWidget : Widget {
             if (onRemoveGlobalModifier !is null)
               onRemoveGlobalModifier(mid);
           } else if (rMinus.isPointInside(event.x, event.y)) {
-            float nr = gm.rateHz * 0.5f;
-            if (nr < 0.1f)
-              nr = 0.1f;
-            if (!model_.engineConnected)
-              gm.rateHz = nr;
-            if (onConfigureGlobalModifier !is null)
-              onConfigureGlobalModifier(mid, gm.type, nr, gm.syncToTempo);
+            if (gm.type == 4) {
+              float nv = gm.macroValue - 0.1f;
+              if (nv < 0.0f)
+                nv = 0.0f;
+              if (!model_.engineConnected)
+                gm.macroValue = nv;
+              if (onConfigureGlobalModifier !is null)
+                onConfigureGlobalModifier(mid, gm.type, gm.rateHz, gm.syncToTempo,
+                    nv);
+            } else {
+              float nr = gm.rateHz * 0.5f;
+              if (nr < 0.1f)
+                nr = 0.1f;
+              if (!model_.engineConnected)
+                gm.rateHz = nr;
+              if (onConfigureGlobalModifier !is null)
+                onConfigureGlobalModifier(mid, gm.type, nr, gm.syncToTempo, gm
+                    .macroValue);
+            }
           } else if (rPlus.isPointInside(event.x, event.y)) {
-            float nr = gm.rateHz * 2.0f;
-            if (nr > 20.0f)
-              nr = 20.0f;
-            if (!model_.engineConnected)
-              gm.rateHz = nr;
-            if (onConfigureGlobalModifier !is null)
-              onConfigureGlobalModifier(mid, gm.type, nr, gm.syncToTempo);
+            if (gm.type == 4) {
+              float nv = gm.macroValue + 0.1f;
+              if (nv > 1.0f)
+                nv = 1.0f;
+              if (!model_.engineConnected)
+                gm.macroValue = nv;
+              if (onConfigureGlobalModifier !is null)
+                onConfigureGlobalModifier(mid, gm.type, gm.rateHz, gm.syncToTempo,
+                    nv);
+            } else {
+              float nr = gm.rateHz * 2.0f;
+              if (nr > 20.0f)
+                nr = 20.0f;
+              if (!model_.engineConnected)
+                gm.rateHz = nr;
+              if (onConfigureGlobalModifier !is null)
+                onConfigureGlobalModifier(mid, gm.type, nr, gm.syncToTempo, gm
+                    .macroValue);
+            }
           } else if (dstBtn.isPointInside(event.x, event.y)) {
             const int tgtTrk = model_.selectedMixerInsert;
             const int tgtSlot = model_.selectedFxSlot;

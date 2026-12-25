@@ -163,6 +163,10 @@ class BuiltinFilm : public IPlugin {
   const std::string& getPath() const override;
   int getPluginIndex() const override;
   bool isInstrument() const override;
+  int getProgramCount() const override;
+  std::string getProgramName(int index) const override;
+  int getCurrentProgram() const override;
+  bool setProgram(int index) override;
 
  private:
   struct OpState {
@@ -220,6 +224,7 @@ class BuiltinFilm : public IPlugin {
 
   double sample_rate_ = 44100.0;
   bool enabled_ = true;
+  int current_program_ = 0;
   float params_[kTotalParams] = {};
   Voice voices_[kMaxVoices];
   uint64_t voice_counter_ = 0;

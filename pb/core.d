@@ -64,6 +64,7 @@ enum ModulatorType : int {
   MOD_TYPE_ENVELOPE_FOLLOWER = 1,
   MOD_TYPE_STEP_MODULATOR = 2,
   MOD_TYPE_RANDOM_SMOOTH = 3,
+  MOD_TYPE_MACRO = 4,
 }
 
 enum LfoShape : int {
@@ -338,6 +339,7 @@ struct GlobalModulator {
   @ProtoField(16) float[] step_values;
   @ProtoField(17) float step_smooth = 0.0f;
   @ProtoField(18) ModulationDestination[] destinations;
+  @ProtoField(19) float macro_value = 0.0f;
 }
 
 struct Project {

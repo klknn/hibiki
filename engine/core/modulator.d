@@ -133,6 +133,7 @@ enum ModulatorSourceType : int {
   ENVELOPE_FOLLOWER = 1,
   STEP_MODULATOR = 2,
   RANDOM_SMOOTH = 3,
+  MACRO = 4,
 }
 
 /// LFO waveform shape (matches `hibiki.pb.core.LfoShape`).
@@ -190,6 +191,9 @@ struct GlobalModifierD {
   float[kMaxSteps] step_values = 0.0f;
   float step_smooth = 0.0f; // [0, 1] glide between steps
 
+  // Macro knob value [0, 1] when type == MACRO
+  float macro_value = 0.0f;
+
   // Multi-destination cross-track routing table
   int num_destinations = 0;
   ModulationDestD[kMaxDestinations] destinations;
@@ -241,6 +245,10 @@ struct GlobalModifierD {
     }
     if (type == ModulatorSourceType.ENVELOPE_FOLLOWER) {
       // Envelope follower is driven by `processEnvelopeBlock`
+      return current_value;
+    }
+    if (type == ModulatorSourceType.MACRO) {
+      current_value = clampVal(macro_value, 0.0f, 1.0f);
       return current_value;
     }
 
@@ -355,6 +363,10 @@ struct GlobalModifierD {
 
     case ModulatorSourceType.ENVELOPE_FOLLOWER:
       return current_value;
+
+    case ModulatorSourceType.MACRO:
+      current_value = clampVal(macro_value, 0.0f, 1.0f);
+      return current_value;
     }
   }
 
@@ -424,7 +436,8 @@ struct GlobalModifierD {
     }
     const bool isUnipolarSource = (
         type == ModulatorSourceType.ENVELOPE_FOLLOWER ||
-        type == ModulatorSourceType.STEP_MODULATOR);
+        type == ModulatorSourceType.STEP_MODULATOR ||
+        type == ModulatorSourceType.MACRO);
     float norm = current_value;
     if (isUnipolarSource) {
       // Source is [0, 1]

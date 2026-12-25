@@ -16,7 +16,56 @@ import gui_d.transport_model : AutomationPoint, EditorTool, PatternState,
   TimelineClipState, TimeSigEventState, TransportModel, WarpMarkerState;
 import gui_d.workspace : activateParentWindow;
 import std.format : format;
+import std.math : PI, sin;
 import std.utf : toUTF32;
+
+/// Generates tempo-synced automation shape points for quick LFO / Complextro stamping.
+/// `shapeKind`: 0=SIN (wobble), 1=PMP (sidechain duck pump), 2=STT (hold-step stutter gate), 3=RSR (exponential riser).
+AutomationPoint[] generateAutomationShapePoints(int shapeKind, int cycles = 4) pure nothrow @safe {
+  if (cycles < 1)
+    cycles = 1;
+  AutomationPoint[] pts;
+  if (shapeKind == 0) {
+    // Smooth Sine Wobble (8 samples per cycle)
+    const int total = cycles * 8;
+    foreach (i; 0 .. total + 1) {
+      const double t = cast(double)i / cast(double)total;
+      const float v = 0.5f + 0.42f * cast(float)sin(t * cast(double)cycles * 2.0 * PI);
+      pts ~= AutomationPoint(t, v, false);
+    }
+  } else if (shapeKind == 1) {
+    // Sidechain Pump / Ducking envelope per beat
+    foreach (c; 0 .. cycles) {
+      const double t0 = cast(double)c / cast(double)cycles;
+      const double tMid = (cast(double)c + 0.35) / cast(double)cycles;
+      const double tEnd = (cast(double)c + 0.96) / cast(double)cycles;
+      pts ~= AutomationPoint(t0, 0.06f, false);
+      pts ~= AutomationPoint(tMid, 0.72f, false);
+      pts ~= AutomationPoint(tEnd, 0.96f, false);
+    }
+    pts ~= AutomationPoint(1.0, 0.06f, false);
+  } else if (shapeKind == 2) {
+    // Rhythmic Complextro Stutter / Hold-Step Gate (hold = true)
+    static immutable float[8] PATTERN = [
+      0.94f, 0.12f, 0.72f, 0.12f, 0.96f, 0.48f, 0.84f, 0.10f
+    ];
+    const int steps = cycles * 2;
+    foreach (s; 0 .. steps) {
+      const double t = cast(double)s / cast(double)steps;
+      pts ~= AutomationPoint(t, PATTERN[s % PATTERN.length], true);
+    }
+    pts ~= AutomationPoint(1.0, 0.10f, true);
+  } else {
+    // Exponential Build-Up Riser
+    enum int N = 12;
+    foreach (i; 0 .. N + 1) {
+      const double t = cast(double)i / cast(double)N;
+      const float v = 0.08f + 0.90f * cast(float)(t * t);
+      pts ~= AutomationPoint(t, v, false);
+    }
+  }
+  return pts;
+}
 
 /// Converts timeline time (seconds) to horizontal pixel coordinate.
 int secToPixelX(double sec, double pixelsPerSec, int originX, double scrollSec = 0.0) pure nothrow @safe {
@@ -987,6 +1036,21 @@ private void drawPlaylistClip(DrawBuf buf, Rect arrRc, int topY, int botY,
         toUTF32(truncateLabel(clip.name, 16)), dimmed ? pal.fgDim : contrastTextColor(
           hdrCol));
   }
+  // Shape-stamp pills on AUTOMATION clip headers: [SIN] [PMP] [STT] [RSR]
+  if (clip.kind == PlaylistClipKind.AUTOMATION && cx1 - cx0 >= dp(136)) {
+    static immutable dstring[4] SHAPE_LBLS = ["SIN"d, "PMP"d, "STT"d, "RSR"d];
+    const int pillW = dp(26);
+    const int gap = dp(2);
+    int rx = cx1 - dp(3);
+    for (int si = 3; si >= 0; --si) {
+      Rect sp = Rect(rx - pillW, topY + dp(2), rx, hdrBot - dp(1));
+      const uint spBg = (si == 2) ? ((pal.accentCyan & 0x00FFFFFF) | 0x90000000) : (
+          pal.bgPanel & 0x00FFFFFF);
+      buf.fillRect(sp, spBg);
+      drawCenteredText(buf, fnt, sp, SHAPE_LBLS[si], pal.fgText);
+      rx = sp.left - gap;
+    }
+  }
   // Tempo-sync / Warp toggle pill on AUDIO clip headers
   if (clip.kind == PlaylistClipKind.AUDIO && cx1 - cx0 >= dp(58)) {
     const int pillW = dp(34);
@@ -1121,7 +1185,7 @@ private void drawPlaylistClip(DrawBuf buf, Rect arrRc, int topY, int botY,
           dpf(3.0f), fadeOutPx > 0 ? pal.fgText : pal.fgDim, pal.bgLcd);
     }
   } else if (clip.kind == PlaylistClipKind.AUTOMATION) {
-    // Draw smooth anti-aliased automation envelope curve + circular SDF control nodes
+    // Draw smooth or stepped (hold) anti-aliased automation envelope curve + control nodes
     const int h = bodyBot - bodyTop;
     const float nodeR = dpf(2.8f);
     const uint envCol = clip.muted ? pal.fgDim : pal.accentAmber;
@@ -1133,12 +1197,24 @@ private void drawPlaylistClip(DrawBuf buf, Rect arrRc, int topY, int botY,
         const float y0 = bodyBot - p0.value * h;
         const float x1 = cx0 + padX + cast(float)(p1.normTime * bodyW);
         const float y1 = bodyBot - p1.value * h;
-        drawThickLine(buf, x0, y0, x1, y1, dpf(1.8f), envCol);
+        if (p0.hold) {
+          // Stepped hold segment: flat horizontal then sharp vertical jump
+          drawThickLine(buf, x0, y0, x1, y0, dpf(1.8f), envCol);
+          drawThickLine(buf, x1, y0, x1, y1, dpf(1.4f), envCol);
+        } else {
+          drawThickLine(buf, x0, y0, x1, y1, dpf(1.8f), envCol);
+        }
       }
       foreach (const ref pt; clip.autoPoints) {
         const float nx = cx0 + padX + cast(float)(pt.normTime * bodyW);
         const float ny = bodyBot - pt.value * h;
-        drawFilledCircle(buf, nx, ny, nodeR, pal.fgText, pal.bgLcd);
+        if (pt.hold) {
+          const int sq = dp(3);
+          buf.fillRect(Rect(cast(int)nx - sq, cast(int)ny - sq, cast(int)nx + sq, cast(
+              int)ny + sq), pal.accentCyan);
+        } else {
+          drawFilledCircle(buf, nx, ny, nodeR, pal.fgText, pal.bgLcd);
+        }
       }
     }
   } else if (clip.kind == PlaylistClipKind.PATTERN || clip.kind == PlaylistClipKind
@@ -1932,6 +2008,39 @@ class TimelineCanvasWidget : Widget {
             }
           }
 
+          // AUTOMATION clip header shape-stamp pills: [SIN] [PMP] [STT] [RSR]
+          if (clip.kind == PlaylistClipKind.AUTOMATION &&
+              event.button == MouseButton.Left &&
+              event.y >= laneTopY && event.y <= laneTopY + dp(16)) {
+            const int clipX0 = secToPixelX(clip.startTimeSec, effPxPerSec, arrRc
+                .left, scrollSec);
+            const int clipX1 = secToPixelX(clip.startTimeSec + clip.durationSec,
+                effPxPerSec, arrRc.left, scrollSec);
+            if (clipX1 - clipX0 >= dp(136)) {
+              static immutable string[4] SHAPE_NAMES = [
+                "Sine Wobble", "Sidechain Pump", "Stutter Hold", "Riser"
+              ];
+              const int pillW = dp(26);
+              const int gap = dp(2);
+              int rx = clipX1 - dp(3);
+              for (int si = 3; si >= 0; --si) {
+                const int px0 = rx - pillW;
+                if (event.x >= px0 && event.x <= rx) {
+                  clip.autoPoints = generateAutomationShapePoints(si, 4);
+                  model_.hintText = format("Stamped %s onto '%s'", SHAPE_NAMES[si],
+                      clip.name);
+                  if (onAutomationPointsChanged !is null) {
+                    onAutomationPointsChanged(trk.index, clip.clipIndex, clip
+                        .autoPoints);
+                  }
+                  invalidate();
+                  return true;
+                }
+                rx = px0 - gap;
+              }
+            }
+          }
+
           if (clip.kind == PlaylistClipKind.AUTOMATION &&
               event.y > laneTopY + dp(14) &&
               event.x < secToPixelX(clip.startTimeSec + clip.durationSec,
@@ -1954,6 +2063,18 @@ class TimelineCanvasWidget : Widget {
                 bestDist = d;
                 ptHit = cast(int)pi;
               }
+            }
+            // Alt-click on an existing point toggles Hold (stepped) mode
+            if (ptHit >= 0 && (event.flags & MouseFlag.Alt) != 0) {
+              clip.autoPoints[ptHit].hold = !clip.autoPoints[ptHit].hold;
+              model_.hintText = clip.autoPoints[ptHit].hold ?
+                "Automation Point: Hold (Step)" : "Automation Point: Linear";
+              if (onAutomationPointsChanged !is null) {
+                onAutomationPointsChanged(trk.index, clip.clipIndex, clip
+                    .autoPoints);
+              }
+              invalidate();
+              return true;
             }
             if (ptHit < 0) {
               clip.autoPoints ~= AutomationPoint(nt, nv);

@@ -357,6 +357,7 @@ enum ModulatorType {
   MOD_TYPE_ENVELOPE_FOLLOWER = 1;
   MOD_TYPE_STEP_MODULATOR = 2;
   MOD_TYPE_RANDOM_SMOOTH = 3;
+  MOD_TYPE_MACRO = 4;
 }
 
 // Waveform / shape for LFO modulation sources.
@@ -406,6 +407,8 @@ message GlobalModulator {
   float step_smooth = 17;  // [0.0, 1.0] smoothing between steps
   // Multi-destination cross-track routings
   repeated ModulationDestination destinations = 18;
+  // Macro knob value [0.0, 1.0] when type == MOD_TYPE_MACRO
+  float macro_value = 19;
 }
 
 // Full project state.

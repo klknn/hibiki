@@ -244,21 +244,23 @@ void BuiltinPrismWT::setModSlot(int slot, ModSource src, ModDest dst,
   setParameterValue(base + 2, std::clamp(0.5 + 0.5 * amount, 0.0, 1.0));
 }
 
-int BuiltinPrismWT::getProgramCount() const { return 6; }
+int BuiltinPrismWT::getProgramCount() const { return 10; }
 
 std::string BuiltinPrismWT::getProgramName(int index) const {
-  static const char* kPresetNames[6] = {
-      "Saw Morph Lead", "Warm Analog Pad", "Vocal Choir",
-      "FM Glass Bell",  "Sub Wobble Bass", "Digital Acid",
+  static const char* kPresetNames[10] = {
+      "Saw Morph Lead",   "Warm Analog Pad", "Vocal Choir",
+      "FM Glass Bell",    "Sub Wobble Bass", "Digital Acid",
+      "Complextro Growl", "Formant Wobble",  "Hyper Pluck",
+      "Neuro Sub",
   };
-  if (index < 0 || index >= 6) return "";
+  if (index < 0 || index >= 10) return "";
   return kPresetNames[index];
 }
 
 int BuiltinPrismWT::getCurrentProgram() const { return impl_->current_program; }
 
 bool BuiltinPrismWT::setProgram(int index) {
-  if (index < 0 || index >= 6) return false;
+  if (index < 0 || index >= 10) return false;
   impl_->current_program = index;
   // Reset all parameters to defaults before applying curated patch overrides.
   for (int i = 0; i < kTotalParams; ++i) {
@@ -392,6 +394,80 @@ bool BuiltinPrismWT::setProgram(int index) {
       setParameterValue(P_ENV2_R, 0.15);
       setModSlot(0, MOD_SRC_ENV2, MOD_DST_FILT1_CUT, 0.55f);
       setParameterValue(P_VOLUME, 0.80);
+      break;
+    case 6:  // Complextro Growl
+      setParameterValue(P_OSCA_BANK, enumNorm(BANK_VOCAL, 5));
+      setParameterValue(P_OSCA_POS, 0.30);
+      setParameterValue(P_OSCA_WARP_MODE, enumNorm(WARP_FM, 5));
+      setParameterValue(P_OSCA_WARP_AMT, 0.58);
+      setParameterValue(P_OSCA_OCT, 0.25);
+      setParameterValue(P_OSCA_LEVEL, 0.90);
+      setParameterValue(P_SUB_OCT, 0.25);
+      setParameterValue(P_SUB_LEVEL, 0.72);
+      setParameterValue(P_FILT1_TYPE, enumNorm(FILT_LP24, 4));
+      setParameterValue(P_FILT1_CUT, 0.50);
+      setParameterValue(P_FILT1_RES, 0.54);
+      setParameterValue(P_FILT1_DRIVE, 0.55);
+      setParameterValue(P_LFO1_RATE, 0.55);
+      setModSlot(0, MOD_SRC_LFO1, MOD_DST_OSCA_POS, 0.48f);
+      setModSlot(1, MOD_SRC_LFO1, MOD_DST_FILT1_CUT, 0.38f);
+      setParameterValue(P_ENV1_A, 0.004);
+      setParameterValue(P_ENV1_D, 0.18);
+      setParameterValue(P_ENV1_S, 0.88);
+      setParameterValue(P_ENV1_R, 0.10);
+      setParameterValue(P_VOLUME, 0.84);
+      break;
+    case 7:  // Formant Wobble
+      setParameterValue(P_OSCA_BANK, enumNorm(BANK_VOCAL, 5));
+      setParameterValue(P_OSCA_POS, 0.62);
+      setParameterValue(P_OSCA_WARP_MODE, enumNorm(WARP_FOLD, 5));
+      setParameterValue(P_OSCA_WARP_AMT, 0.42);
+      setParameterValue(P_OSCA_OCT, 0.25);
+      setParameterValue(P_OSCA_LEVEL, 0.88);
+      setParameterValue(P_FILT_ROUTING, enumNorm(ROUTE_PARALLEL, 2));
+      setParameterValue(P_FILT1_TYPE, enumNorm(FILT_BP12, 4));
+      setParameterValue(P_FILT1_CUT, 0.46);
+      setParameterValue(P_FILT1_RES, 0.52);
+      setParameterValue(P_FILT2_TYPE, enumNorm(FILT_LP24, 4));
+      setParameterValue(P_FILT2_CUT, 0.70);
+      setParameterValue(P_LFO1_RATE, 0.60);
+      setModSlot(0, MOD_SRC_LFO1, MOD_DST_FILT1_CUT, 0.45f);
+      setParameterValue(P_VOLUME, 0.82);
+      break;
+    case 8:  // Hyper Pluck
+      setParameterValue(P_OSCA_BANK, enumNorm(BANK_BASIC, 5));
+      setParameterValue(P_OSCA_POS, 0.55);
+      setParameterValue(P_OSCA_LEVEL, 0.85);
+      setParameterValue(P_UNISON_VOICES, 5.0 / 7.0);
+      setParameterValue(P_UNISON_DETUNE, 0.42);
+      setParameterValue(P_UNISON_SPREAD, 0.85);
+      setParameterValue(P_FILT1_TYPE, enumNorm(FILT_LP24, 4));
+      setParameterValue(P_FILT1_CUT, 0.35);
+      setParameterValue(P_FILT1_RES, 0.26);
+      setParameterValue(P_ENV1_A, 0.002);
+      setParameterValue(P_ENV1_D, 0.22);
+      setParameterValue(P_ENV1_S, 0.12);
+      setParameterValue(P_ENV1_R, 0.20);
+      setParameterValue(P_ENV2_A, 0.002);
+      setParameterValue(P_ENV2_D, 0.16);
+      setParameterValue(P_ENV2_S, 0.05);
+      setModSlot(0, MOD_SRC_ENV2, MOD_DST_FILT1_CUT, 0.62f);
+      setParameterValue(P_VOLUME, 0.82);
+      break;
+    case 9:  // Neuro Sub
+      setParameterValue(P_OSCA_BANK, enumNorm(BANK_FM, 5));
+      setParameterValue(P_OSCA_POS, 0.48);
+      setParameterValue(P_OSCA_OCT, 0.25);
+      setParameterValue(P_OSCA_LEVEL, 0.82);
+      setParameterValue(P_SUB_OCT, 0.25);
+      setParameterValue(P_SUB_LEVEL, 0.90);
+      setParameterValue(P_UNISON_VOICES, 3.0 / 7.0);
+      setParameterValue(P_UNISON_DETUNE, 0.28);
+      setParameterValue(P_FILT1_TYPE, enumNorm(FILT_LP24, 4));
+      setParameterValue(P_FILT1_CUT, 0.56);
+      setParameterValue(P_FILT1_RES, 0.38);
+      setParameterValue(P_FILT1_DRIVE, 0.48);
+      setParameterValue(P_VOLUME, 0.85);
       break;
   }
   setParameterValue(P_ENABLE, 1.0);

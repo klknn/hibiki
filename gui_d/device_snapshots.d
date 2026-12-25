@@ -8,9 +8,11 @@ import dlangui.graphics.resources : drawableCache, DrawableCache;
 import dlangui.widgets.styles : createDefaultTheme, currentTheme;
 import gui_d.device_panels : BuiltinDeviceUiState, drawBuiltinDevicePanel,
   preferredDeviceBodySize, resolveBuiltinDeviceKind;
+import gui_d.mixer_view : MixerCanvasWidget;
 import gui_d.theme : registerBundledDawFonts;
-import gui_d.timeline_view : TimelineCanvasWidget;
-import gui_d.transport_model : ParamItemState, PlaylistClipKind,
+import gui_d.timeline_view : generateAutomationShapePoints, TimelineCanvasWidget;
+import gui_d.transport_model : GlobalModifierState, ModDestState,
+  ParamItemState, PlaylistClipKind,
   PluginSlotState, TimelineClipState, TransportModel, WarpMarkerState;
 import std.bitmanip : nativeToBigEndian;
 import std.digest.crc : crc32Of;
@@ -379,6 +381,108 @@ int main(string[] args) {
     const string specPath = buildPath(outDir, "timeline_spectrogram_mode.png");
     saveColorDrawBufPng(tlBuf, tlW, tlH, specPath);
     writefln("Saved %s (%dx%d)", specPath, tlW, tlH);
+
+    // Complextro Automation showcase: Hold-step stutter, Sidechain Pump, Sine Wobble + [SIN][PMP][STT][RSR] pills
+    TransportModel autoModel;
+    autoModel.initDefaultTemplate();
+    autoModel.bpm = 128.0;
+    const size_t a1 = autoModel.ensureTrackIndex(1);
+    autoModel.tracks[a1].name = "PrismWT Growl";
+    autoModel.tracks[a1].clips = null;
+    TimelineClipState ac1;
+    ac1.clipIndex = 0;
+    ac1.kind = PlaylistClipKind.AUTOMATION;
+    ac1.name = "Cutoff Stutter (Hold)";
+    ac1.startTimeSec = 0.0;
+    ac1.durationSec = 7.5;
+    ac1.autoPoints = generateAutomationShapePoints(2, 4); // STT (hold = true)
+    autoModel.tracks[a1].clips ~= ac1;
+
+    const size_t a2 = autoModel.ensureTrackIndex(2);
+    autoModel.tracks[a2].name = "Sylph Supersaw";
+    autoModel.tracks[a2].clips = null;
+    TimelineClipState ac2;
+    ac2.clipIndex = 0;
+    ac2.kind = PlaylistClipKind.AUTOMATION;
+    ac2.name = "Sidechain Pump";
+    ac2.startTimeSec = 0.0;
+    ac2.durationSec = 7.5;
+    ac2.autoPoints = generateAutomationShapePoints(1, 4); // PMP
+    autoModel.tracks[a2].clips ~= ac2;
+
+    const size_t a3 = autoModel.ensureTrackIndex(3);
+    autoModel.tracks[a3].name = "FilM Metal Pluck";
+    autoModel.tracks[a3].clips = null;
+    TimelineClipState ac3;
+    ac3.clipIndex = 0;
+    ac3.kind = PlaylistClipKind.AUTOMATION;
+    ac3.name = "Wobble LFO";
+    ac3.startTimeSec = 0.0;
+    ac3.durationSec = 7.5;
+    ac3.autoPoints = generateAutomationShapePoints(0, 4); // SIN
+    autoModel.tracks[a3].clips ~= ac3;
+
+    auto autoTl = new TimelineCanvasWidget("tl_auto_snap", &autoModel);
+    autoTl.pixelsPerSec = 105.0;
+    const int autoW = 1040;
+    const int autoH = 340;
+    autoTl.layout(Rect(0, 0, autoW, autoH));
+    auto autoBuf = new ColorDrawBuf(autoW, autoH);
+    autoBuf.fill(0x161A20);
+    autoTl.onDraw(autoBuf);
+    const string autoPath = buildPath(outDir, "timeline_complextro_auto.png");
+    saveColorDrawBufPng(autoBuf, autoW, autoH, autoPath);
+    writefln("Saved %s (%dx%d)", autoPath, autoW, autoH);
+
+    // Mixer showcase: BS.1770-4 LUFS & True Peak LCD readout + Global Modifiers Macro Knobs Drawer
+    TransportModel mxModel;
+    mxModel.initDefaultTemplate();
+    mxModel.bpm = 128.0;
+    mxModel.showGlobalModDrawer = true;
+    mxModel.masterLufsS = -8.4f;
+    mxModel.masterLufsI = -9.1f;
+    mxModel.masterTruePeakDb = -0.3f;
+    const size_t m0 = mxModel.ensureTrackIndex(0);
+    mxModel.tracks[m0].peakL = 0.86f;
+    mxModel.tracks[m0].peakR = 0.84f;
+    const size_t m1 = mxModel.ensureTrackIndex(1);
+    mxModel.tracks[m1].name = "Kick";
+    mxModel.tracks[m1].peakL = 0.92f;
+    mxModel.tracks[m1].peakR = 0.92f;
+    const size_t m2 = mxModel.ensureTrackIndex(2);
+    mxModel.tracks[m2].name = "Growl";
+    mxModel.tracks[m2].peakL = 0.78f;
+    mxModel.tracks[m2].peakR = 0.75f;
+    const size_t m3 = mxModel.ensureTrackIndex(3);
+    mxModel.tracks[m3].name = "Supersaw";
+    mxModel.tracks[m3].peakL = 0.72f;
+    mxModel.tracks[m3].peakR = 0.74f;
+    mxModel.globalModifiers = [
+      GlobalModifierState(1, "Drop Macro", 4, true, 0, 1.0f, false, 0,
+          [
+            ModDestState(2, 0, 10, 0.65f, false, "Cutoff"),
+            ModDestState(2, 0, 12, 0.40f, false, "Drive"),
+            ModDestState(3, 0, 9, 0.55f, false, "FiltA Cut"),
+      ], 0.74f),
+      GlobalModifierState(2, "Wobble Amt", 4, true, 0, 1.0f, false, 0,
+          [
+            ModDestState(2, 0, 18, 0.80f, false, "LFO Rate"),
+            ModDestState(3, 0, 51, 0.50f, false, "LFO->Cut"),
+      ], 0.38f),
+      GlobalModifierState(3, "Filter LFO", 0, true, 0, 4.0f, true, 0,
+          [ModDestState(2, 0, 10, 0.35f, true, "Cutoff"),], 0.0f),
+    ];
+
+    auto mx = new MixerCanvasWidget("mx_snap", &mxModel);
+    const int mxW = 1080;
+    const int mxH = 500;
+    mx.layout(Rect(0, 0, mxW, mxH));
+    auto mxBuf = new ColorDrawBuf(mxW, mxH);
+    mxBuf.fill(0x161A20);
+    mx.onDraw(mxBuf);
+    const string mxPath = buildPath(outDir, "mixer_lufs_macro.png");
+    saveColorDrawBufPng(mxBuf, mxW, mxH, mxPath);
+    writefln("Saved %s (%dx%d)", mxPath, mxW, mxH);
   }
   return 0;
 }

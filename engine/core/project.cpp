@@ -585,6 +585,7 @@ hibiki::pb::core::GlobalModulator BuildGlobalModulatorProto(
     m.add_step_values(sv);
   }
   m.set_step_smooth(mod.step_smooth);
+  m.set_macro_value(mod.macro_value);
   for (const auto& d : mod.destinations) {
     auto* dp = m.add_destinations();
     dp->set_track_index(d.track_index);
@@ -634,6 +635,7 @@ GlobalModulator BuildGlobalModulatorFromProto(
     mod.step_values.assign(static_cast<size_t>(mod.num_steps), 0.5f);
   }
   mod.step_smooth = std::clamp(m_data.step_smooth(), 0.0f, 1.0f);
+  mod.macro_value = std::clamp(m_data.macro_value(), 0.0f, 1.0f);
   for (const auto& dp : m_data.destinations()) {
     ModulationDestination d;
     d.track_index = dp.track_index();

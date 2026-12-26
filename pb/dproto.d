@@ -955,9 +955,123 @@ private bool decodeField(FieldT)(ref const(ubyte)[] buf, WireType wt,
   }
 }
 
+/// Counts the number of elements in a packed repeated scalar field.
+private size_t countPackedElements(ElemT)(const(ubyte)[] sub) pure nothrow @nogc @safe {
+  static if (is(ElemT == float)) {
+    return sub.length / 4;
+  } else static if (is(ElemT == double)) {
+    return sub.length / 8;
+  } else {
+    size_t count = 0;
+    const(ubyte)[] p = sub;
+    while (p.length > 0) {
+      ulong dummy;
+      if (!readVarint(p, dummy)) {
+        break;
+      }
+      ++count;
+    }
+    return count;
+  }
+}
+
 /// Deserializes binary Protobuf wire data into a struct using Arena for memory allocation (@nogc).
+/// Pre-counts repeated fields in a lightweight wire scan so slices are allocated once in O(N) memory.
 bool decodeProto(T)(const(ubyte)[] data, ref T msg, ref Arena arena) pure nothrow @nogc @safe
     if (is(T == struct)) {
+  template isRepeatedField(FieldT) {
+    enum bool isRepeatedField = isDynamicArray!FieldT && !is(FieldT == string) &&
+      !is(FieldT == ubyte[]);
+  }
+
+  // Pass 1: count repeated fields so we allocate each slice once (avoids O(N^2) bump-arena growth).
+  size_t[T.tupleof.length] repCounts = 0;
+  size_t[T.tupleof.length] repWriteIdx = 0;
+  bool anyRepeated = false;
+  static foreach (idx; 0 .. T.tupleof.length) {
+    static if (isRepeatedField!(typeof(T.tupleof[idx]))) {
+      anyRepeated = true;
+    }
+  }
+
+  if (anyRepeated && data.length > 0) {
+    const(ubyte)[] scan = data;
+    while (scan.length > 0) {
+      ulong tag;
+      if (!readVarint(scan, tag)) {
+        return false;
+      }
+      uint fieldNum = tagFieldNumber(tag);
+      WireType wt = tagWireType(tag);
+      if (fieldNum == 0) {
+        return false;
+      }
+    countSwitch:
+      switch (fieldNum) {
+        static foreach (idx; 0 .. T.tupleof.length) {
+          {
+            alias MemberType = typeof(T.tupleof[idx]);
+            static if (isRepeatedField!MemberType) {
+              alias ElemT = typeof(MemberType.init[0]);
+              static foreach (attr; __traits(getAttributes, T.tupleof[idx])) {
+                static if (is(typeof(attr) == ProtoField)) {
+      case attr.number:
+                  static if (isIntegral!ElemT || isFloatingPoint!ElemT ||
+                      isBoolean!ElemT || is(ElemT == enum)) {
+                    if (wt == WireType.lengthDelimited) {
+                      ulong len;
+                      if (!readVarint(scan, len) || scan.length < len) {
+                        return false;
+                      }
+                      repCounts[idx] += countPackedElements!ElemT(scan[0 .. cast(
+                          size_t)len]);
+                      scan = scan[cast(size_t)len .. $];
+                      break countSwitch;
+                    }
+                  }
+                  if (!skipField(scan, wt)) {
+                    return false;
+                  }
+                  ++repCounts[idx];
+                  break countSwitch;
+                }
+              }
+            }
+          }
+        }
+      default:
+        if (!skipField(scan, wt)) {
+          return false;
+        }
+        break countSwitch;
+      }
+    }
+
+    // Pre-allocate each repeated field slice once to its exact final length.
+    static foreach (idx; 0 .. T.tupleof.length) {
+      {
+        alias MemberType = typeof(T.tupleof[idx]);
+        static if (isRepeatedField!MemberType) {
+          if (repCounts[idx] > 0) {
+            alias ElemT = typeof(MemberType.init[0]);
+            const size_t existing = msg.tupleof[idx].length;
+            const size_t total = existing + repCounts[idx];
+            ElemT[] pre = arena.allocSlice!ElemT(total);
+            if (pre.length < total) {
+              return false;
+            }
+            foreach (k; 0 .. existing) {
+              pre[k] = msg.tupleof[idx][k];
+            }
+            msg.tupleof[idx] = pre;
+            repWriteIdx[idx] = existing;
+          }
+        }
+      }
+    }
+  }
+
+  // Pass 2: decode fields directly into pre-allocated slices.
   const(ubyte)[] buf = data;
   while (buf.length > 0) {
     ulong tag;
@@ -981,10 +1095,45 @@ bool decodeProto(T)(const(ubyte)[] data, ref T msg, ref Arena arena) pure nothro
               static if (attr.oneofGroup.length > 0) {
                 clearOneofGroup!(T, attr.oneofGroup, attr.number)(msg);
               }
-              if (!decodeField!(MemberType)(buf, wt, msg.tupleof[idx], arena)) {
-                return false;
+              static if (isRepeatedField!MemberType) {
+                alias ElemT = typeof(MemberType.init[0]);
+                static if (isIntegral!ElemT || isFloatingPoint!ElemT ||
+                    isBoolean!ElemT || is(ElemT == enum)) {
+                  if (wt == WireType.lengthDelimited) {
+                    ulong len;
+                    if (!readVarint(buf, len) || buf.length < len) {
+                      return false;
+                    }
+                    const(ubyte)[] sub = buf[0 .. cast(size_t)len];
+                    buf = buf[cast(size_t)len .. $];
+                    while (sub.length > 0) {
+                      ElemT elem;
+                      if (!decodeScalarValue!ElemT(sub, wireTypeFor!ElemT, elem, arena)) {
+                        return false;
+                      }
+                      if (repWriteIdx[idx] >= msg.tupleof[idx].length) {
+                        return false;
+                      }
+                      msg.tupleof[idx][repWriteIdx[idx]++] = elem;
+                    }
+                    break fieldSwitch;
+                  }
+                }
+                ElemT singleElem;
+                if (!decodeScalarValue!ElemT(buf, wt, singleElem, arena)) {
+                  return false;
+                }
+                if (repWriteIdx[idx] >= msg.tupleof[idx].length) {
+                  return false;
+                }
+                msg.tupleof[idx][repWriteIdx[idx]++] = singleElem;
+                break fieldSwitch;
+              } else {
+                if (!decodeField!(MemberType)(buf, wt, msg.tupleof[idx], arena)) {
+                  return false;
+                }
+                break fieldSwitch;
               }
-              break fieldSwitch;
             }
           }
         }

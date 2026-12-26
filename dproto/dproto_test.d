@@ -191,3 +191,36 @@ import pb.plugin_worker;
   assert(decoded.playhead_sec == 8.0f);
   assert(decoded.transport_state == TransportState.TRANSPORT_STATE_PLAYING);
 }
+
+unittest {
+  // 7. Regression test: large repeated sub-messages with strings (e.g. FilM 794 ParamInfos)
+  // must decode in O(N) arena memory via default decodeProto without exhausting the arena.
+  import pb.core : ParamInfo, Plugin, Track;
+
+  Project proj;
+  proj.bpm = 128.0f;
+  Track trk;
+  trk.track_index = 1;
+  trk.name = "FilM FM Synth";
+  Plugin plg;
+  plg.plugin_index = 0;
+  plg.name = "FilM";
+  plg.path = "builtin://film";
+  plg.params.length = 800;
+  foreach (i; 0 .. 800) {
+    plg.params[i] = ParamInfo(cast(uint)i, "Op1 Level", 0.5f, 0.75f);
+  }
+  trk.plugins = [plg];
+  proj.tracks = [trk];
+
+  ubyte[] wire = encodeProto(proj);
+  assert(wire.length > 0);
+
+  Project decoded;
+  assert(decodeProto(wire, decoded), "Default decodeProto must handle 800+ repeated sub-messages with strings in O(N) memory");
+  assert(decoded.tracks.length == 1);
+  assert(decoded.tracks[0].plugins.length == 1);
+  assert(decoded.tracks[0].plugins[0].params.length == 800);
+  assert(decoded.tracks[0].plugins[0].params[799].id == 799);
+  assert(decoded.tracks[0].plugins[0].params[799].name == "Op1 Level");
+}

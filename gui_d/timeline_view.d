@@ -67,6 +67,67 @@ AutomationPoint[] generateAutomationShapePoints(int shapeKind, int cycles = 4) p
   return pts;
 }
 
+/// One visual row in the Playlist arrangement.
+/// Tracks containing both Pattern/MIDI/Audio clips and Automation clips expand
+/// into separate FL-style clip rows so Automation Clips never overlap MIDI/Audio.
+struct PlaylistRow {
+  size_t trackArrIdx = 0;
+  bool isAutoRow = false;
+  bool splitFromTrack = false;
+  int autoLaneIndex = -1;
+  string label;
+}
+
+PlaylistRow[] buildPlaylistRows(const(TransportModel)* model) @safe {
+  PlaylistRow[] rows;
+  if (model is null)
+    return rows;
+  foreach (idx, const ref t; model.tracks) {
+    if (t.index == 0)
+      continue;
+    bool hasMedia = false;
+    bool hasAuto = false;
+    foreach (const ref c; t.clips) {
+      if (c.kind == PlaylistClipKind.AUTOMATION)
+        hasAuto = true;
+      else
+        hasMedia = true;
+    }
+    if (hasMedia && hasAuto) {
+      rows ~= PlaylistRow(idx, false, true, -1, t.name);
+      int[] seenLanes;
+      foreach (const ref c; t.clips) {
+        if (c.kind != PlaylistClipKind.AUTOMATION)
+          continue;
+        bool seen = false;
+        foreach (sl; seenLanes) {
+          if (sl == c.laneIndex) {
+            seen = true;
+            break;
+          }
+        }
+        if (!seen) {
+          seenLanes ~= c.laneIndex;
+          const string lbl = c.name.length > 0 ? ("Auto: " ~ c.name) : "Automation";
+          rows ~= PlaylistRow(idx, true, true, c.laneIndex, lbl);
+        }
+      }
+    } else {
+      rows ~= PlaylistRow(idx, false, false, -1, t.name);
+    }
+  }
+  return rows;
+}
+
+bool clipBelongsToPlaylistRow(ref const(TimelineClipState) clip, ref const(PlaylistRow) row) pure nothrow @safe {
+  if (!row.splitFromTrack)
+    return true;
+  if (row.isAutoRow)
+    return clip.kind == PlaylistClipKind.AUTOMATION && clip.laneIndex == row
+      .autoLaneIndex;
+  return clip.kind != PlaylistClipKind.AUTOMATION;
+}
+
 /// Converts timeline time (seconds) to horizontal pixel coordinate.
 int secToPixelX(double sec, double pixelsPerSec, int originX, double scrollSec = 0.0) pure nothrow @safe {
   return originX + cast(int)((sec - scrollSec) * pixelsPerSec + 0.5);
@@ -542,14 +603,8 @@ void drawTimelineCanvas(DrawBuf buf, Rect rc, const(TransportModel)* model,
   // 4. Beat & Bar Grid + Alternating 4-Bar Blocks
   const double bpm = (model && model.bpm > 0.0) ? model.bpm : 140.0;
   const double beatSec = beatDurationSec(bpm);
-  size_t[] laneTracks;
-  if (model) {
-    foreach (idx, ref t; model.tracks) {
-      if (t.index != 0)
-        laneTracks ~= idx;
-    }
-  }
-  const int trackCount = laneTracks.length > 0 ? cast(int)laneTracks.length : 6;
+  const PlaylistRow[] rows = buildPlaylistRows(model);
+  const int trackCount = rows.length > 0 ? cast(int)rows.length : 6;
   const int lanesTop = m.lanesTop;
 
   // 4-bar alternating background shading
@@ -580,16 +635,18 @@ void drawTimelineCanvas(DrawBuf buf, Rect rc, const(TransportModel)* model,
       y1 = rc.bottom;
 
     // Track Header (zero gap between tracks; top-right/bottom-left rounded + bevel gradient separation)
-    const bool hasTrack = (model !is null && laneIdx < cast(int)laneTracks.length);
-    const size_t tIdx = hasTrack ? laneTracks[laneIdx] : 0;
+    const bool hasTrack = (model !is null && laneIdx < cast(int)rows.length);
+    const size_t tIdx = hasTrack ? rows[laneIdx].trackArrIdx : 0;
+    const bool isAutoRow = hasTrack ? rows[laneIdx].isAutoRow : false;
     const bool frozen = hasTrack ? model.tracks[tIdx].isFrozen : false;
     Rect hdrRc = Rect(tracksLeft, y0, arrRc.left, y1);
     drawBeveledTrackCard(buf, hdrRc, frozen ? adjustColorBrightness(pal.bgPanel,
-        -10) : pal.bgPanel, pal.bgToolbarWell, 3.0f, pal.retroBevel);
+        -10) : (isAutoRow ? pal.bgPanelAlt : pal.bgPanel), pal.bgToolbarWell,
+        3.0f, pal.retroBevel);
 
-    const uint trkCol = hasTrack ? (frozen ? pal.accentCyan : model.tracks[tIdx]
-        .color) : pal.clipPattern;
-    const string title = hasTrack ? model.tracks[tIdx].name : format("Track %d", laneIdx + 1);
+    const uint trkCol = hasTrack ? (isAutoRow ? pal.clipAutomation : (frozen ?
+        pal.accentCyan : model.tracks[tIdx].color)) : pal.clipPattern;
+    const string title = hasTrack ? rows[laneIdx].label : format("Track %d", laneIdx + 1);
     const bool muted = hasTrack ? model.tracks[tIdx].muted : false;
     const bool soloed = hasTrack ? model.tracks[tIdx].soloed : false;
 
@@ -681,7 +738,8 @@ void drawTimelineCanvas(DrawBuf buf, Rect rc, const(TransportModel)* model,
 
   // Draw Clips on Lanes
   if (model) {
-    foreach (laneIdx, tIdx; laneTracks) {
+    foreach (laneIdx, const ref row; rows) {
+      const size_t tIdx = row.trackArrIdx;
       const int y0 = lanesTop + cast(int)laneIdx * m.laneH;
       int y1 = y0 + m.laneH;
       if (y0 >= rc.bottom - dp(4))
@@ -690,13 +748,17 @@ void drawTimelineCanvas(DrawBuf buf, Rect rc, const(TransportModel)* model,
         y1 = rc.bottom;
       const bool trackFrozen = model.tracks[tIdx].isFrozen;
       foreach (const ref clip; model.tracks[tIdx].clips) {
+        if (!clipBelongsToPlaylistRow(clip, row))
+          continue;
         const bool isSel = (model.tracks[tIdx].index == model.selectedTrack &&
             clip.clipIndex == model.selectedClipIndex);
         drawPlaylistClip(buf, arrRc, y0, y1, clip, pal, pixelsPerSec,
             scrollSec, smallFnt, isSel, model, trackFrozen);
       }
-      drawAudioClipCrossfadeOverlays(buf, arrRc, y0, y1,
-          model.tracks[tIdx].clips, pal, pixelsPerSec, scrollSec, smallFnt);
+      if (!row.isAutoRow) {
+        drawAudioClipCrossfadeOverlays(buf, arrRc, y0, y1,
+            model.tracks[tIdx].clips, pal, pixelsPerSec, scrollSec, smallFnt);
+      }
     }
   }
   if (!marqueeRect.empty) {
@@ -1703,15 +1765,12 @@ class TimelineCanvasWidget : Widget {
 
       // 4. Track Header & Lane clicks
       if (event.y >= lanesTop) {
-        size_t[] laneTracks;
-        foreach (idx, ref t; model_.tracks) {
-          if (t.index != 0)
-            laneTracks ~= idx;
-        }
+        const PlaylistRow[] rows = buildPlaylistRows(model_);
         const int laneIdx = (event.y - lanesTop) / m.laneH;
-        if (laneIdx < 0 || laneIdx >= cast(int)laneTracks.length)
+        if (laneIdx < 0 || laneIdx >= cast(int)rows.length)
           return true;
-        const int tIdx = cast(int)laneTracks[laneIdx];
+        const auto row = rows[laneIdx];
+        const int tIdx = cast(int)row.trackArrIdx;
         auto trk = &model_.tracks[tIdx];
 
         // Track header mute/solo LED, FRZ & BNC buttons
@@ -1792,6 +1851,8 @@ class TimelineCanvasWidget : Widget {
         const double clickSec = pixelXToSec(event.x, effPxPerSec, arrRc.left, scrollSec);
         int hitArrIdx = -1;
         foreach (ci, const ref c; trk.clips) {
+          if (!clipBelongsToPlaylistRow(c, row))
+            continue;
           if (clickSec >= c.startTimeSec && clickSec <= c.startTimeSec + c
               .durationSec) {
             hitArrIdx = cast(int)ci;
@@ -2221,17 +2282,16 @@ class TimelineCanvasWidget : Widget {
         const int my0 = (dragAnchorY_ < event.y) ? dragAnchorY_ : event.y;
         const int my1 = (dragAnchorY_ > event.y) ? dragAnchorY_ : event.y;
         marqueeRc_ = Rect(mx0, my0, mx1, my1);
-        size_t[] laneTracks;
-        foreach (idx, ref t; model_.tracks) {
-          if (t.index != 0)
-            laneTracks ~= idx;
-        }
-        foreach (li, tIdx; laneTracks) {
+        const PlaylistRow[] rows = buildPlaylistRows(model_);
+        foreach (li, const ref row; rows) {
+          const size_t tIdx = row.trackArrIdx;
           const int ly0 = lanesTop + cast(int)li * m.laneH;
           const int ly1 = ly0 + m.laneH;
           if (ly1 < my0 || ly0 > my1)
             continue;
           foreach (const ref c; model_.tracks[tIdx].clips) {
+            if (!clipBelongsToPlaylistRow(c, row))
+              continue;
             const int cx0 = secToPixelX(c.startTimeSec, effPxPerSec, arrRc.left, scrollSec);
             const int cx1 = secToPixelX(c.startTimeSec + c.durationSec,
                 effPxPerSec, arrRc.left, scrollSec);
@@ -2263,27 +2323,22 @@ class TimelineCanvasWidget : Widget {
           if (model_.engineConnected) {
             hasDragPreview_ = true;
             dragPreviewStartSec_ = newStart;
-            size_t[] laneTracks;
-            foreach (idx, ref t; model_.tracks) {
-              if (t.index != 0)
-                laneTracks ~= idx;
-            }
+            const PlaylistRow[] rows = buildPlaylistRows(model_);
             int hoverLane = (event.y - lanesTop) / m.laneH;
-            if (hoverLane >= 0 && hoverLane < cast(int)laneTracks.length &&
+            if (hoverLane >= 0 && hoverLane < cast(int)rows.length &&
+                !rows[hoverLane].isAutoRow &&
                 clip.kind != PlaylistClipKind.AUTOMATION) {
-              dragPreviewTrackIdx_ = model_.tracks[laneTracks[hoverLane]].index;
+              dragPreviewTrackIdx_ = model_.tracks[rows[hoverLane].trackArrIdx]
+                .index;
             }
           } else {
             clip.startTimeSec = newStart;
             // Support vertical cross-track drag for non-automation clips
-            size_t[] laneTracks;
-            foreach (idx, ref t; model_.tracks) {
-              if (t.index != 0)
-                laneTracks ~= idx;
-            }
+            const PlaylistRow[] rows = buildPlaylistRows(model_);
             int hoverLane = (event.y - lanesTop) / m.laneH;
-            if (hoverLane >= 0 && hoverLane < cast(int)laneTracks.length) {
-              const int destArrIdx = cast(int)laneTracks[hoverLane];
+            if (hoverLane >= 0 && hoverLane < cast(int)rows.length && !rows[hoverLane]
+                .isAutoRow) {
+              const int destArrIdx = cast(int)rows[hoverLane].trackArrIdx;
               if (destArrIdx != dragTrackArrIdx_ && clip.kind != PlaylistClipKind
                   .AUTOMATION) {
                 TimelineClipState moved = *clip;
@@ -2325,14 +2380,11 @@ class TimelineCanvasWidget : Widget {
           model_.hintText = format("Slip '%s': trim %.2f beats", clip.name, newTrim);
         } else if (dragMode_ == DragMode.AUTO_POINT && dragAutoPtIdx_ >= 0 &&
             dragAutoPtIdx_ < cast(int)clip.autoPoints.length) {
-          size_t[] laneTracks;
-          foreach (idx, ref t; model_.tracks) {
-            if (t.index != 0)
-              laneTracks ~= idx;
-          }
+          const PlaylistRow[] rows = buildPlaylistRows(model_);
           int laneIdx = 0;
-          foreach (li, arrIdx; laneTracks) {
-            if (cast(int)arrIdx == dragTrackArrIdx_) {
+          foreach (li, const ref row; rows) {
+            if (cast(int)row.trackArrIdx == dragTrackArrIdx_ &&
+                clipBelongsToPlaylistRow(*clip, row)) {
               laneIdx = cast(int)li;
               break;
             }
@@ -3101,5 +3153,29 @@ unittest {
         MouseFlag.RButton, bncX, cast(short)hdrY));
     assert(tModel.bounceMode == 2, "Expected right-click BNC button to switch to NORMALIZE");
     drawTimelineCanvas(caBuf, Rect(0, 0, 1000, 500), &tModel);
+
+    // FL-style Automation Clips: a track with both MIDI and Automation clips
+    // expands into separate non-overlapping Playlist rows.
+    TransportModel flModel;
+    flModel.initDefaultTemplate();
+    flModel.tracks = flModel.tracks[0 .. 2]; // Master + Track 1
+    flModel.tracks[1].name = "PrismWT Growl";
+    TimelineClipState midiC;
+    midiC.clipIndex = 0;
+    midiC.kind = PlaylistClipKind.MIDI;
+    midiC.name = "Growl Bass";
+    TimelineClipState autoC;
+    autoC.clipIndex = 0;
+    autoC.laneIndex = 0;
+    autoC.kind = PlaylistClipKind.AUTOMATION;
+    autoC.name = "Filter 1 Cut";
+    flModel.tracks[1].clips = [midiC, autoC];
+    const auto flRows = buildPlaylistRows(&flModel);
+    assert(flRows.length == 2,
+        "Expected MIDI + Automation on same track to split into 2 Playlist rows");
+    assert(!flRows[0].isAutoRow && clipBelongsToPlaylistRow(midiC, flRows[0]) &&
+        !clipBelongsToPlaylistRow(autoC, flRows[0]));
+    assert(flRows[1].isAutoRow && clipBelongsToPlaylistRow(autoC, flRows[1]) &&
+        !clipBelongsToPlaylistRow(midiC, flRows[1]));
   }
 }

@@ -493,8 +493,7 @@ int main(string[] args) {
       const string hbkPath = args[2];
       auto rawBytes = cast(const(ubyte)[])read(hbkPath);
       PbProject pbProj;
-      auto bigArena = Arena.createHeap(64 * 1024 * 1024);
-      if (decodeProto(rawBytes, pbProj, bigArena)) {
+      if (decodeProto(rawBytes, pbProj)) {
         TransportModel fullModel;
         fullModel.initDefaultTemplate();
         fullModel.applyFullProjectSnapshot(pbProj);

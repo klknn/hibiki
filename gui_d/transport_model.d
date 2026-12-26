@@ -3747,4 +3747,53 @@ unittest {
     assert(gmModel.tracks[0].clips[0].clipAutoLanes.length == 1);
     assert(gmModel.tracks[0].clips[0].clipAutoLanes[0].points.length == 2);
   }
+
+  // Regression test: MIDI TimelineClip loaded from .hbk / StateSync with midi_events
+  // (and empty waveform_summary) must populate (startNorm, pitch, durNorm) preview triples.
+  {
+    import pb.core : PbMidiEv = MidiEvent;
+
+    TransportModel midiModel;
+    midiModel.initDefaultTemplate();
+    PbProject snap;
+    snap.bpm = 128.0f;
+    PbTrack t1;
+    t1.track_index = 1;
+    t1.name = "Snare";
+    PbTimelineClip tc;
+    tc.clip_index = 0;
+    tc.duration_beats = 4.0f;
+    tc.clip.type = PbClipType.CLIP_TYPE_MIDI;
+    tc.clip.name = "Snare Pattern";
+    tc.clip.resolution = 480;
+    tc.clip.duration_beats = 4.0f;
+    PbMidiEv ev1;
+    ev1.tick = 480; // beat 1 -> startNorm = 0.25
+    ev1.pitch = 38;
+    ev1.duration_ticks = 240; // 0.5 beat -> durNorm = 0.125
+    ev1.velocity = 110;
+    PbMidiEv cc;
+    cc.tick = 960;
+    cc.cc_number = 128; // pitch bend: must be skipped in note preview
+    cc.cc_value = 4096;
+    PbMidiEv ev2;
+    ev2.tick = 1440; // beat 3 -> startNorm = 0.75
+    ev2.pitch = 40;
+    ev2.duration_ticks = 240;
+    ev2.velocity = 100;
+    tc.clip.midi_events = [ev1, cc, ev2];
+    t1.timeline_clips = [tc];
+    snap.tracks = [t1];
+
+    midiModel.applyFullProjectSnapshot(snap);
+    assert(midiModel.tracks.length == 1 && midiModel.tracks[0].clips.length == 1);
+    const auto mc = midiModel.tracks[0].clips[0];
+    assert(mc.kind == PlaylistClipKind.MIDI);
+    assert(mc.waveform.length == 6,
+        "Expected 2 MIDI notes x 3 floats in preview waveform (CC skipped)");
+    assert(mc.waveform[0] > 0.24f && mc.waveform[0] < 0.26f);
+    assert(mc.waveform[1] == 38.0f);
+    assert(mc.waveform[3] > 0.74f && mc.waveform[3] < 0.76f);
+    assert(mc.waveform[4] == 40.0f);
+  }
 }

@@ -1477,6 +1477,34 @@ struct TransportModel {
       c.kind = PlaylistClipKind.MIDI;
       c.name = tc.clip.name.length > 0 ? tc.clip.name.idup : "MIDI Clip";
       c.color = palette().clipPattern;
+      // Populate (startNorm, pitch, durNorm) preview triples from midi_events
+      // when waveform_summary is not precomputed (e.g. .hbk project snapshots).
+      if (c.waveform.length == 0 && tc.clip.midi_events.length > 0) {
+        const double ppq = tc.clip.resolution > 0 ? cast(double)tc.clip
+          .resolution : 480.0;
+        const double durB = tc.duration_beats > 0.0f ?
+          cast(double)tc.duration_beats
+          : (tc.clip.duration_beats > 0.0f ? cast(double)tc.clip.duration_beats : 4.0);
+        const double totalTicks = durB * ppq;
+        if (totalTicks > 0.0) {
+          foreach (const ref ev; tc.clip.midi_events) {
+            if (ev.cc_number > 0)
+              continue; // skip CC / pitch bend events in note preview
+            if (ev.velocity == 0 && ev.duration_ticks <= 0)
+              continue;
+            const double startNorm = cast(double)ev.tick / totalTicks;
+            double durNorm = ev.duration_ticks > 0 ?
+              (cast(double)ev.duration_ticks / totalTicks) : 0.015;
+            if (startNorm < 0.0 || startNorm > 1.0)
+              continue;
+            if (durNorm < 0.005)
+              durNorm = 0.005;
+            c.waveform ~= cast(float)startNorm;
+            c.waveform ~= cast(float)ev.pitch;
+            c.waveform ~= cast(float)durNorm;
+          }
+        }
+      }
     } else if (tc.clip.type == PbClipType.CLIP_TYPE_AUDIO) {
       c.kind = PlaylistClipKind.AUDIO;
       c.name = tc.clip.name.length > 0 ? tc.clip.name.idup : "Audio Clip";

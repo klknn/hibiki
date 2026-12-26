@@ -118,6 +118,8 @@ d_binary(
     deps = [
         ":gui_model",
         ":gui_widgets",
+        "//dproto",
+        "//pb:core_d_proto",
         "@dlangui",
     ],
 )

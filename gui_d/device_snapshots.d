@@ -6,17 +6,21 @@ import dlangui.graphics.fonts : _gamma256, FontManager, FontRef, glyph_gamma_tab
 import dlangui.graphics.ftfonts : FreeTypeFontManager;
 import dlangui.graphics.resources : drawableCache, DrawableCache;
 import dlangui.widgets.styles : createDefaultTheme, currentTheme;
+import gui_d.browser_panel : BrowserPanel;
 import gui_d.device_panels : BuiltinDeviceUiState, drawBuiltinDevicePanel,
   preferredDeviceBodySize, resolveBuiltinDeviceKind;
 import gui_d.mixer_view : MixerCanvasWidget;
 import gui_d.theme : registerBundledDawFonts;
 import gui_d.timeline_view : generateAutomationShapePoints, TimelineCanvasWidget;
+import gui_d.toolbar : FlToolbarWidget;
 import gui_d.transport_model : GlobalModifierState, ModDestState,
-  ParamItemState, PlaylistClipKind,
+  ParamItemState, PlaybackMode, PlaylistClipKind,
   PluginSlotState, TimelineClipState, TransportModel, WarpMarkerState;
+import pb.core : PbProject = Project;
+import pb.dproto : Arena, decodeProto;
 import std.bitmanip : nativeToBigEndian;
 import std.digest.crc : crc32Of;
-import std.file : mkdirRecurse, write;
+import std.file : exists, mkdirRecurse, read, write;
 import std.path : buildPath;
 import std.stdio : writefln;
 import std.zlib : compress;
@@ -483,6 +487,88 @@ int main(string[] args) {
     const string mxPath = buildPath(outDir, "mixer_lufs_macro.png");
     saveColorDrawBufPng(mxBuf, mxW, mxH, mxPath);
     writefln("Saved %s (%dx%d)", mxPath, mxW, mxH);
+
+    // Optional full-DAW workspace screenshot loaded directly from a .hbk project file
+    if (args.length > 2 && exists(args[2])) {
+      const string hbkPath = args[2];
+      auto rawBytes = cast(const(ubyte)[])read(hbkPath);
+      PbProject pbProj;
+      auto bigArena = Arena.createHeap(64 * 1024 * 1024);
+      if (decodeProto(rawBytes, pbProj, bigArena)) {
+        TransportModel fullModel;
+        fullModel.initDefaultTemplate();
+        fullModel.applyFullProjectSnapshot(pbProj);
+        fullModel.isPlaying = true;
+        fullModel.playbackMode = PlaybackMode.SONG;
+        fullModel.playheadPosSec = 15.0; // Right at Drop (Bar 9 @ 128 BPM)
+        fullModel.showGlobalModDrawer = true;
+        fullModel.masterLufsS = -8.2f;
+        fullModel.masterLufsI = -9.1f;
+        fullModel.masterTruePeakDb = -0.2f;
+        fullModel.selectedMixerInsert = fullModel.tracks.length > 2 ? 2 : 1;
+        // Give active playback meters to tracks so the Mixer looks alive
+        static immutable float[10] SAMPLE_PEAKS = [
+          0.88f, 0.92f, 0.84f, 0.78f, 0.74f, 0.70f, 0.68f, 0.64f, 0.58f, 0.52f
+        ];
+        foreach (ti, ref trk; fullModel.tracks) {
+          const float pk = SAMPLE_PEAKS[ti % SAMPLE_PEAKS.length];
+          trk.peakL = pk;
+          trk.peakR = pk * 0.96f;
+        }
+        if (fullModel.globalModifiers.length == 0) {
+          fullModel.globalModifiers = [
+            GlobalModifierState(1, "Drop Macro", 4, true, 0, 1.0f, false, 0,
+                [
+                  ModDestState(2, 0, 10, 0.65f, false, "Cutoff"),
+                  ModDestState(3, 0, 9, 0.55f, false, "FiltA Cut"),
+            ], 0.74f),
+            GlobalModifierState(2, "Wobble Amt", 4, true, 0, 1.0f, false, 0,
+                [ModDestState(2, 0, 18, 0.80f, false, "LFO Rate"),], 0.42f),
+          ];
+        }
+
+        const int fullW = 1440;
+        const int fullH = 900;
+        const int tbH = 46;
+        const int brW = 248;
+        const int fullTlH = 440;
+        auto fullBuf = new ColorDrawBuf(fullW, fullH);
+        fullBuf.fill(0x14171D);
+
+        // 1. Top Transport Toolbar
+        auto tb = new FlToolbarWidget("full_tb", &fullModel);
+        tb.layout(Rect(0, 0, fullW, tbH));
+        tb.onDraw(fullBuf);
+
+        // 2. Left Browser Panel
+        auto br = new BrowserPanel("full_br", &fullModel);
+        br.measure(brW, fullH - tbH);
+        br.layout(Rect(0, tbH, brW, fullH));
+        br.onDraw(fullBuf);
+
+        // 3. Top-Right Playlist / Timeline (entire 16-bar Complextro arrangement)
+        auto fullTl = new TimelineCanvasWidget("full_tl", &fullModel);
+        fullTl.pixelsPerSec = 31.0; // Fit full 30s (16 bars @ 128 BPM) cleanly!
+        fullTl.layout(Rect(brW + 1, tbH + 1, fullW, tbH + fullTlH));
+        fullTl.onDraw(fullBuf);
+
+        // 4. Bottom-Right Mixer + FX Rack + BS.1770-4 LUFS + Macro Drawer
+        auto fullMx = new MixerCanvasWidget("full_mx", &fullModel);
+        fullMx.layout(Rect(brW + 1, tbH + fullTlH + 1, fullW, fullH));
+        fullMx.onDraw(fullBuf);
+
+        // Crisp 1px workspace pane dividers
+        fullBuf.fillRect(Rect(0, tbH, fullW, tbH + 1), 0x2A303C);
+        fullBuf.fillRect(Rect(brW, tbH, brW + 1, fullH), 0x2A303C);
+        fullBuf.fillRect(Rect(brW, tbH + fullTlH, fullW, tbH + fullTlH + 1), 0x2A303C);
+
+        const string fullPath = buildPath(outDir, "complextro_full_project.png");
+        saveColorDrawBufPng(fullBuf, fullW, fullH, fullPath);
+        writefln("Saved %s (%dx%d) from %s", fullPath, fullW, fullH, hbkPath);
+      } else {
+        writefln("Failed to decode %s", hbkPath);
+      }
+    }
   }
   return 0;
 }

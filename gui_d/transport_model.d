@@ -173,6 +173,10 @@ struct TimelineClipState {
   int fadeCurve = 0; // 0=EQUAL_POWER, 1=LINEAR, 2=S_CURVE, 3=LOG_EXP
   float gainDb = 0.0f;
   bool reversed = false;
+  // Clip looping & linked alias metadata
+  bool isLoop = false;
+  double loopIntervalSec = 0.0;
+  int aliasSource = -1;
 }
 
 /// Plugin parameter metadata & current normalized value.
@@ -1432,6 +1436,13 @@ struct TransportModel {
     c.fadeCurve = cast(int)tc.fade_curve;
     c.gainDb = tc.gain_db;
     c.reversed = tc.reversed;
+    c.isLoop = tc.clip.is_loop;
+    const double loopBeats = tc.loop_interval_beats > 0.0f ?
+      cast(double)tc.loop_interval_beats
+      : (tc.clip.duration_beats > 0.0f ? cast(double)tc.clip.duration_beats : 0.0);
+    c.loopIntervalSec = (c.isLoop && loopBeats > 0.0) ? (loopBeats * secPerBeat) : 0.0;
+    c.aliasSource = (tc.alias_source >= 0 &&
+        tc.alias_source != cast(int)tc.clip_index) ? tc.alias_source : -1;
     if (tc.warp_markers.length > 0) {
       c.warpMarkers.length = tc.warp_markers.length;
       foreach (wi, const ref wm; tc.warp_markers) {
@@ -1487,21 +1498,36 @@ struct TransportModel {
           : (tc.clip.duration_beats > 0.0f ? cast(double)tc.clip.duration_beats : 4.0);
         const double totalTicks = durB * ppq;
         if (totalTicks > 0.0) {
-          foreach (const ref ev; tc.clip.midi_events) {
-            if (ev.cc_number > 0)
-              continue; // skip CC / pitch bend events in note preview
-            if (ev.velocity == 0 && ev.duration_ticks <= 0)
-              continue;
-            const double startNorm = cast(double)ev.tick / totalTicks;
-            double durNorm = ev.duration_ticks > 0 ?
-              (cast(double)ev.duration_ticks / totalTicks) : 0.015;
-            if (startNorm < 0.0 || startNorm > 1.0)
-              continue;
-            if (durNorm < 0.005)
-              durNorm = 0.005;
-            c.waveform ~= cast(float)startNorm;
-            c.waveform ~= cast(float)ev.pitch;
-            c.waveform ~= cast(float)durNorm;
+          const double loopTicks = (c.isLoop && loopBeats > 0.0) ? (loopBeats * ppq) : totalTicks;
+          const int maxIters = (c.isLoop && loopTicks > 0.0 && totalTicks > loopTicks) ? (
+              cast(int)(totalTicks / loopTicks + 0.9999) < 64 ? cast(int)(
+              totalTicks / loopTicks + 0.9999) : 64) : 1;
+          foreach (iter; 0 .. maxIters) {
+            const double iterOffsetTicks = cast(double)iter * loopTicks;
+            foreach (const ref ev; tc.clip.midi_events) {
+              if (ev.cc_number > 0)
+                continue; // skip CC / pitch bend events in note preview
+              if (ev.velocity == 0 && ev.duration_ticks <= 0)
+                continue;
+              if (c.isLoop && loopTicks > 0.0 && cast(double)ev.tick >= loopTicks)
+                continue;
+              const double absTick = iterOffsetTicks + cast(double)ev.tick;
+              if (absTick >= totalTicks)
+                continue;
+              const double startNorm = absTick / totalTicks;
+              double durTicks = ev.duration_ticks > 0 ? cast(double)ev
+                .duration_ticks : (ppq * 0.125);
+              if (absTick + durTicks > totalTicks)
+                durTicks = totalTicks - absTick;
+              double durNorm = durTicks / totalTicks;
+              if (startNorm < 0.0 || startNorm > 1.0)
+                continue;
+              if (durNorm < 0.005)
+                durNorm = 0.005;
+              c.waveform ~= cast(float)startNorm;
+              c.waveform ~= cast(float)ev.pitch;
+              c.waveform ~= cast(float)durNorm;
+            }
           }
         }
       }
@@ -3795,5 +3821,56 @@ unittest {
     assert(mc.waveform[1] == 38.0f);
     assert(mc.waveform[3] > 0.74f && mc.waveform[3] < 0.76f);
     assert(mc.waveform[4] == 40.0f);
+  }
+
+  // TDD test: Looped MIDI clip tiles preview notes across loop repetitions,
+  // and Linked (Alias) clip preserves aliasSource >= 0.
+  {
+    import pb.core : PbMidiEv = MidiEvent;
+
+    TransportModel lpModel;
+    lpModel.initDefaultTemplate();
+    PbProject snap;
+    snap.bpm = 120.0f; // 1 beat = 0.5s
+    PbTrack t1;
+    t1.track_index = 1;
+    t1.name = "Bass Loop";
+
+    PbTimelineClip tc0;
+    tc0.clip_index = 0;
+    tc0.start_time_sec = 0.0f;
+    tc0.duration_beats = 16.0f; // 4 bars total
+    tc0.loop_interval_beats = 4.0f; // 1-bar loop -> 4 repetitions
+    tc0.alias_source = -1;
+    tc0.clip.type = PbClipType.CLIP_TYPE_MIDI;
+    tc0.clip.name = "Bass 1-Bar Loop";
+    tc0.clip.is_loop = true;
+    tc0.clip.resolution = 480;
+    tc0.clip.duration_beats = 4.0f;
+    PbMidiEv bn;
+    bn.tick = 0;
+    bn.pitch = 36;
+    bn.duration_ticks = 240;
+    bn.velocity = 120;
+    tc0.clip.midi_events = [bn];
+
+    PbTimelineClip tc1 = tc0;
+    tc1.clip_index = 1;
+    tc1.start_time_sec = 8.0f;
+    tc1.alias_source = 0; // Linked alias to clip 0
+
+    t1.timeline_clips = [tc0, tc1];
+    snap.tracks = [t1];
+    lpModel.applyFullProjectSnapshot(snap);
+
+    assert(lpModel.tracks.length == 1 && lpModel.tracks[0].clips.length == 2);
+    const auto lc0 = lpModel.tracks[0].clips[0];
+    const auto lc1 = lpModel.tracks[0].clips[1];
+    assert(lc0.isLoop, "Expected looped clip to set isLoop=true");
+    assert(lc0.loopIntervalSec > 1.99 && lc0.loopIntervalSec < 2.01,
+        "Expected 4-beat loop at 120 BPM to have loopIntervalSec=2.0s");
+    assert(lc0.waveform.length == 12,
+        "Expected 1 note tiled across 4 loop repetitions (4 x 3 floats = 12)");
+    assert(lc1.aliasSource == 0, "Expected linked alias clip to preserve aliasSource=0");
   }
 }

@@ -1098,6 +1098,25 @@ private void drawPlaylistClip(DrawBuf buf, Rect arrRc, int topY, int botY,
         toUTF32(truncateLabel(clip.name, 16)), dimmed ? pal.fgDim : contrastTextColor(
           hdrCol));
   }
+  // Loop / Linked Alias pills on MIDI / PATTERN clip headers: [LINK] [LOOP]
+  if ((clip.kind == PlaylistClipKind.MIDI ||
+      clip.kind == PlaylistClipKind.PATTERN) &&
+      (clip.isLoop || clip.aliasSource >= 0) && cx1 - cx0 >= dp(64)) {
+    int rx = cx1 - dp(3);
+    if (clip.isLoop) {
+      const int lpW = dp(32);
+      Rect lpRc = Rect(rx - lpW, topY + dp(2), rx, hdrBot - dp(1));
+      buf.fillRect(lpRc, (pal.accentCyan & 0x00FFFFFF) | 0xA8000000);
+      drawCenteredText(buf, fnt, lpRc, "LOOP"d, pal.fgText);
+      rx = lpRc.left - dp(2);
+    }
+    if (clip.aliasSource >= 0 && rx - dp(32) > cx0 + dp(34)) {
+      const int lkW = dp(32);
+      Rect lkRc = Rect(rx - lkW, topY + dp(2), rx, hdrBot - dp(1));
+      buf.fillRect(lkRc, pal.accentAmber & 0x00FFFFFF);
+      drawCenteredText(buf, fnt, lkRc, "LINK"d, contrastTextColor(pal.accentAmber));
+    }
+  }
   // Shape-stamp pills on AUTOMATION clip headers: [SIN] [PMP] [STT] [RSR]
   if (clip.kind == PlaylistClipKind.AUTOMATION && cx1 - cx0 >= dp(136)) {
     static immutable dstring[4] SHAPE_LBLS = ["SIN"d, "PMP"d, "STT"d, "RSR"d];
@@ -1336,6 +1355,24 @@ private void drawPlaylistClip(DrawBuf buf, Rect arrRc, int topY, int botY,
           }
         }
       }
+    }
+  }
+
+  // Loop repetition boundary notches inside looped clip bodies
+  if (clip.isLoop && clip.loopIntervalSec > 0.01 &&
+      clip.durationSec > clip.loopIntervalSec + 0.01 && bodyBot > bodyTop + dp(4)) {
+    const uint notchCol = (pal.accentCyan & 0x00FFFFFF) | 0x90000000;
+    const uint lineCol = (pal.fgDim & 0x00FFFFFF) | 0xB8000000;
+    for (double off = clip.loopIntervalSec; off < clip.durationSec - 0.005; off += clip
+        .loopIntervalSec) {
+      const int lx = secToPixelX(clip.startTimeSec + off, pixelsPerSec, arrRc
+          .left, scrollSec);
+      if (lx <= cx0 + dp(2) || lx >= cx1 - dp(2))
+        continue;
+      // Subtle vertical divider + top & bottom loop corner notches
+      buf.fillRect(Rect(lx, bodyTop, lx + dp(1), bodyBot), lineCol);
+      buf.fillRect(Rect(lx - dp(2), bodyTop, lx + dp(3), bodyTop + dp(3)), notchCol);
+      buf.fillRect(Rect(lx - dp(2), bodyBot - dp(3), lx + dp(3), bodyBot), notchCol);
     }
   }
 
